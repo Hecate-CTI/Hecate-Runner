@@ -593,6 +593,7 @@ def build_ops_metrics_card(metrics_summary: dict[str, Any]) -> list[dict[str, An
     days = metrics_summary.get("window_days", 1)
     window = "24-Hour" if days == 1 else f"{days}-Day"
     hunts_done = metrics_summary.get("hunts_completed", 0)
+    hunts_text = "Unavailable" if hunts_done is None else f"{hunts_done} hunts"
     sigma_total = metrics_summary.get("sigma_rules_produced")
     sigma_text = "Unavailable" if sigma_total is None else f"{sigma_total} rules generated"
     spend_today = format_usd(metrics_summary.get("spend_today_usd"))
@@ -600,7 +601,11 @@ def build_ops_metrics_card(metrics_summary: dict[str, Any]) -> list[dict[str, An
     active_sources = metrics_summary.get("active_sources", [])
     purple_pass_pct = metrics_summary.get("purple_team_pass_pct") or "Unavailable"
 
-    sources_str = ", ".join(f"`{s}`" for s in active_sources) or "All sources idle"
+    sources_str = (
+        "Unavailable"
+        if metrics_summary.get("completed_cycles", 0) is None
+        else ", ".join(f"`{s}`" for s in active_sources) or "All sources idle"
+    )
 
     blocks: list[dict[str, Any]] = [
         {
@@ -616,7 +621,7 @@ def build_ops_metrics_card(metrics_summary: dict[str, Any]) -> list[dict[str, An
             "fields": [
                 {
                     "type": "mrkdwn",
-                    "text": f"*Hunt Drafts Created ({days}d):*\n*{hunts_done} hunts*",
+                    "text": f"*Hunt Drafts Created ({days}d):*\n*{hunts_text}*",
                 },
                 {
                     "type": "mrkdwn",
@@ -800,9 +805,9 @@ def build_threat_hunting_digest_card(
     """Build a Daily Threat Hunting Digest card."""
     total_hunts = data.get("total_hunts", 0)
     recent_hunts = data.get("recent_hunts_count", 0)
-    spend_today = float(data.get("spend_today_usd", 0.0))
-    daily_budget = float(data.get("daily_budget_usd", 20.0))
-    budget_pct = data.get("budget_pct", "0.0%")
+    spend_today = format_usd(data.get("spend_today_usd"))
+    daily_budget = format_usd(data.get("daily_budget_usd", 20.0))
+    budget_pct = data.get("budget_pct", "Unavailable")
     status_counts = data.get("status_counts", {})
     planning = status_counts.get("planning", 0)
     promoted = status_counts.get("promoted", 0) + status_counts.get("completed", 0)
@@ -837,7 +842,7 @@ def build_threat_hunting_digest_card(
                 },
                 {
                     "type": "mrkdwn",
-                    "text": f"*LLM Spend / Budget:*\n*${spend_today:.2f}* / ${daily_budget:.2f} ({budget_pct})",
+                    "text": f"*LLM Spend / Budget:*\n*{spend_today}* / {daily_budget} ({budget_pct})",
                 },
                 {
                     "type": "mrkdwn",

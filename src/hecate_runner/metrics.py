@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import time
 from collections import defaultdict
@@ -198,6 +199,33 @@ class CycleMetrics:
         }
 
 
+def _metric_count(value: Any) -> int:
+    """Accept legacy integer strings, never negative, fractional or boolean counts."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError("Metric counts must be nonnegative integers")
+    if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
+        raise ValueError("Metric counts must be nonnegative integers")
+    count = int(value)
+    if count < 0:
+        raise ValueError("Metric counts must be nonnegative integers")
+    return count
+
+
+def _window_start(now: datetime, days: int) -> datetime:
+    if isinstance(days, bool) or not isinstance(days, int) or days < 1:
+        raise ValueError("days must be positive integers")
+    try:
+        return now - timedelta(days=days)
+    except OverflowError as exc:
+        raise ValueError("days exceeds the supported datetime range") from exc
+
+
+def _rounded_average(total: int, count: int) -> int:
+    """Round ties to even without overflowing or losing precision through a float."""
+    whole, remainder = divmod(total, count)
+    return whole + int(2 * remainder > count or (2 * remainder == count and whole % 2 == 1))
+
+
 def _cycle_stages(record: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     """Validate and coalesce repeated measurements so averages remain per cycle."""
     cycle_stages: dict[str, dict[str, Any]] = {}
@@ -230,11 +258,18 @@ def _cycle_stages(record: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
         )
         peak = item.get("max_input_tokens")
         if peak is not None:
-            combined["max_input_tokens"] = max(combined["max_input_tokens"] or 0, int(peak))
+            combined["max_input_tokens"] = max(
+                combined["max_input_tokens"] or 0, _metric_count(peak)
+            )
         samples = item.get("input_token_samples")
         if samples is not None:
-            combined["input_token_samples"] = (combined["input_token_samples"] or 0) + int(samples)
-        combined["duration_ms"] += int(item.get("duration_ms") or 0)
+            combined["input_token_samples"] = (
+                combined["input_token_samples"] or 0
+            ) + _metric_count(samples)
+        duration = item.get("duration_ms")
+        combined["duration_ms"] += _metric_count(duration) if duration is not None else 0
+        calls = item.get("llm_calls")
+        known_zero_calls = calls is not None and _metric_count(calls) == 0
         for field_name in (
             "llm_calls",
             "input_tokens",
@@ -243,7 +278,10 @@ def _cycle_stages(record: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
         ):
             value = item.get(field_name)
             if value is not None:
-                combined[field_name] += int(value)
+                combined[field_name] += _metric_count(value)
+                combined["usage_known"] = True
+                combined["known_fields"].add(field_name)
+            elif known_zero_calls:
                 combined["usage_known"] = True
                 combined["known_fields"].add(field_name)
             elif any(
@@ -258,20 +296,38 @@ def _cycle_stages(record: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
                 combined["missing_fields"].add(field_name)
         cost = item.get("estimated_cost_usd")
         if cost is not None:
-            combined["estimated_cost_usd"] += float(cost)
+            if isinstance(cost, bool) or not isinstance(cost, (int, float, str)):
+                raise ValueError("Metric costs must be finite and nonnegative")
+            cost = float(cost)
+            if not math.isfinite(cost) or cost < 0:
+                raise ValueError("Metric costs must be finite and nonnegative")
+            combined["estimated_cost_usd"] += cost
+            if not math.isfinite(combined["estimated_cost_usd"]):
+                raise ValueError("Metric costs overflowed")
             combined["cost_known"] = True
+        has_usage = any(
+            _metric_count(item[field_name])
+            for field_name in ("llm_calls", "input_tokens", "output_tokens")
+            if item.get(field_name) is not None
+        )
         if cost is None and (
-            item.get("llm_calls")
-            or item.get("input_tokens")
-            or item.get("output_tokens")
-            or item.get("models")
-            or (
-                item.get("llm_calls") is None
-                and name in {"research", "hypothesis_generation", "sigma_generation"}
-            )
+            has_usage
+            or (not known_zero_calls and item.get("models"))
+            or (calls is None and name in {"research", "hypothesis_generation", "sigma_generation"})
         ):
             combined["unpriced"] = True
-        combined["models"].update(item.get("models") or [])
+        models = item.get("models")
+        if models is None:
+            models = []
+        elif isinstance(models, str):
+            models = [models] if models else []
+        if not isinstance(models, list):
+            log.warning("Ignoring malformed model names in stage metrics")
+            models = []
+        elif any(not isinstance(model, str) for model in models):
+            log.warning("Ignoring malformed model names in stage metrics")
+            models = [model for model in models if isinstance(model, str)]
+        combined["models"].update(models)
         combined["errors"] += int(item.get("status") in {"error", "partial"})
 
     return cycle_stages
@@ -296,6 +352,7 @@ class _StageTotals:
                 "llm_duration_ms": 0,
                 "estimated_cost_usd": 0.0,
                 "cost_samples": 0,
+                "cost_overflow": False,
                 "unpriced_samples": 0,
                 "models": set(),
                 "errors": 0,
@@ -327,13 +384,16 @@ class _StageTotals:
                 aggregate[field_name] += stage[field_name]
             if stage["cost_known"]:
                 aggregate["estimated_cost_usd"] += stage["estimated_cost_usd"]
+                if not math.isfinite(aggregate["estimated_cost_usd"]):
+                    aggregate["estimated_cost_usd"] = 0.0
+                    aggregate["cost_overflow"] = True
                 aggregate["cost_samples"] += 1
             if stage["unpriced"]:
                 aggregate["unpriced_samples"] += 1
             aggregate["models"].update(stage["models"])
             aggregate["errors"] += stage["errors"]
 
-    def rows(self) -> list[dict[str, Any]]:
+    def rows(self, *, round_cost: bool = True) -> list[dict[str, Any]]:
         rows = []
         for (stage_name, record_source), values in self._totals.items():
             count = values["cycles"]
@@ -344,7 +404,7 @@ class _StageTotals:
                     "stage": stage_name,
                     "source": record_source,
                     "cycles": count,
-                    "avg_duration_ms": round(values["duration_ms"] / count),
+                    "avg_duration_ms": _rounded_average(values["duration_ms"], count),
                     "total_duration_ms": values["duration_ms"],
                     "llm_calls": values["llm_calls"]
                     if "llm_calls" in values["known_fields"]
@@ -363,10 +423,16 @@ class _StageTotals:
                     and "llm_duration_ms" not in values["missing_fields"]
                     else None,
                     "estimated_cost_usd": (
-                        round(values["estimated_cost_usd"], 6) if values["cost_samples"] else None
+                        (
+                            round(values["estimated_cost_usd"], 6)
+                            if round_cost
+                            else values["estimated_cost_usd"]
+                        )
+                        if values["cost_samples"] and not values["cost_overflow"]
+                        else None
                     ),
                     "cost_samples": values["cost_samples"],
-                    "unpriced_samples": values["unpriced_samples"],
+                    "unpriced_samples": values["unpriced_samples"] + int(values["cost_overflow"]),
                     "models": sorted(values["models"]),
                     "errors": values["errors"],
                 }
@@ -390,7 +456,7 @@ class _CycleCounts:
         if record.get("outcome") == "draft_created" and record.get("hunt_id"):
             self.hunts.add(record["hunt_id"])
             rules = record.get("sigma_rules_produced")
-            if isinstance(rules, int) and rules >= 0:
+            if type(rules) is int and rules >= 0:
                 self.rules += rules
             else:
                 self.rules_known = False
@@ -410,7 +476,10 @@ class MetricsStore:
         try:
             offset = 0
             while offset < len(payload):
-                offset += os.write(fd, payload[offset:])
+                written = os.write(fd, payload[offset:])
+                if written <= 0:
+                    raise OSError("Metrics history write made no progress")
+                offset += written
         finally:
             os.close(fd)
 
@@ -418,6 +487,8 @@ class MetricsStore:
         self, cutoff: datetime, *, until: datetime | None = None, source: str | None = None
     ) -> Iterator[tuple[datetime, dict[str, Any]]]:
         """Stream the history as it stood at open; concurrent appends wait for the next report."""
+        if cutoff.tzinfo is None:
+            cutoff = cutoff.replace(tzinfo=UTC)
         try:
             handle = self.path.open("rb")
         except FileNotFoundError:
@@ -427,7 +498,7 @@ class MetricsStore:
             while remaining > 0:
                 line = handle.readline(remaining)
                 if not line:
-                    break
+                    raise OSError("Metrics history was truncated during the report")
                 remaining -= len(line)
                 try:
                     record = json.loads(line.decode("utf-8"))
@@ -438,6 +509,9 @@ class MetricsStore:
                         timestamp = timestamp.replace(tzinfo=UTC)
                     if timestamp < cutoff or (until is not None and timestamp > until):
                         continue
+                    for name in ("hunt_id", "source", "outcome"):
+                        if record.get(name) is not None and not isinstance(record[name], str):
+                            raise TypeError(f"Metrics {name} must be a string")
                     if source and str(record.get("source") or "unknown").lower() != source.lower():
                         continue
                 except (KeyError, TypeError, ValueError, AttributeError):
@@ -449,10 +523,11 @@ class MetricsStore:
         self, *, days: int = 30, source: str | None = None, since: datetime | None = None
     ) -> list[dict[str, Any]]:
         """Summarize average stage latency and total LLM usage per source."""
-        cutoff = since or datetime.now(UTC) - timedelta(days=days)
+        now = datetime.now(UTC)
+        cutoff = since if since is not None else _window_start(now, days)
         totals = _StageTotals()
         try:
-            for _, record in self._records(cutoff, source=source):
+            for _, record in self._records(cutoff, until=now, source=source):
                 try:
                     cycle_stages = _cycle_stages(record)
                 except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
@@ -466,13 +541,12 @@ class MetricsStore:
 
     def summary(self, *, days: int = 7) -> dict[str, Any]:
         """Build cycle counts, stage totals and UTC daily spend in one history pass."""
-        if days < 1:
-            raise ValueError("days must be positive")
         now = datetime.now(UTC)
-        cutoff = now - timedelta(days=days)
+        cutoff = _window_start(now, days)
         midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
         counts = _CycleCounts()
         totals, today = _StageTotals(), _StageTotals()
+        available = True
         try:
             for timestamp, record in self._records(cutoff, until=now):
                 counts.add(record)
@@ -490,7 +564,23 @@ class MetricsStore:
             # A failed read cannot establish complete counts or spend.
             counts = _CycleCounts()
             totals, today = _StageTotals(), _StageTotals()
-        return self._summarize(days, counts, totals.rows(), today.rows())
+            available = False
+        result = self._summarize(
+            days, counts, totals.rows(round_cost=False), today.rows(round_cost=False)
+        )
+        if not available:
+            for name in (
+                "completed_cycles",
+                "hunts_completed",
+                "sigma_rules_produced",
+                "total_cost_usd",
+                "spend_today_usd",
+                "total_llm_calls",
+                "total_input_tokens",
+                "total_output_tokens",
+            ):
+                result[name] = None
+        return result
 
     @staticmethod
     def _summarize(
@@ -502,7 +592,8 @@ class MetricsStore:
         def cost(rows: list[dict[str, Any]]) -> float | None:
             if any(row["unpriced_samples"] for row in rows):
                 return None
-            return round(sum(row["estimated_cost_usd"] or 0.0 for row in rows), 6)
+            total = sum(row["estimated_cost_usd"] or 0.0 for row in rows)
+            return round(total, 6) if math.isfinite(total) else None
 
         stages: dict[str, dict[str, Any]] = {}
         for a in aggregates:
@@ -522,6 +613,8 @@ class MetricsStore:
                 entry["cost_usd"] = None
             else:
                 entry["cost_usd"] += a["estimated_cost_usd"] or 0.0
+                if not math.isfinite(entry["cost_usd"]):
+                    entry["cost_usd"] = None
 
         def usage_total(rows: list[dict[str, Any]], field: str) -> int | None:
             measured = [
@@ -543,6 +636,8 @@ class MetricsStore:
                 ("output_tokens", "output_tokens"),
             ):
                 entry[destination] = usage_total(rows, usage_field)
+            if entry["cost_usd"] is not None:
+                entry["cost_usd"] = round(entry["cost_usd"], 6)
 
         return {
             "window_days": days,

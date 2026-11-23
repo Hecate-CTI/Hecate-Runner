@@ -57,6 +57,8 @@ checks still apply after reuse.
 Metrics reports stream `logs/stage_metrics.jsonl` once to calculate the selected
 window and UTC daily spend. Each read stops at the file size captured at open;
 concurrent appends appear in the next report. Missing usage remains unavailable.
+Unreadable or truncated histories show unavailable totals; malformed entries are
+logged and skipped. Summary costs are rounded after summing across sources.
 
 ## Evidence boundaries
 

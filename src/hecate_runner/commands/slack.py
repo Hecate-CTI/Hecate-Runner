@@ -198,7 +198,7 @@ def ops_digest(
     table.add_column("Metric", style="dim")
     table.add_column("Value", style="bold cyan")
 
-    table.add_row("Total Pipeline Cycles", str(metrics_summary["completed_cycles"]))
+    table.add_row("Total Pipeline Cycles", format_count(metrics_summary["completed_cycles"]))
     table.add_row("Estimated Spend", format_usd(metrics_summary["total_cost_usd"]))
     table.add_row("Total LLM Calls", format_count(metrics_summary["total_llm_calls"]))
     table.add_row("Total Prompt Tokens", format_count(metrics_summary["total_input_tokens"]))
