@@ -7,7 +7,7 @@ import logging
 import os
 import time
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -198,33 +198,90 @@ class CycleMetrics:
         }
 
 
-class MetricsStore:
-    """Stores compact JSONL cycle records and aggregates them on demand."""
+def _cycle_stages(record: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """Validate and coalesce repeated measurements so averages remain per cycle."""
+    cycle_stages: dict[str, dict[str, Any]] = {}
+    stages = record.get("stages", [])
+    if not isinstance(stages, list):
+        raise TypeError("metrics stages must be a list")
+    for item in stages:
+        if not isinstance(item, dict):
+            raise TypeError("metrics stage must be an object")
+        name = str(item.get("stage") or "unknown")
+        combined = cycle_stages.setdefault(
+            name,
+            {
+                "duration_ms": 0,
+                "usage_known": False,
+                "known_fields": set(),
+                "missing_fields": set(),
+                "max_input_tokens": None,
+                "input_token_samples": None,
+                "llm_calls": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "llm_duration_ms": 0,
+                "estimated_cost_usd": 0.0,
+                "cost_known": False,
+                "unpriced": False,
+                "models": set(),
+                "errors": 0,
+            },
+        )
+        peak = item.get("max_input_tokens")
+        if peak is not None:
+            combined["max_input_tokens"] = max(combined["max_input_tokens"] or 0, int(peak))
+        samples = item.get("input_token_samples")
+        if samples is not None:
+            combined["input_token_samples"] = (combined["input_token_samples"] or 0) + int(samples)
+        combined["duration_ms"] += int(item.get("duration_ms") or 0)
+        for field_name in (
+            "llm_calls",
+            "input_tokens",
+            "output_tokens",
+            "llm_duration_ms",
+        ):
+            value = item.get(field_name)
+            if value is not None:
+                combined[field_name] += int(value)
+                combined["usage_known"] = True
+                combined["known_fields"].add(field_name)
+            elif any(
+                item.get(name) is not None
+                for name in (
+                    "llm_calls",
+                    "input_tokens",
+                    "output_tokens",
+                    "llm_duration_ms",
+                )
+            ) or name in {"research", "hypothesis_generation", "sigma_generation"}:
+                combined["missing_fields"].add(field_name)
+        cost = item.get("estimated_cost_usd")
+        if cost is not None:
+            combined["estimated_cost_usd"] += float(cost)
+            combined["cost_known"] = True
+        if cost is None and (
+            item.get("llm_calls")
+            or item.get("input_tokens")
+            or item.get("output_tokens")
+            or item.get("models")
+            or (
+                item.get("llm_calls") is None
+                and name in {"research", "hypothesis_generation", "sigma_generation"}
+            )
+        ):
+            combined["unpriced"] = True
+        combined["models"].update(item.get("models") or [])
+        combined["errors"] += int(item.get("status") in {"error", "partial"})
 
-    def __init__(self, path: Path):
-        self.path = path
+    return cycle_stages
 
-    def append(self, record: Mapping[str, Any]) -> None:
-        """Append one JSON object with a single O_APPEND write."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = (json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n").encode()
-        fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
-        try:
-            offset = 0
-            while offset < len(payload):
-                offset += os.write(fd, payload[offset:])
-        finally:
-            os.close(fd)
 
-    def aggregate(
-        self, *, days: int = 30, source: str | None = None, since: datetime | None = None
-    ) -> list[dict[str, Any]]:
-        """Summarize average stage latency and total LLM usage per source."""
-        if not self.path.exists():
-            return []
+class _StageTotals:
+    """Incremental stage/source totals shared by aggregate and summary reports."""
 
-        cutoff = since or datetime.now(UTC) - timedelta(days=days)
-        totals: dict[tuple[str, str], dict[str, Any]] = defaultdict(
+    def __init__(self) -> None:
+        self._totals: dict[tuple[str, str], dict[str, Any]] = defaultdict(
             lambda: {
                 "cycles": 0,
                 "duration_ms": 0,
@@ -245,141 +302,40 @@ class MetricsStore:
             }
         )
 
-        try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
-        except OSError as exc:
-            log.warning("Could not read stage metrics %s (%s)", self.path, exc)
-            return []
+    def add(self, cycle_stages: dict[str, dict[str, Any]], record_source: str) -> None:
+        for stage_name, stage in cycle_stages.items():
+            aggregate = self._totals[(stage_name, record_source)]
+            if stage["max_input_tokens"] is not None:
+                aggregate["max_input_tokens"] = max(
+                    aggregate["max_input_tokens"] or 0, stage["max_input_tokens"]
+                )
+            if stage["input_token_samples"] is not None:
+                aggregate["input_token_samples"] = (aggregate["input_token_samples"] or 0) + stage[
+                    "input_token_samples"
+                ]
+            aggregate["cycles"] += 1
+            aggregate["duration_ms"] += stage["duration_ms"]
+            aggregate["usage_samples"] += int(stage["usage_known"])
+            aggregate["known_fields"].update(stage["known_fields"])
+            aggregate["missing_fields"].update(stage["missing_fields"])
+            for field_name in (
+                "llm_calls",
+                "input_tokens",
+                "output_tokens",
+                "llm_duration_ms",
+            ):
+                aggregate[field_name] += stage[field_name]
+            if stage["cost_known"]:
+                aggregate["estimated_cost_usd"] += stage["estimated_cost_usd"]
+                aggregate["cost_samples"] += 1
+            if stage["unpriced"]:
+                aggregate["unpriced_samples"] += 1
+            aggregate["models"].update(stage["models"])
+            aggregate["errors"] += stage["errors"]
 
-        for line in lines:
-            try:
-                record = json.loads(line)
-                if not isinstance(record, dict):
-                    raise TypeError("metrics record must be an object")
-                timestamp = datetime.fromisoformat(record["started_at"])
-                if timestamp.tzinfo is None:
-                    timestamp = timestamp.replace(tzinfo=UTC)
-                if timestamp < cutoff:
-                    continue
-                record_source = str(record.get("source") or "unknown")
-                if source and record_source.lower() != source.lower():
-                    continue
-
-                # Coalesce repeated measurements of a stage within one cycle
-                # (grounding can run before and after Sigma) so `cycles` and
-                # average latency remain per-cycle statistics.
-                cycle_stages: dict[str, dict[str, Any]] = {}
-                stages = record.get("stages", [])
-                if not isinstance(stages, list):
-                    raise TypeError("metrics stages must be a list")
-                for item in stages:
-                    if not isinstance(item, dict):
-                        raise TypeError("metrics stage must be an object")
-                    name = str(item.get("stage") or "unknown")
-                    combined = cycle_stages.setdefault(
-                        name,
-                        {
-                            "duration_ms": 0,
-                            "usage_known": False,
-                            "known_fields": set(),
-                            "missing_fields": set(),
-                            "max_input_tokens": None,
-                            "input_token_samples": None,
-                            "llm_calls": 0,
-                            "input_tokens": 0,
-                            "output_tokens": 0,
-                            "llm_duration_ms": 0,
-                            "estimated_cost_usd": 0.0,
-                            "cost_known": False,
-                            "unpriced": False,
-                            "models": set(),
-                            "errors": 0,
-                        },
-                    )
-                    peak = item.get("max_input_tokens")
-                    if peak is not None:
-                        combined["max_input_tokens"] = max(
-                            combined["max_input_tokens"] or 0, int(peak)
-                        )
-                    samples = item.get("input_token_samples")
-                    if samples is not None:
-                        combined["input_token_samples"] = (
-                            combined["input_token_samples"] or 0
-                        ) + int(samples)
-                    combined["duration_ms"] += int(item.get("duration_ms") or 0)
-                    for field_name in (
-                        "llm_calls",
-                        "input_tokens",
-                        "output_tokens",
-                        "llm_duration_ms",
-                    ):
-                        value = item.get(field_name)
-                        if value is not None:
-                            combined[field_name] += int(value)
-                            combined["usage_known"] = True
-                            combined["known_fields"].add(field_name)
-                        elif any(
-                            item.get(name) is not None
-                            for name in (
-                                "llm_calls",
-                                "input_tokens",
-                                "output_tokens",
-                                "llm_duration_ms",
-                            )
-                        ) or name in {"research", "hypothesis_generation", "sigma_generation"}:
-                            combined["missing_fields"].add(field_name)
-                    cost = item.get("estimated_cost_usd")
-                    if cost is not None:
-                        combined["estimated_cost_usd"] += float(cost)
-                        combined["cost_known"] = True
-                    if cost is None and (
-                        item.get("llm_calls")
-                        or item.get("input_tokens")
-                        or item.get("output_tokens")
-                        or item.get("models")
-                        or (
-                            item.get("llm_calls") is None
-                            and name in {"research", "hypothesis_generation", "sigma_generation"}
-                        )
-                    ):
-                        combined["unpriced"] = True
-                    combined["models"].update(item.get("models") or [])
-                    combined["errors"] += int(item.get("status") in {"error", "partial"})
-
-                for stage_name, stage in cycle_stages.items():
-                    aggregate = totals[(stage_name, record_source)]
-                    if stage["max_input_tokens"] is not None:
-                        aggregate["max_input_tokens"] = max(
-                            aggregate["max_input_tokens"] or 0, stage["max_input_tokens"]
-                        )
-                    if stage["input_token_samples"] is not None:
-                        aggregate["input_token_samples"] = (
-                            aggregate["input_token_samples"] or 0
-                        ) + stage["input_token_samples"]
-                    aggregate["cycles"] += 1
-                    aggregate["duration_ms"] += stage["duration_ms"]
-                    aggregate["usage_samples"] += int(stage["usage_known"])
-                    aggregate["known_fields"].update(stage["known_fields"])
-                    aggregate["missing_fields"].update(stage["missing_fields"])
-                    for field_name in (
-                        "llm_calls",
-                        "input_tokens",
-                        "output_tokens",
-                        "llm_duration_ms",
-                    ):
-                        aggregate[field_name] += stage[field_name]
-                    if stage["cost_known"]:
-                        aggregate["estimated_cost_usd"] += stage["estimated_cost_usd"]
-                        aggregate["cost_samples"] += 1
-                    if stage["unpriced"]:
-                        aggregate["unpriced_samples"] += 1
-                    aggregate["models"].update(stage["models"])
-                    aggregate["errors"] += stage["errors"]
-            except (KeyError, TypeError, ValueError, AttributeError):
-                log.warning("Skipping malformed stage metrics line in %s", self.path)
-
+    def rows(self) -> list[dict[str, Any]]:
         rows = []
-        for (stage_name, record_source), values in totals.items():
+        for (stage_name, record_source), values in self._totals.items():
             count = values["cycles"]
             rows.append(
                 {
@@ -417,35 +373,132 @@ class MetricsStore:
             )
         return sorted(rows, key=lambda row: (row["source"], row["stage"]))
 
+
+@dataclass
+class _CycleCounts:
+    completed_cycles: int = 0
+    hunts: set[Any] = field(default_factory=set)
+    rules: int = 0
+    rules_known: bool = True
+    sources: set[str] = field(default_factory=set)
+
+    def add(self, record: Mapping[str, Any]) -> None:
+        self.completed_cycles += 1
+        source = record.get("source")
+        if source and source != "unknown":
+            self.sources.add(str(source))
+        if record.get("outcome") == "draft_created" and record.get("hunt_id"):
+            self.hunts.add(record["hunt_id"])
+            rules = record.get("sigma_rules_produced")
+            if isinstance(rules, int) and rules >= 0:
+                self.rules += rules
+            else:
+                self.rules_known = False
+
+
+class MetricsStore:
+    """Stores compact JSONL cycle records and aggregates them on demand."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def append(self, record: Mapping[str, Any]) -> None:
+        """Append one JSON object with a single O_APPEND write."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload = (json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n").encode()
+        fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+        try:
+            offset = 0
+            while offset < len(payload):
+                offset += os.write(fd, payload[offset:])
+        finally:
+            os.close(fd)
+
+    def _records(
+        self, cutoff: datetime, *, until: datetime | None = None, source: str | None = None
+    ) -> Iterator[tuple[datetime, dict[str, Any]]]:
+        """Stream the history as it stood at open; concurrent appends wait for the next report."""
+        try:
+            handle = self.path.open("rb")
+        except FileNotFoundError:
+            return
+        with handle:
+            remaining = os.fstat(handle.fileno()).st_size
+            while remaining > 0:
+                line = handle.readline(remaining)
+                if not line:
+                    break
+                remaining -= len(line)
+                try:
+                    record = json.loads(line.decode("utf-8"))
+                    if not isinstance(record, dict):
+                        raise TypeError("metrics record must be an object")
+                    timestamp = datetime.fromisoformat(record["started_at"])
+                    if timestamp.tzinfo is None:
+                        timestamp = timestamp.replace(tzinfo=UTC)
+                    if timestamp < cutoff or (until is not None and timestamp > until):
+                        continue
+                    if source and str(record.get("source") or "unknown").lower() != source.lower():
+                        continue
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    log.warning("Skipping malformed metrics line in %s", self.path)
+                    continue
+                yield timestamp, record
+
+    def aggregate(
+        self, *, days: int = 30, source: str | None = None, since: datetime | None = None
+    ) -> list[dict[str, Any]]:
+        """Summarize average stage latency and total LLM usage per source."""
+        cutoff = since or datetime.now(UTC) - timedelta(days=days)
+        totals = _StageTotals()
+        try:
+            for _, record in self._records(cutoff, source=source):
+                try:
+                    cycle_stages = _cycle_stages(record)
+                except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+                    log.warning("Skipping malformed stage metrics line in %s", self.path)
+                    continue
+                totals.add(cycle_stages, str(record.get("source") or "unknown"))
+        except OSError as exc:
+            log.warning("Could not read stage metrics %s (%s)", self.path, exc)
+            return []
+        return totals.rows()
+
     def summary(self, *, days: int = 7) -> dict[str, Any]:
-        """Summarize recorded drafts and usage; preserve unavailable measurements."""
+        """Build cycle counts, stage totals and UTC daily spend in one history pass."""
         if days < 1:
             raise ValueError("days must be positive")
         now = datetime.now(UTC)
         cutoff = now - timedelta(days=days)
-        records = []
+        midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        counts = _CycleCounts()
+        totals, today = _StageTotals(), _StageTotals()
         try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
-        except FileNotFoundError:
-            lines = []
+            for timestamp, record in self._records(cutoff, until=now):
+                counts.add(record)
+                try:
+                    cycle_stages = _cycle_stages(record)
+                except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+                    log.warning("Skipping malformed stage metrics line in %s", self.path)
+                    continue
+                record_source = str(record.get("source") or "unknown")
+                totals.add(cycle_stages, record_source)
+                if timestamp >= midnight:
+                    today.add(cycle_stages, record_source)
         except OSError as exc:
             log.warning("Could not read cycle metrics %s (%s)", self.path, exc)
-            lines = []
-        for line in lines:
-            try:
-                record = json.loads(line)
-                timestamp = datetime.fromisoformat(record["started_at"])
-                if timestamp.tzinfo is None:
-                    timestamp = timestamp.replace(tzinfo=UTC)
-                if cutoff <= timestamp <= now:
-                    records.append(record)
-            except (KeyError, TypeError, ValueError):
-                log.warning("Skipping malformed cycle metrics line in %s", self.path)
+            # A failed read cannot establish complete counts or spend.
+            counts = _CycleCounts()
+            totals, today = _StageTotals(), _StageTotals()
+        return self._summarize(days, counts, totals.rows(), today.rows())
 
-        aggregates = self.aggregate(days=days)
-        drafts = [r for r in records if r.get("outcome") == "draft_created" and r.get("hunt_id")]
-        rule_counts = [r.get("sigma_rules_produced") for r in drafts]
-
+    @staticmethod
+    def _summarize(
+        days: int,
+        counts: _CycleCounts,
+        aggregates: list[dict[str, Any]],
+        today: list[dict[str, Any]],
+    ) -> dict[str, Any]:
         def cost(rows: list[dict[str, Any]]) -> float | None:
             if any(row["unpriced_samples"] for row in rows):
                 return None
@@ -493,22 +546,16 @@ class MetricsStore:
 
         return {
             "window_days": days,
-            "completed_cycles": len(records),
-            "hunts_completed": len({r["hunt_id"] for r in drafts}),
-            "sigma_rules_produced": sum(rule_counts)
-            if all(isinstance(n, int) and n >= 0 for n in rule_counts)
-            else None,
+            "completed_cycles": counts.completed_cycles,
+            "hunts_completed": len(counts.hunts),
+            "sigma_rules_produced": counts.rules if counts.rules_known else None,
             "total_cost_usd": cost(aggregates),
-            "spend_today_usd": cost(
-                self.aggregate(since=now.replace(hour=0, minute=0, second=0, microsecond=0))
-            ),
+            "spend_today_usd": cost(today),
             "purple_team_pass_pct": None,
             "total_llm_calls": usage_total(aggregates, "llm_calls"),
             "total_input_tokens": usage_total(aggregates, "input_tokens"),
             "total_output_tokens": usage_total(aggregates, "output_tokens"),
-            "active_sources": sorted(
-                {str(r["source"]) for r in records if r.get("source") and r["source"] != "unknown"}
-            ),
+            "active_sources": sorted(counts.sources),
             "stages": stages,
         }
 

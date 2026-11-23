@@ -54,6 +54,10 @@ The generation implementation is split across `orchestrator_intake.py`,
 conversion results can be reused when their exact inputs match; source-backed
 checks still apply after reuse.
 
+Metrics reports stream `logs/stage_metrics.jsonl` once to calculate the selected
+window and UTC daily spend. Each read stops at the file size captured at open;
+concurrent appends appear in the next report. Missing usage remains unavailable.
+
 ## Evidence boundaries
 
 | Outcome | What is established |
