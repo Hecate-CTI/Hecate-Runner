@@ -75,6 +75,16 @@ def test_confirms_technique_accepts_live_behavioral() -> None:
         )
         is True
     )
+    assert (
+        confirms_technique(
+            {
+                "status": "query_match",
+                "provider": "caldera",
+                "fidelity_scope": "behavioral",
+            }
+        )
+        is True
+    )
 
 
 def test_render_skipped_bas_is_optional_not_required() -> None:
