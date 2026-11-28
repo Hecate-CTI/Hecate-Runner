@@ -153,8 +153,8 @@ detection:
     assert proc.technique_id == "T1046"
 
 
-def test_network_connection_rule_matches_t1190_with_loopback_filter():
-    """T1190 exercises web outbound connection rules that exclude loopback destinations."""
+def test_network_connection_rule_does_not_match_t1190_printf_canary():
+    """T1190 is a named web-worker printf smoke canary with no network evidence."""
     rule_yaml = """
 title: Web Server Outbound Connection
 logsource:
@@ -179,10 +179,9 @@ detection:
         ["T1190"],
         ["T1190"],
     )
-    assert selection is not None
-    proc, _ = selection
-    assert proc.technique_id == "T1190"
-    assert proc.fidelity_scope == "behavioral"
+    # Honesty: do not pretend a printf canary exercises outbound httpd/apache rules.
+    assert selection is None
+    assert APPROVED_PROCEDURES["T1190"].fidelity_scope == "smoke_check"
 
 
 def test_network_rule_unrelated_port_or_process_does_not_match():

@@ -184,16 +184,17 @@ def smoke_lab(tmp_path, monkeypatch):
     return settings, procedure, detonation
 
 
-@pytest.mark.parametrize("technique", ["T1543.002", "T1041", "T1071.001"])
+@pytest.mark.parametrize("technique", ["T1543.002", "T1190", "T1041", "T1071.001"])
 def test_nonbehavioral_controls_are_explicitly_classified(technique):
     assert APPROVED_PROCEDURES[technique].fidelity_scope == "smoke_check"
 
 
-def test_webworker_t1190_is_behavioral():
+def test_webworker_t1190_is_smoke_canary_not_behavioral():
     proc = APPROVED_PROCEDURES["T1190"]
-    assert proc.fidelity_scope == "behavioral"
+    assert proc.fidelity_scope == "smoke_check"
     assert "php-fpm" in proc.command
-    assert proc.argv == ("sh", "-c", "printf hecate-bas-webworker-probe")
+    assert proc.argv == ("php-fpm", "-c", "printf hecate-bas-webworker-probe")
+    assert proc.expected_network == ()
 
 
 def test_pinned_smoke_procedure_cannot_be_upgraded_by_caller(smoke_lab):
