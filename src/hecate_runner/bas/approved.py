@@ -216,12 +216,11 @@ APPROVED_PROCEDURES = {
     ),
     "T1190": _managed(
         "T1190",
-        "/usr/sbin/php-fpm -c 'sh -c \"printf hecate-bas-webworker-probe\"'",
-        ("sh", "-c", "printf hecate-bas-webworker-probe"),
-        expected_network=(
-            {"DestinationIp": "127.0.0.1", "DestinationPort": 80, "Protocol": "tcp"},
-        ),
-        fidelity_scope="behavioral",
+        # Named web-worker canary only — not application-CVE fidelity. Keep smoke_check
+        # so Drupal/WP rules cannot earn behavioral BAS credit from printf.
+        "/usr/sbin/php-fpm -c 'printf hecate-bas-webworker-probe'",
+        ("php-fpm", "-c", "printf hecate-bas-webworker-probe"),
+        fidelity_scope="smoke_check",
     ),
     "T1041": _managed(
         "T1041",

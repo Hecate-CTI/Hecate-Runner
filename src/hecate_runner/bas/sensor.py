@@ -96,45 +96,16 @@ _RESUMED_FILE = re.compile(
 )
 _RESUMED_NET = re.compile(r"^\s*(?P<pid>\d+)\s+(?P<time>\d+\.\d+)\s+<\.\.\.\s+connect\s+resumed>.*")
 
-_WEB_PARENT_KEYWORDS = (
-    "php",
-    "apache",
-    "httpd",
-    "nginx",
-    "gunicorn",
-    "uwsgi",
-    "lighttpd",
-)
-
-
-def _is_web_parent(image: str) -> bool:
-    lowered = image.lower()
-    return any(w in lowered for w in _WEB_PARENT_KEYWORDS)
-
 
 def parse_exec_trace(
     text: str, *, start: float, end: float, host: str, command: str | tuple[str, ...]
 ) -> list[dict[str, Any]]:
     """Return successful, bounded executions of the exact approved command."""
-    from hecate_runner.bas.approved import COMMON_PARENTS
-
     events: list[dict[str, Any]] = []
     pending: dict[str, dict[str, Any]] = {}
-    history: list[tuple[int, float, str, list[str]]] = []
     expected = list(shlex.split(command) if isinstance(command, str) else command)
     if not expected:
         return []
-
-    def _resolve_parent_image(child_ts: float) -> str:
-        # Prioritize web application parents
-        for _, prev_ts, prev_img, _ in reversed(history):
-            if prev_ts <= child_ts and _is_web_parent(prev_img):
-                return prev_img
-        # Fall back to any known common parent
-        for _, prev_ts, prev_img, _ in reversed(history):
-            if prev_ts <= child_ts and prev_img in COMMON_PARENTS:
-                return prev_img
-        return ""
 
     for line in text.splitlines():
         match = _EXEC.match(line)
@@ -145,16 +116,15 @@ def parse_exec_trace(
                 argv = ast.literal_eval(match["args"])
             except (ValueError, SyntaxError):
                 continue
-            if not isinstance(argv, list):
-                continue
-            if start <= timestamp <= end:
-                history.append((int(match["pid"]), timestamp, image, argv))
             if (
-                not start <= timestamp <= end
+                not isinstance(argv, list)
+                or not start <= timestamp <= end
                 or argv != expected
                 or PurePosixPath(image).name != PurePosixPath(expected[0]).name
             ):
                 continue
+            # Do not invent ParentImage/User from earlier exec names — only emit
+            # fields observed on this execve (real lineage requires ppid/clone).
             event = {
                 "data_source": "process_creation",
                 "category": "process_creation",
@@ -166,10 +136,6 @@ def parse_exec_trace(
                 "ProcessId": int(match["pid"]),
                 "UtcTime": datetime.fromtimestamp(timestamp, UTC).isoformat(),
             }
-            parent_img = _resolve_parent_image(timestamp)
-            if parent_img:
-                event["ParentImage"] = parent_img
-                event["User"] = "www-data" if _is_web_parent(parent_img) else "root"
             if line.endswith("= 0"):
                 events.append(event)
             elif "<unfinished ...>" in line:
@@ -181,11 +147,6 @@ def parse_exec_trace(
                 completed = float(resumed["time"])
                 entered = datetime.fromisoformat(event["UtcTime"]).timestamp()
                 if max(start, entered) <= completed <= end:
-                    if not event.get("ParentImage"):
-                        parent_img = _resolve_parent_image(completed)
-                        if parent_img:
-                            event["ParentImage"] = parent_img
-                            event["User"] = "www-data" if _is_web_parent(parent_img) else "root"
                     events.append(event)
     return events
 

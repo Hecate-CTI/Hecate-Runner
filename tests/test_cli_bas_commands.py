@@ -110,6 +110,96 @@ detection:
     assert "bas_search_job_id" not in fm
 
 
+def test_cli_bas_verify_iaas_mixed_platform_resolves_to_endpoint_for_caldera(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "workspace"
+    hunts_dir = workspace / "hunts" / "2026" / "Q4"
+    hunts_dir.mkdir(parents=True)
+    queries_dir = workspace / "queries" / "H-0030"
+    queries_dir.mkdir(parents=True)
+
+    hunt_file = hunts_dir / "H-0030.md"
+    initial_frontmatter = {
+        "hunt_id": "H-0030",
+        "title": "Adversary execution in network devices / IaaS",
+        "status": "planning",
+        "techniques": ["T1059.004"],
+        "platform": ["Network Devices", "IaaS"],
+    }
+    hunt_file.write_text(
+        f"---\n{yaml.safe_dump(initial_frontmatter)}---\n\n# H-0030: Test Hunt Draft\n",
+        encoding="utf-8",
+    )
+
+    sigma_file = queries_dir / "process_creation__shell.yml"
+    sigma_file.write_text(
+        """title: Shell Spawning
+status: test
+logsource:
+    category: process_creation
+    product: linux
+detection:
+    selection:
+        Image|endswith: '/sh'
+    condition: selection
+""",
+        encoding="utf-8",
+    )
+
+    captured_target = []
+
+    class MockCalderaProvider:
+        name = "caldera"
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def detonate(self, request):
+            captured_target.append(request.target)
+            from hecate_runner.bas.base import DetonationResult, DetonationStage
+
+            return DetonationResult(
+                hunt_id=request.hunt_id,
+                success=True,
+                technique_id=request.technique_id,
+                ability_id=request.ability_id,
+                provider="caldera",
+                start_time_utc="2026-11-28T00:00:00Z",
+                end_time_utc="2026-11-28T00:00:05Z",
+                duration_seconds=5.0,
+                exit_code=0,
+                stdout="test",
+                stderr="",
+                stage=DetonationStage.COMPLETED,
+                cleanup_success=True,
+                cleanup_error=None,
+            )
+
+    monkeypatch.setattr(
+        "hecate_runner.bas.get_bas_provider", lambda name, settings: MockCalderaProvider()
+    )
+
+    mock_settings = Settings(
+        _env_file=None,
+        hecate_workspace=workspace,
+        hunts_root=workspace / "hunts",
+        bas_allowed_hosts=["hecate-bas-lab"],
+        bas_allowed_accounts=[],
+    )
+    monkeypatch.setattr("hecate_runner.cli.Settings", lambda: mock_settings)
+
+    result = runner.invoke(
+        app, ["bas-verify", "H-0030", "--provider", "caldera", "--no-write-back"]
+    )
+    assert result.exit_code == 0
+    assert len(captured_target) == 1
+    target = captured_target[0]
+    assert target.platform == "linux"
+    assert target.host == "hecate-bas-lab"
+    assert target.cloud_account is None
+
+
 def test_cli_bas_reset_clears_quarantine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import subprocess
 

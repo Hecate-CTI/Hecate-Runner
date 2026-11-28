@@ -519,29 +519,45 @@ def bas_verify_cmd(
     resolved_candidates = [
         "linux" if p in ("container", "containers", "docker") else p for p in platforms_list
     ]
-    target_platform = (
-        "aws"
-        if is_cloud
-        else (
-            next((p for p in resolved_candidates if p in ("linux", "windows", "darwin")), None)
-            or (resolved_candidates[0] if resolved_candidates else "linux")
-        )
+
+    endpoint_candidate = next(
+        (p for p in resolved_candidates if p in ("linux", "windows", "darwin")), None
     )
-    norm_platform = normalize_platform(target_platform)
+    cloud_candidate = next((p for p in platforms_list if p in ("aws", "gcp", "azure", "k8s")), None)
+
+    if resolved_provider == "caldera":
+        norm_platform = normalize_platform(endpoint_candidate or "linux")
+        is_cloud_target = False
+    elif resolved_provider == "stratus" or account_id:
+        norm_platform = normalize_platform(cloud_candidate or "aws")
+        is_cloud_target = True
+    elif endpoint_candidate:
+        norm_platform = normalize_platform(endpoint_candidate)
+        is_cloud_target = False
+    elif is_cloud:
+        norm_platform = normalize_platform(cloud_candidate or "aws")
+        is_cloud_target = True
+    else:
+        norm_platform = normalize_platform(
+            resolved_candidates[0] if resolved_candidates else "linux"
+        )
+        is_cloud_target = False
 
     target_host = host or (
         settings.bas_allowed_hosts[0] if settings.bas_allowed_hosts else "lab-host"
     )
     target_account = account_id or (
-        settings.bas_allowed_accounts[0] if (settings.bas_allowed_accounts and is_cloud) else None
+        settings.bas_allowed_accounts[0]
+        if (settings.bas_allowed_accounts and is_cloud_target)
+        else None
     )
 
     try:
         target = DetonationTarget(
             environment=environment,
             platform=norm_platform,
-            host=target_host if not is_cloud else None,
-            cloud_account=target_account if is_cloud else None,
+            host=target_host if not is_cloud_target else None,
+            cloud_account=target_account if is_cloud_target else None,
         )
         provider = get_bas_provider(resolved_provider, settings)
     except Exception as exc:
