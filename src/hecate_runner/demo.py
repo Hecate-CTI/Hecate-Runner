@@ -100,6 +100,7 @@ def run_demo(*, keep: bool = False, console: Console | None = None) -> tuple[int
                 "siem_deploy_enabled": False,
                 "auto_hunt_execution_enabled": False,
                 "query_provider": "mock",
+                "allow_mock_backends": True,
                 "max_drafts_per_day": 10,
                 "max_research_runs_per_day": 10,
                 "min_hours_between_drafts": 0.0,
