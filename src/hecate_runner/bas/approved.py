@@ -216,12 +216,12 @@ APPROVED_PROCEDURES = {
     ),
     "T1190": _managed(
         "T1190",
-        "curl -s http://127.0.0.1:80/",
-        ("curl", "-s", "http://127.0.0.1:80/"),
+        "/usr/sbin/php-fpm -c 'sh -c \"printf hecate-bas-webworker-probe\"'",
+        ("sh", "-c", "printf hecate-bas-webworker-probe"),
         expected_network=(
             {"DestinationIp": "127.0.0.1", "DestinationPort": 80, "Protocol": "tcp"},
         ),
-        fidelity_scope="smoke_check",
+        fidelity_scope="behavioral",
     ),
     "T1041": _managed(
         "T1041",
