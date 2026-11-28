@@ -33,11 +33,6 @@ def test_unknown_platform_does_not_default_to_linux():
         normalize_platform("linxu")
 
 
-@pytest.mark.parametrize("alias", ["linux", "container", "containers", "docker"])
-def test_container_platforms_normalize_to_linux(alias):
-    assert normalize_platform(alias) == "linux"
-
-
 def test_detonation_target_safety_rejects_production():
     """Safety guardrail must refuse detonation in production environments."""
     target = DetonationTarget(environment="production", host="srv-01")

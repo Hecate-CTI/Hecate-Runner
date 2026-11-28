@@ -54,7 +54,7 @@ def normalize_platform(platform: str) -> BASPlatform:
         return "gcp"
     if p in ("k8s", "kubernetes"):
         return "k8s"
-    if p in ("linux", "container", "containers", "docker"):
+    if p == "linux":
         return "linux"
     raise ValueError(f"Unsupported BAS platform: {platform!r}")
 
