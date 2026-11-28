@@ -62,7 +62,26 @@ def synthesize_events_from_rule(
         return {}, []
 
     logsource = parsed.get("logsource") or {}
-    product = str(logsource.get("product") or "linux").lower()
+    raw_product = logsource.get("product")
+    product = str(raw_product).lower() if raw_product else ""
+    detection = parsed.get("detection") or {}
+
+    # Infer product if not explicitly specified in logsource
+    if not product:
+        det_str = str(detection).lower()
+        if (
+            ".exe" in det_str
+            or "\\\\" in str(detection)
+            or "\\" in str(detection)
+            or "powershell" in det_str
+            or "cmd.exe" in det_str
+        ):
+            product = "windows"
+        elif "macos" in str(parsed).lower() or "launchctl" in det_str or "/library/" in det_str:
+            product = "macos"
+        else:
+            product = "linux"
+
     service = str(logsource.get("service") or "").lower()
     raw_category = logsource.get("category")
     category = _infer_category(
@@ -70,7 +89,6 @@ def synthesize_events_from_rule(
         str(raw_category) if raw_category is not None else None,
         service,
     )
-    detection = parsed.get("detection") or {}
 
     now_iso = datetime.now(UTC).isoformat()
     tp_event: dict[str, Any] = {
@@ -98,18 +116,21 @@ def synthesize_events_from_rule(
             for k, v in item_dict.items():
                 f_base = base_field(k)
                 mods = extract_modifiers(k)
-                if isinstance(v, list):
+                if "all" in mods and isinstance(v, list):
+                    for sub_v in v:
+                        field_constraints.setdefault(f_base, []).append((mods, sub_v))
+                elif isinstance(v, list):
                     if not v:
                         continue
-                    val = v[0]
+                    field_constraints.setdefault(f_base, []).append((mods, v[0]))
                 else:
-                    val = v
-                field_constraints.setdefault(f_base, []).append((mods, val))
+                    field_constraints.setdefault(f_base, []).append((mods, v))
 
     for f_base, constraints in field_constraints.items():
         prefix = ""
         suffix = ""
-        body = ""
+        contains_parts: list[str] = []
+        exact_val: Any = None
         for mods, val in constraints:
             if not isinstance(val, str):
                 tp_event[f_base] = val
@@ -119,49 +140,64 @@ def synthesize_events_from_rule(
             elif "startswith" in mods:
                 prefix = val
             elif "contains" in mods:
-                if not body:
-                    body = val
+                if val not in contains_parts:
+                    contains_parts.append(val)
             else:
-                body = val
+                exact_val = val
 
-        if f_base not in tp_event:
-            all_mods = [m for c in constraints for m in c[0]]
-            if "endswith" in all_mods and not prefix and not body:
-                if suffix.startswith("."):
-                    constructed = (
-                        f"C:\\temp\\hecate_canary{suffix}"
-                        if product == "windows"
-                        else f"/tmp/hecate_canary{suffix}"
-                    )
-                elif suffix.startswith("/"):
-                    # endswith '/curl' → /usr/bin/curl; endswith '/bin/sh' → /bin/sh
-                    # (never /usr/bin + /bin/sh → /usr/bin/bin/sh).
-                    parts = [p for p in suffix.split("/") if p]
-                    constructed = f"/usr/bin/{parts[0]}" if len(parts) == 1 else suffix
-                elif suffix.startswith("\\"):
-                    parts = [p for p in suffix.replace("/", "\\").split("\\") if p]
-                    if product == "windows" and len(parts) == 1:
-                        constructed = f"C:\\Windows\\System32\\{parts[0]}"
-                    elif product == "windows":
-                        constructed = "C:\\Windows\\System32" + suffix
-                    else:
-                        constructed = "/" + "/".join(parts)
-                else:
-                    constructed = (
-                        "C:\\Windows\\System32\\" if product == "windows" else "/usr/bin/"
-                    ) + suffix
-            elif "contains" in all_mods and not prefix and not suffix:
-                f_lower = f_base.lower()
-                if f_lower in ("commandline", "cmdline", "process_command_line"):
-                    constructed = (
-                        f"powershell.exe -ExecutionPolicy Bypass -Command {body}"
-                        if product == "windows"
-                        else f"/bin/sh -c 'test {body} --probe'"
-                    )
-                elif f_lower in ("cs-uri-stem", "uri", "url", "target_url"):
-                    constructed = body if body.startswith("/") else f"/{body}"
-                else:
-                    constructed = body
+        if f_base in tp_event:
+            continue
+
+        f_lower = f_base.lower()
+        all_mods = [m for c in constraints for m in c[0]]
+        body = (
+            " ".join(contains_parts)
+            if f_lower in ("commandline", "cmdline", "process_command_line")
+            else "".join(contains_parts)
+        )
+
+        if exact_val is not None and not prefix and not suffix and not body:
+            tp_event[f_base] = exact_val
+            continue
+
+        if "endswith" in all_mods and not prefix and not body:
+            if suffix.startswith("."):
+                constructed = (
+                    f"C:\\temp\\hecate_canary{suffix}"
+                    if product == "windows"
+                    else f"/tmp/hecate_canary{suffix}"
+                )
+            elif suffix.startswith("/"):
+                # endswith '/curl' → /usr/bin/curl; endswith '/bin/sh' → /bin/sh
+                # (never /usr/bin + /bin/sh → /usr/bin/bin/sh).
+                parts = [p for p in suffix.split("/") if p]
+                constructed = f"/usr/bin/{parts[0]}" if len(parts) == 1 else suffix
+            elif suffix.startswith("\\"):
+                parts = [p for p in suffix.replace("/", "\\").split("\\") if p]
+                constructed = (
+                    f"C:\\Windows\\System32\\{parts[0]}"
+                    if len(parts) == 1
+                    else "C:\\Windows\\System32" + suffix
+                )
+            else:
+                constructed = (
+                    "C:\\Windows\\System32\\" if product == "windows" else "/usr/bin/"
+                ) + suffix
+        elif "contains" in all_mods and not prefix and not suffix:
+            if f_lower in ("commandline", "cmdline", "process_command_line"):
+                constructed = (
+                    f"powershell.exe -ExecutionPolicy Bypass -Command {body}"
+                    if product == "windows"
+                    else f"/bin/sh -c 'test {body} --probe'"
+                )
+            elif f_lower in ("cs-uri-stem", "uri", "url", "target_url"):
+                constructed = body if body.startswith("/") else f"/{body}"
+            else:
+                constructed = body
+        else:
+            if f_lower in ("commandline", "cmdline", "process_command_line"):
+                parts = [p for p in (prefix, body, suffix) if p]
+                constructed = " ".join(parts)
             else:
                 mid = (
                     "hecate_canary"
@@ -174,7 +210,7 @@ def synthesize_events_from_rule(
                     else ""
                 )
                 constructed = prefix + body + mid + suffix
-            tp_event[f_base] = constructed
+        tp_event[f_base] = constructed
 
     # Populate realistic system context if missing
     if category == "process_creation":
