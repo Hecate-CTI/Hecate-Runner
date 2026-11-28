@@ -309,7 +309,7 @@ def confirms_technique(result: Mapping[str, Any]) -> bool:
     if _is_mock_or_synthetic(result):
         return False
     return (
-        result.get("status") in {"verified_true_positive", "query_match"}
+        result.get("status") == "verified_true_positive"
         and result_fidelity_scope(result) == "behavioral"
     )
 
