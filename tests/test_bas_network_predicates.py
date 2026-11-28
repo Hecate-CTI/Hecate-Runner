@@ -182,7 +182,7 @@ detection:
     assert selection is not None
     proc, _ = selection
     assert proc.technique_id == "T1190"
-    assert proc.fidelity_scope == "smoke_check"
+    assert proc.fidelity_scope == "behavioral"
 
 
 def test_network_rule_unrelated_port_or_process_does_not_match():

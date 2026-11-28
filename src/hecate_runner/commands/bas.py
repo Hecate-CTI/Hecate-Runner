@@ -514,10 +514,18 @@ def bas_verify_cmd(
     platforms = fm.get("platform") or []
     if isinstance(platforms, str):
         platforms = [platforms]
-    platforms_lower = {str(p).strip().lower() for p in platforms if str(p).strip()}
-    is_cloud = any(p in ("cloud", "aws", "gcp", "azure", "k8s", "iaas") for p in platforms_lower)
+    platforms_list = [str(p).strip().lower() for p in platforms if str(p).strip()]
+    is_cloud = any(p in ("cloud", "aws", "gcp", "azure", "k8s", "iaas") for p in platforms_list)
+    resolved_candidates = [
+        "linux" if p in ("container", "containers", "docker") else p for p in platforms_list
+    ]
     target_platform = (
-        "aws" if is_cloud else (next(iter(platforms_lower)) if platforms_lower else "linux")
+        "aws"
+        if is_cloud
+        else (
+            next((p for p in resolved_candidates if p in ("linux", "windows", "darwin")), None)
+            or (resolved_candidates[0] if resolved_candidates else "linux")
+        )
     )
     norm_platform = normalize_platform(target_platform)
 
