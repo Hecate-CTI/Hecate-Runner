@@ -487,3 +487,90 @@ detection:
     assert tp["CommandLine"].startswith("/bin/sh")
     assert "curl" in tp["CommandLine"]
     assert len(controls) == 2
+
+
+def test_synthesize_multiple_contains_constraints() -> None:
+    """Ensure multiple selections constraining the same field with 'contains' are all satisfied."""
+    rule_yaml = """
+title: Multi Contains Selection Rule
+logsource:
+    category: process_creation
+    product: macos
+detection:
+    selection_curl:
+        Image|endswith: /curl
+    selection_url:
+        CommandLine|contains:
+            - '193.29.224.151/'
+            - '77.221.152.34/'
+    selection_force:
+        CommandLine|contains: 'force=1'
+    condition: selection_curl and selection_url and selection_force
+"""
+    tp, _ = synthesize_events_from_rule(rule_yaml, hunt_id="H-0038")
+    assert tp["Image"] == "/usr/bin/curl"
+    assert "193.29.224.151/" in tp["CommandLine"]
+    assert "force=1" in tp["CommandLine"]
+
+    report = evaluate_rule_synthetically(rule_yaml, hunt_id="H-0038")
+    assert report["rule_triggered"] is True
+    assert report["true_positives"] == 1
+    assert report["false_positives"] == 0
+    assert report["is_clean"] is True
+
+
+def test_synthesize_contains_all_list_constraints() -> None:
+    """Ensure 'contains|all' modifier applies every constraint in a list."""
+    rule_yaml = """
+title: Contains All Modifiers Rule
+logsource:
+    category: process_creation
+    product: linux
+detection:
+    selection:
+        Image|endswith: /bash
+        CommandLine|contains|all:
+            - 'download_stage'
+            - 'execute_payload'
+    condition: selection
+"""
+    tp, _ = synthesize_events_from_rule(rule_yaml)
+    assert "download_stage" in tp["CommandLine"]
+    assert "execute_payload" in tp["CommandLine"]
+
+    report = evaluate_rule_synthetically(rule_yaml)
+    assert report["rule_triggered"] is True
+    assert report["true_positives"] == 1
+    assert report["false_positives"] == 0
+
+
+def test_synthesize_infers_windows_platform_from_detection_indicators() -> None:
+    """Ensure Windows platform and backslash paths are preserved when product is omitted."""
+    rule_yaml = r"""
+title: Unspecified Product Windows Backslash Rule
+logsource:
+    category: process_creation
+detection:
+    selection_python:
+        Image|endswith:
+            - \python.exe
+            - \python3.exe
+    selection_target:
+        CommandLine|contains:
+            - expressway
+            - telepresence
+    selection_protocol:
+        CommandLine|contains: https://
+    condition: all of selection_*
+"""
+    tp, _ = synthesize_events_from_rule(rule_yaml, hunt_id="H-0040")
+    assert tp["product"] == "windows"
+    assert tp["Image"].endswith(r"\python.exe")
+    assert "expressway" in tp["CommandLine"]
+    assert "https://" in tp["CommandLine"]
+
+    report = evaluate_rule_synthetically(rule_yaml, hunt_id="H-0040")
+    assert report["rule_triggered"] is True
+    assert report["true_positives"] == 1
+    assert report["false_positives"] == 0
+    assert report["is_clean"] is True
