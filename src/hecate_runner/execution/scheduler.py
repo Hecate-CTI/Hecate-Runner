@@ -95,18 +95,12 @@ class HuntExecutionScheduler:
                         _channel: str = channel,
                         _notifier: SlackNotificationRouter = notifier,
                     ) -> None:
-                        is_attachment = (
-                            isinstance(b, list) and len(b) > 0 and "color" in b[0]
-                        )
+                        is_attachment = isinstance(b, list) and len(b) > 0 and "color" in b[0]
                         _notifier.post_message(
                             _channel,
                             "Hecate Auto Hunt Notification",
-                            blocks=None
-                            if is_attachment
-                            else (b if isinstance(b, list) else None),
-                            attachments=b
-                            if isinstance(b, list) and is_attachment
-                            else None,
+                            blocks=None if is_attachment else (b if isinstance(b, list) else None),
+                            attachments=b if isinstance(b, list) and is_attachment else None,
                         )
 
                     self.notify_fn = _notify
