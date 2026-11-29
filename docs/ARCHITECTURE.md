@@ -25,13 +25,15 @@ flowchart LR
 | [Core](https://github.com/Hecate-Org/Hecate-Core) | Agents, grounding, Sigma/transpilation, workspace readers, CLI, monitor |
 | [Runner](../src/hecate_runner/) | Intake, quotas, scheduling, approvals, providers, BAS, notification/publication |
 | [Public](https://github.com/Hecate-Org/Hecate-Public) | Shareable hunts, research, query artifacts and starter knowledge |
-| Selected private workspace | Enterprise environment contract, guidance, `.env`, findings, execution ledger and `.hecate/` state |
+| Selected private workspace | Enterprise environment contract, guidance, interactive `.env`, findings, execution ledger and `.hecate/` state |
+| Isolated systemd services | Role env under `/etc/hecate/*.env` (workspace dotenv disabled) |
 
 A shared interpreter is needed for Runner's in-process Core integration. Export
 `HECATE_WORKSPACE` before invoking either application. Existing environment
 variables and a cwd `.env` can override selected-workspace dotenv values. Neither
 installation nor repository adjacency automatically creates a symlink or merges
-knowledge from another workspace.
+knowledge from another workspace. Autonomous nodes keep service secrets in
+`/etc/hecate`; see [SERVICES.md](SERVICES.md).
 
 ## Independent operating paths
 

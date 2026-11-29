@@ -50,25 +50,49 @@ We provide a streamlined setup script that auto-detects your repository paths, b
 
 ## 4. Role Isolation & Environment Files
 
-For security, background services run under unprivileged, non-login system accounts with dedicated credential files in `/etc/hecate/` (permissions `0640`, owner `root:hecate-<role>`):
+Isolated services do **not** read the workspace `.env`. Units set
+`HECATE_SERVICE_ISOLATED=1` and `PYTHON_DOTENV_DISABLED=1`, so credentials come
+only from process environment / `/etc/hecate/*.env`. Interactive CLI work still
+uses the selected workspace `.env`.
+
+Background services run under unprivileged, non-login system accounts with
+dedicated credential files in `/etc/hecate/` (permissions `0640`, owner
+`root:hecate-<role>`):
 
 * **`reader.env` (`hecate-reader`):**
-  Read-only permissions. Contains CTI API keys, LLM/model endpoint tokens, and `SPLUNK_READ_TOKEN`.
+  Read-only permissions. Contains CTI API keys, research web search
+  (`TAVILY_API_KEY`), LLM/model endpoint tokens, and `SPLUNK_READ_TOKEN`.
   > [!CAUTION]
   > Never put publishing keys (`SPLUNK_WRITE_TOKEN`, GitHub App private keys, or Slack app tokens) into `reader.env`.
 
 * **`writer.env` (`hecate-writer`):**
   Publishing and maintenance permissions. Contains `SPLUNK_WRITE_TOKEN`, `SPLUNK_READ_TOKEN` (for SIEM audits), GitHub App private key paths, and MISP export keys.
   - Enable autonomous SIEM drift reconciliation: `HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=true`.
+  - Keep `TAVILY_API_KEY` here too when research-capable helpers may run under the writer role.
 
 * **`slack.env` (`hecate-slack`):**
   Slack integration tokens (`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`) and pinned channel IDs:
-  - `SLACK_CHANNEL_HUNTS_EXEC=C0CC5R9S4EP` (Executive hunts & verified true-positives)
-  - `SLACK_CHANNEL_THREAT_HUNTING=C0CCA3NLN0N` (Operational hunting & sweep findings)
-  - `SLACK_CHANNEL_OPS_METRICS=C0CC6PG0GAH` (Consolidated 24h operational pulse)
-  - (Optional domain digests: `DETECTION_ENGINEERING`, `THREAT_INTEL`, `EXPLOITS`, `SANDBOX`, `APT`, `CLOUD`, `C2`)
+  - `SLACK_CHANNEL_HUNTS_EXEC` — executive hunts and verified true-positives
+  - `SLACK_CHANNEL_THREAT_HUNTING` — operational hunting and sweep findings
+  - `SLACK_CHANNEL_OPS_METRICS` — consolidated 24h operational pulse
+  - Optional domain digests: `DETECTION_ENGINEERING`, `THREAT_INTEL`, `EXPLOITS`, `SANDBOX`, `APT`, `CLOUD`, `C2`
 
-Starter templates are located in [`deploy/service-env/`](../deploy/service-env/).
+Starter templates are in [`deploy/service-env/`](../deploy/service-env/).
+
+### Rotating shared keys (Tavily)
+
+After updating `TAVILY_API_KEY` in the workspace `.env`, sync it into the service
+files and restart reader/writer:
+
+```bash
+sudo bash scripts/sync-tavily-to-services.sh
+# optional explicit source:
+# sudo bash scripts/sync-tavily-to-services.sh /path/to/workspace/.env
+```
+
+The script updates `/etc/hecate/reader.env` and `writer.env`, restarts
+`hecate-runner-daemon` / `hecate-runner-maintenance`, and confirms the daemon
+process has the key (without printing it).
 
 ---
 

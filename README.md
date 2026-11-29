@@ -61,6 +61,9 @@ enterprise details out of public Git history.
 
 - Export `HECATE_WORKSPACE` before running either CLI. Both read that workspace's
   `.env`; an existing process environment wins, and a cwd `.env` is a local override.
+- Isolated systemd services ignore the workspace `.env` and use `/etc/hecate/*.env`
+  instead. After rotating `TAVILY_API_KEY`, run
+  `sudo bash scripts/sync-tavily-to-services.sh`.
 - Runner does not automatically create a `.env` symlink. A symlink is optional;
   it is not needed when the selected workspace is explicit.
 - LLM settings use `HECATE_LLM_PROVIDER`, `HECATE_LLM_MODEL` and, where applicable,

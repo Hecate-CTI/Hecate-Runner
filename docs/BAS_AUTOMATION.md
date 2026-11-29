@@ -129,7 +129,10 @@ connection is required or implied.
 
 ## Configuration and checks
 
-Keep configuration and credentials in the workspace's ignored `.env`:
+For interactive CLI, keep configuration and credentials in the workspace's
+ignored `.env`. Isolated systemd services ignore that file and use
+`/etc/hecate/*.env` (see `scripts/apply-bas-policy-restart.sh` for BAS policy
+propagation). Workspace example:
 
 ```dotenv
 HECATE_BAS_ENABLED=true
