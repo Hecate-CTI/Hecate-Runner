@@ -44,11 +44,19 @@ interpreter; `uv run --directory` may select a different project's environment.
 
 ## Workspace and secrets
 
-Export an absolute `HECATE_WORKSPACE` before launching either application. Both
-read its `.env`; existing environment values win and a cwd `.env` is an override.
-No symlink is created automatically. Copy `.env.example` only when `.env` does not
-exist, protect credentials with owner-only permissions, and do not source dotenv
-files as shell scripts. Restart long-running processes after configuration changes.
+Export an absolute `HECATE_WORKSPACE` before launching either application. For
+interactive CLI use, both read that workspace's `.env`; existing environment
+values win and a cwd `.env` is an override. No symlink is created automatically.
+Copy `.env.example` only when `.env` does not exist, protect credentials with
+owner-only permissions, and do not source dotenv files as shell scripts.
+
+Isolated systemd services do **not** load the workspace `.env`
+(`PYTHON_DOTENV_DISABLED=1`). Put service credentials in `/etc/hecate/*.env` and
+restart the affected units after changes. For `TAVILY_API_KEY` rotation:
+
+```bash
+sudo bash scripts/sync-tavily-to-services.sh
+```
 
 Seed a private workspace with reviewed Public content. Complete
 `knowledge/environment.md` with verified telemetry and adapt
@@ -135,12 +143,12 @@ The installer:
 Populate the required credentials in `/etc/hecate/` (permissions must be `0640` owned by `root:hecate-<role>`):
 
 * **`/etc/hecate/reader.env` (`hecate-reader`):**
-  Read-only ingestion keys. Contains `SPLUNK_READ_TOKEN`, `SPLUNK_HOST`, CTI feed API keys (e.g. `OTX_API_KEY`), and LLM configuration (`HECATE_LLM_PROVIDER`, `HECATE_LLM_MODEL`).
+  Read-only ingestion keys. Contains `SPLUNK_READ_TOKEN`, `SPLUNK_HOST`, CTI feed API keys (e.g. `OTX_API_KEY`), research web search (`TAVILY_API_KEY`), and LLM configuration (`HECATE_LLM_PROVIDER`, `HECATE_LLM_MODEL`).
   > [!CAUTION]
   > Never put publishing keys (`SPLUNK_WRITE_TOKEN`, GitHub App private keys, or Slack app tokens) into `reader.env`.
 
 * **`/etc/hecate/writer.env` (`hecate-writer`):**
-  Publishing and maintenance keys. Contains `SPLUNK_WRITE_TOKEN`, `SPLUNK_READ_TOKEN` (for SIEM audits), `HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=true`, GitHub App credentials (`HECATE_RUNNER_GITHUB_APP_PRIVATE_KEY_PATH`), and MISP publishing keys.
+  Publishing and maintenance keys. Contains `SPLUNK_WRITE_TOKEN`, `SPLUNK_READ_TOKEN` (for SIEM audits), `HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=true`, GitHub App credentials (`HECATE_RUNNER_GITHUB_APP_PRIVATE_KEY_PATH`), and MISP publishing keys. Keep `TAVILY_API_KEY` in sync when writer-side helpers may search the web.
 
 * **`/etc/hecate/slack.env` (`hecate-slack`):**
   Slack integration tokens (`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`) and pinned channel IDs:
@@ -184,6 +192,10 @@ rm -rf /tmp/hecate-runtime-stage
 ```
 
 The update script gracefully drains running workers, swaps `/opt/hecate/runtime` atomically, runs runtime contract verification, and restarts the services. Automatic rollback snapshots are preserved in `/var/backups/hecate-service-isolation/`.
+
+Runtime updates do **not** rewrite `/etc/hecate` secrets. After rotating keys in
+the workspace `.env` (especially `TAVILY_API_KEY`), run
+`sudo bash scripts/sync-tavily-to-services.sh` so daemon/maintenance pick them up.
 
 For detailed architecture and systemd hardening details, see [Background Services](SERVICES.md) and [Service Isolation](SERVICE_ISOLATION.md).
 

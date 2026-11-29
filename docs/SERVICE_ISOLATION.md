@@ -32,10 +32,12 @@ slack.env. Start from deploy/service-env/*.env.example and copy the applicable
 non-secret configuration and correctly scoped credentials from the current
 workspace configuration. Do not copy the entire operator environment.
 
-- Reader: CTI/model credentials, SPLUNK_READ_TOKEN, an optional restricted
-  SPLUNK_INGEST_TOKEN for lab telemetry, and optional GITHUB_READ_TOKEN.
+- Reader: CTI/model credentials, TAVILY_API_KEY (research web search),
+  SPLUNK_READ_TOKEN, an optional restricted SPLUNK_INGEST_TOKEN for lab
+  telemetry, and optional GITHUB_READ_TOKEN.
 - Writer: publishing credentials, SPLUNK_WRITE_TOKEN, and SPLUNK_READ_TOKEN
-  for drift/audit operations.
+  for drift/audit operations. Include TAVILY_API_KEY when writer-side helpers
+  may perform research web search.
 - Slack: Slack tokens and only the publishing/deployment credentials its
   enabled commands require.
 - Reader must not receive the writer token, GitHub publishing App key,
@@ -142,6 +144,19 @@ the broker socket is configured.
 Existing approved-procedure and full sensor/controller preflight checks remain
 mandatory. Broker access does not authorize new procedures or weaken a failed
 lab profile. Keep the existing container resources and internal network.
+
+## Rotating workspace keys into service env
+
+Isolated units ignore the workspace `.env`. After rotating a key that both
+interactive CLI and services need (for example `TAVILY_API_KEY`), update the
+workspace file, then sync into `/etc/hecate` and restart:
+
+    sudo bash scripts/sync-tavily-to-services.sh
+
+Optional source override: pass the workspace `.env` path as the first argument.
+The script writes `reader.env` and `writer.env`, restarts daemon/maintenance,
+and checks that the daemon process environment includes the key without
+printing the secret.
 
 ## Verify after migration
 

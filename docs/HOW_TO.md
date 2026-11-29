@@ -94,8 +94,9 @@ Foreground processes can run independently in shells using the same environment:
 | `hecate-agent monitor` | Interactive terminal dashboard |
 
 Hecate background workers can run as dedicated, security-isolated systemd services.
-For a complete guide on each service role, required credentials, and operational
-procedures, refer to [`docs/SERVICES.md`](SERVICES.md).
+They read `/etc/hecate/*.env`, not the workspace `.env`. For roles, credentials,
+Tavily rotation (`scripts/sync-tavily-to-services.sh`), and operations, see
+[`docs/SERVICES.md`](SERVICES.md).
 
 ### Quickstart Setup
 
