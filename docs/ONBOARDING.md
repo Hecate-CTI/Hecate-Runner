@@ -152,8 +152,8 @@ Populate the required credentials in `/etc/hecate/` (permissions must be `0640` 
 
 * **`/etc/hecate/slack.env` (`hecate-slack`):**
   Slack integration tokens (`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`) and pinned channel IDs:
-  - `SLACK_CHANNEL_HUNTS_EXEC`: Executive findings and PR notifications (e.g., `C0CC5R9S4EP`).
-  - `SLACK_CHANNEL_THREAT_HUNTING`: Operational hunting and sweep findings feed (e.g., `C0CCA3NLN0N`).
+  - `SLACK_CHANNEL_THREAT_HUNTING`: Operational hunt sweep outcomes (single destination; e.g., `C0CCA3NLN0N`).
+  - `SLACK_CHANNEL_HUNTS_EXEC`: Executive digests / PR notifications (not a duplicate of sweep posts).
   - `SLACK_CHANNEL_OPS_METRICS`: Daily consolidated operations pulse (e.g., `C0CC6PG0GAH`).
 
 Starter templates are available in [`deploy/service-env/`](../deploy/service-env/).

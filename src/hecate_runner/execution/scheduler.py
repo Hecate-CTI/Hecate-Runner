@@ -81,28 +81,33 @@ class HuntExecutionScheduler:
 
                 notifier = SlackNotificationRouter(self.settings)
                 if notifier.is_configured:
-                    channels: list[str] = []
-                    if self.settings.slack_channel_hunts_exec:
-                        channels.append(self.settings.slack_channel_hunts_exec)
-                    if (
+                    # One channel per sweep message. Prefer threat-hunting
+                    # (operational findings); fall back to hunts-exec.
+                    channel = (
                         self.settings.slack_channel_threat_hunting
-                        and self.settings.slack_channel_threat_hunting not in channels
-                    ):
-                        channels.append(self.settings.slack_channel_threat_hunting)
-                    if not channels:
-                        channels.append("#all-hecate-hunt")
+                        or self.settings.slack_channel_hunts_exec
+                        or "#all-hecate-hunt"
+                    )
 
-                    def _notify(b: list[dict[str, Any]] | str) -> None:
-                        is_attachment = isinstance(b, list) and len(b) > 0 and "color" in b[0]
-                        for ch in channels:
-                            notifier.post_message(
-                                ch,
-                                "Hecate Auto Hunt Notification",
-                                blocks=None
-                                if is_attachment
-                                else (b if isinstance(b, list) else None),
-                                attachments=b if isinstance(b, list) and is_attachment else None,
-                            )
+                    def _notify(
+                        b: list[dict[str, Any]] | str,
+                        *,
+                        _channel: str = channel,
+                        _notifier: SlackNotificationRouter = notifier,
+                    ) -> None:
+                        is_attachment = (
+                            isinstance(b, list) and len(b) > 0 and "color" in b[0]
+                        )
+                        _notifier.post_message(
+                            _channel,
+                            "Hecate Auto Hunt Notification",
+                            blocks=None
+                            if is_attachment
+                            else (b if isinstance(b, list) else None),
+                            attachments=b
+                            if isinstance(b, list) and is_attachment
+                            else None,
+                        )
 
                     self.notify_fn = _notify
             except Exception as exc:
