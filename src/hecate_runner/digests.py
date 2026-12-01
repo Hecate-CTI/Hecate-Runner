@@ -244,10 +244,13 @@ def collect_threat_hunting_metrics(settings: Settings, hours: int = 24) -> dict[
 
     # 3. Cost & Spend
     metrics_store = MetricsStore(settings.metrics_file)
-    records = metrics_store.aggregate(days=1)
-    spend_today = sum(float(r.get("estimated_cost_usd") or 0.0) for r in records)
-    budget = float(settings.daily_budget_usd or 20.0)
-    budget_pct = round((spend_today / budget) * 100, 1) if budget > 0 else 0.0
+    spend_today = metrics_store.summary(days=1)["spend_today_usd"]
+    budget = float(settings.daily_budget_usd)
+    budget_pct = (
+        f"{round((spend_today / budget) * 100, 1)}%"
+        if spend_today is not None and budget > 0
+        else "Unavailable"
+    )
 
     return {
         "total_hunts": len(all_hunts),
@@ -255,6 +258,6 @@ def collect_threat_hunting_metrics(settings: Settings, hours: int = 24) -> dict[
         "status_counts": status_counts,
         "spend_today_usd": spend_today,
         "daily_budget_usd": budget,
-        "budget_pct": f"{budget_pct}%",
+        "budget_pct": budget_pct,
         "hunt_spotlights": hunt_spotlights,
     }

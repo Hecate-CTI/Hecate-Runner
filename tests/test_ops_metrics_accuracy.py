@@ -2,11 +2,13 @@ import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
+import pytest
 from typer.testing import CliRunner
 
 from hecate_runner import cli
+from hecate_runner.digests import collect_threat_hunting_metrics
 from hecate_runner.metrics import CycleMetrics, MetricsStore
-from hecate_runner.slack_blocks import build_ops_metrics_card
+from hecate_runner.slack_blocks import build_ops_metrics_card, build_threat_hunting_digest_card
 
 
 def record(store, outcome="draft_created", hunt_id="H-0001", rules=2, age=0, cost=0.25, at=None):
@@ -95,3 +97,64 @@ def test_legacy_llm_stage_without_usage_is_unpriced(tmp_path):
     data["stages"] = [{"stage": "sigma_generation", "duration_ms": 10}]
     store.path.write_text(json.dumps(data) + "\n")
     assert store.summary()["total_cost_usd"] is None
+
+
+def test_unreadable_history_is_unavailable_in_the_slack_card(tmp_path):
+    path = tmp_path / "metrics.jsonl"
+    path.mkdir()
+    summary = MetricsStore(path).summary()
+    card = str(build_ops_metrics_card(summary))
+    assert "Unavailable" in card
+    assert "None hunts" not in card
+    assert "0 hunts" not in card
+    assert "All sources idle" not in card
+    assert "$0.00" not in card
+
+
+def test_unreadable_history_is_unavailable_in_the_cli(settings, monkeypatch):
+    monkeypatch.setattr(cli, "Settings", lambda: settings)
+    settings.metrics_file.mkdir(parents=True)
+    result = CliRunner().invoke(cli.app, ["ops-digest", "--no-post"])
+    assert result.exit_code == 0, result.output
+    # Assert the rendered table, independently of diagnostics on stderr.
+    assert "Unavailable" in result.stdout
+    assert "$0.00" not in result.stdout
+    assert "None" not in result.stdout
+
+
+@pytest.mark.parametrize("yesterday_cost,today_cost", [(100.0, 0.5), (None, 0.5), (1.0, None)])
+def test_threat_hunting_digest_uses_utc_daily_spend_and_preserves_unknowns(
+    settings, yesterday_cost, today_cost
+):
+    now = datetime(2026, 11, 23, 12, tzinfo=UTC)
+    store = MetricsStore(settings.metrics_file)
+    with patch("hecate_runner.metrics.datetime") as clock:
+        clock.now.return_value = now
+        clock.fromisoformat.side_effect = datetime.fromisoformat
+        record(store, at=now.replace(hour=0) - timedelta(seconds=1), cost=yesterday_cost)
+        record(store, at=now, cost=today_cost, hunt_id="H-0002")
+        data = collect_threat_hunting_metrics(settings)
+    assert data["spend_today_usd"] == today_cost
+    assert data["budget_pct"] == ("2.5%" if today_cost is not None else "Unavailable")
+    card = str(build_threat_hunting_digest_card(data))
+    if today_cost is None:
+        assert "Unavailable" in card
+        assert "$0.00" not in card
+    else:
+        assert "$0.50" in card
+
+
+def test_threat_hunting_digest_respects_zero_budget(settings):
+    settings.daily_budget_usd = 0
+    record(MetricsStore(settings.metrics_file), cost=0.5)
+    data = collect_threat_hunting_metrics(settings)
+    assert data["daily_budget_usd"] == 0
+    assert data["budget_pct"] == "Unavailable"
+
+
+def test_threat_hunting_digest_preserves_unreadable_history(settings):
+    settings.metrics_file.mkdir(parents=True)
+    data = collect_threat_hunting_metrics(settings)
+    assert data["spend_today_usd"] is None
+    assert data["budget_pct"] == "Unavailable"
+    assert "Unavailable" in str(build_threat_hunting_digest_card(data))
