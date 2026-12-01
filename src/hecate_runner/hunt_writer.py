@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from hecate_agent.core.atomic_write import atomic_write_text
 
-from hecate_runner.atomic_write import atomic_write_text
 from hecate_runner.bas.approved import confirms_technique, result_fidelity_scope, result_status
 from hecate_runner.hecate_client import HypothesisResult
 

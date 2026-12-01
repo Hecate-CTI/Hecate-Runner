@@ -6,8 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-
-from hecate_runner.atomic_write import DEFAULT_FILE_MODE, atomic_write_text
+from hecate_agent.core.atomic_write import DEFAULT_FILE_MODE, atomic_write_text
 
 
 def test_writes_content(tmp_path: Path) -> None:

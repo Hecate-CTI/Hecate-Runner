@@ -14,7 +14,9 @@ import shutil
 import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
+
+from hecate_agent.core.subprocess_utils import run_process_group
 
 from hecate_runner.bas.base import (
     BASProvider,
@@ -23,7 +25,6 @@ from hecate_runner.bas.base import (
     DetonationStage,
     SafetyViolationError,
 )
-from hecate_runner.subprocess_utils import run_process_group
 
 log = logging.getLogger(__name__)
 
@@ -98,7 +99,9 @@ class StratusConnector(BASProvider):
         execution_env = dict(os.environ) if env is None else env
 
         def run(args: list[str]) -> str:
-            proc = run_process_group(args, text=True, env=execution_env, timeout=10, check=False)
+            proc: subprocess.CompletedProcess[str] = run_process_group(
+                args, text=True, env=execution_env, timeout=10, check=False
+            )
             if proc.returncode != 0:
                 raise ValueError("Cloud identity lookup failed")
             return proc.stdout.strip()
@@ -234,12 +237,15 @@ class StratusConnector(BASProvider):
         """Execute Stratus with the verified operation's environment."""
         if self._runner_fn is not None:
             return self._runner_fn(args, timeout)
-        return run_process_group(
-            [self.binary_path, *args],
-            text=True,
-            env=env,
-            timeout=timeout,
-            check=False,
+        return cast(
+            subprocess.CompletedProcess[str],
+            run_process_group(
+                [self.binary_path, *args],
+                text=True,
+                env=env,
+                timeout=timeout,
+                check=False,
+            ),
         )
 
     def health_check(self) -> dict[str, Any]:

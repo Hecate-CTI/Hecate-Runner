@@ -8,7 +8,8 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 
-from hecate_runner.atomic_write import atomic_write_text
+from hecate_agent.core.atomic_write import atomic_write_text
+
 from hecate_runner.bas.approved import (
     APPROVED_PROCEDURES,
     ApprovedProcedure,

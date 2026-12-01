@@ -13,7 +13,8 @@ import time
 from dataclasses import dataclass
 from typing import IO, Any
 
-from hecate_runner.atomic_write import atomic_write_text
+from hecate_agent.core.atomic_write import atomic_write_text
+
 from hecate_runner.config import Settings
 from hecate_runner.log_rotation import rotate_log_if_needed
 from hecate_runner.work_locks import acquire_work_lock

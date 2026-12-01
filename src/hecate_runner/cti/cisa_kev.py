@@ -59,7 +59,7 @@ class CisaKevProvider(CTIProvider):
     def _write_cursor(self, date_added: datetime) -> None:
         """Advance the cursor to the given date."""
         try:
-            from hecate_runner.atomic_write import atomic_write_text
+            from hecate_agent.core.atomic_write import atomic_write_text
 
             atomic_write_text(
                 self.cursor_file, json.dumps({"last_date_added": date_added.isoformat()})
@@ -73,7 +73,7 @@ class CisaKevProvider(CTIProvider):
             return self._catalog_cache
 
         try:
-            from hecate_runner.http_pool import pooled_get
+            from hecate_agent.core.http_pool import pooled_get
 
             response = pooled_get(
                 CISA_KEV_URL,

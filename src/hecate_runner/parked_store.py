@@ -20,7 +20,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from hecate_runner.atomic_write import atomic_write_text
+from hecate_agent.core.atomic_write import atomic_write_text
+
 from hecate_runner.cti import CTIItem
 
 log = logging.getLogger(__name__)

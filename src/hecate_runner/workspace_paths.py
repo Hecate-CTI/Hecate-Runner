@@ -170,7 +170,7 @@ def write_artifact(path: Path, content: str, workspace: Path) -> None:
         raise ValueError("Artifact exceeds its byte limit")
     with _parent(workspace, path) as (checked, parent_fd):
         if parent_fd is None:
-            from hecate_runner.atomic_write import atomic_write_text
+            from hecate_agent.core.atomic_write import atomic_write_text
 
             atomic_write_text(checked, content)
             return

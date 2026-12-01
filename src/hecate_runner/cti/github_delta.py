@@ -17,8 +17,8 @@ from urllib.parse import quote
 
 import httpx
 import yaml
+from hecate_agent.core.atomic_write import atomic_write_text
 
-from hecate_runner.atomic_write import atomic_write_text
 from hecate_runner.cti.base import CTIItem, CTIProvider
 from hecate_runner.integration_health import record_health
 

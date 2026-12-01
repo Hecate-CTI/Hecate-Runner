@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from hecate_runner.http_pool import close_shared_clients, get_shared_client
+from hecate_agent.core.http_pool import close_shared_clients, get_shared_client
 
 
 def test_get_shared_client_reuses_instance() -> None:

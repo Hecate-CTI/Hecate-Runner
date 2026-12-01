@@ -25,6 +25,7 @@ from urllib.parse import quote
 
 import httpx
 import jwt
+from hecate_agent.core.sqlite_utils import connect_sqlite
 
 from hecate_runner.config import Settings
 from hecate_runner.hunt_audit import (
@@ -39,7 +40,6 @@ from hecate_runner.public_review import (
     require_public_review,
     review_digest,
 )
-from hecate_runner.sqlite_utils import connect_sqlite
 
 log = logging.getLogger(__name__)
 

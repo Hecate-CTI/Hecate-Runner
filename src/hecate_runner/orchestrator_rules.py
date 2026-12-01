@@ -10,10 +10,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
+from hecate_agent.core.atomic_write import atomic_write_text
 from hecate_agent.core.command_rules import command_candidates
 from hecate_agent.core.sigma_semantics import repair_sigma_semantics, semantic_problem
 
-from hecate_runner.atomic_write import atomic_write_text
 from hecate_runner.context_metrics import log_payload_metrics
 from hecate_runner.cti import CTIItem
 from hecate_runner.cti.reference_rules import reference_candidates

@@ -15,10 +15,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from hecate_runner.atomic_write import atomic_write_text
+from hecate_agent.core.atomic_write import atomic_write_text
+from hecate_agent.core.sqlite_utils import connect_sqlite, connect_sqlite_ro
+
 from hecate_runner.lifecycle import get_hunt_lifecycle, set_hunt_lifecycle
 from hecate_runner.slack_bot import sync_queries_for_hunt, undeploy_queries_for_hunt
-from hecate_runner.sqlite_utils import connect_sqlite, connect_sqlite_ro
 from hecate_runner.workspace_paths import (
     is_valid_hunt_id,
     list_query_hunt_ids,
@@ -723,7 +724,7 @@ def init_drift_db(workspace: Path) -> sqlite3.Connection:
     """Initialize and return SQLite connection for SIEM drift history and versioning."""
     db_path = get_drift_db_path(workspace)
     resolved = db_path.resolve()
-    conn = connect_sqlite(db_path)
+    conn: sqlite3.Connection = connect_sqlite(db_path)
     if resolved not in _drift_db_initialized or not db_path.exists():
         with conn:
             conn.executescript(

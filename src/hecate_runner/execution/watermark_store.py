@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from hecate_runner.sqlite_utils import connect_sqlite
+from hecate_agent.core.sqlite_utils import connect_sqlite
 
 log = logging.getLogger(__name__)
 

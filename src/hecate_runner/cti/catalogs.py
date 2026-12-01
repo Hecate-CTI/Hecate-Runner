@@ -137,7 +137,7 @@ class LolDriversProvider(CatalogProvider):
         import json
         import time
 
-        from hecate_runner.atomic_write import atomic_write_text
+        from hecate_agent.core.atomic_write import atomic_write_text
 
         hashes = set(re.findall(r"\b[a-fA-F0-9]{64}\b", text.lower()))
         if not hashes:

@@ -20,8 +20,8 @@ from typing import Any
 
 import feedparser
 import httpx
+from hecate_agent.core.atomic_write import atomic_write_text
 
-from hecate_runner.atomic_write import atomic_write_text
 from hecate_runner.cti.base import ATTACK_TECHNIQUE_LINE, CTIItem, CTIProvider, extract_article_text
 
 log = logging.getLogger(__name__)

@@ -17,11 +17,11 @@ from typing import Any
 from uuid import UUID
 
 import yaml
+from hecate_agent.core.atomic_write import atomic_write_text
 from hecate_agent.core.sigma_evaluator import SigmaEvaluator
 from hecate_agent.core.sigma_transpiler import SigmaTranspiler
 from sigma.collection import SigmaCollection
 
-from hecate_runner.atomic_write import atomic_write_text
 from hecate_runner.bas.approved import APPROVED_PROCEDURES
 from hecate_runner.config import Settings
 from hecate_runner.github_publisher import _validate_public_bundle

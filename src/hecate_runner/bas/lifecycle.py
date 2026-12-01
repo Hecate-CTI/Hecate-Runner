@@ -23,7 +23,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from hecate_runner.atomic_write import atomic_write_text
+from hecate_agent.core.atomic_write import atomic_write_text
+
 from hecate_runner.bas.base import SafetyViolationError
 from hecate_runner.bas.docker_access import run_docker
 from hecate_runner.bas.paths import permitted_tmp_path

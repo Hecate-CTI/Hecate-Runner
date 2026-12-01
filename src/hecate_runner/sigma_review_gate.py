@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from hecate_agent.core.atomic_write import atomic_write_text
 from hecate_agent.core.sigma_review_policy import review_block_reason
 
-from hecate_runner.atomic_write import atomic_write_text
 from hecate_runner.workspace_paths import read_artifact, workspace_path
 
 _NATIVE_SUFFIXES = (".spl", ".kql", ".eql", ".cql", ".s1ql", ".leql")
