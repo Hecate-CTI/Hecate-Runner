@@ -1376,6 +1376,21 @@ class Settings(BaseSettings):
             "Items targeting solely older CVEs are filtered/parked as legacy."
         ),
     )
+    estate_scope_mode: Literal["park_cti", "parked_draft", "off"] = Field(
+        default="park_cti",
+        validation_alias=AliasChoices(
+            "HECATE_RUNNER_ESTATE_SCOPE_MODE",
+            "HECATE_ESTATE_SCOPE_MODE",
+        ),
+        description=(
+            "How the orchestrator handles CTI items targeting applications or platforms "
+            "outside the verified knowledge/environment.md profile: "
+            "'park_cti' parks out-of-scope CTI items before drafting; "
+            "'parked_draft' authors them as planning-only drafts with an activation gate "
+            "and skips SIEM deploy/probes; "
+            "'off' disables estate scope filtering."
+        ),
+    )
     vt_api_key: str | None = Field(
         default=None,
         alias="VT_API_KEY",

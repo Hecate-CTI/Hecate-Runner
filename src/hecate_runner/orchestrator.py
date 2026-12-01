@@ -27,6 +27,7 @@ from hecate_runner.config import Settings
 from hecate_runner.context_metrics import log_payload_metrics
 from hecate_runner.cti import CTIItem, CTIProvider, get_provider
 from hecate_runner.dead_letter import clear_retry
+from hecate_runner.estate_scope import EstateScopeFilter
 from hecate_runner.github_publisher import enqueue_hunt, sync_outbox
 from hecate_runner.hecate_client import HecateClient, HecateError
 from hecate_runner.hunt_writer import (
@@ -135,6 +136,7 @@ class RunResult:
             "parked_after_research",
             "parked_after_hypothesis",
             "parked_no_techniques",
+            "parked_out_of_scope",
             "dead_letter",
         }
 
@@ -1302,6 +1304,8 @@ class Orchestrator(
         related_hunts: list[str],
         state: OrchestratorState,
         parked_count: int,
+        activation_gate_reason: str = "",
+        activation_gate_targets: list[str] | None = None,
     ) -> RunResult:
         """Write hunt draft to disk, trigger Sigma derivations/BAS validations, and publish."""
         try:
@@ -1327,6 +1331,8 @@ class Orchestrator(
                     claim_evidence=self._claim_evidence,
                     detection_guidance=self._detection_guidance,
                     enrichment_citations=list(self._enrichment_citations),
+                    activation_gate_reason=activation_gate_reason,
+                    activation_gate_targets=list(activation_gate_targets or []),
                 )
                 req.grounding_section = self._grounding_section(req, item, technique_facts)
                 with self.metrics.measure("draft_write"):
@@ -1376,6 +1382,7 @@ class Orchestrator(
 
         result = RunResult(
             outcome="draft_created",
+            detail=(f"activation_gate: {activation_gate_reason}" if activation_gate_reason else ""),
             hunt_id=hunt_id,
             draft_path=path,
             research_id=research_id,
@@ -1468,6 +1475,53 @@ class Orchestrator(
         if grounding_result is not None:
             return grounding_result
 
+        # 6b. Estate Scope Gate against knowledge/environment.md
+        activation_gate_reason = ""
+        activation_gate_targets: list[str] = []
+        scope_mode = getattr(self.settings, "estate_scope_mode", "off")
+        if scope_mode in {"park_cti", "parked_draft"}:
+            decision = EstateScopeFilter.from_workspace(self.settings.hecate_workspace).evaluate(
+                item,
+                hypothesis_text=getattr(hypothesis, "hypothesis", "") or "",
+                platforms=platforms,
+            )
+            if not decision.in_scope:
+                if scope_mode == "park_cti":
+                    reason = f"out of estate scope: {decision.reason}"
+                    try:
+                        park(self.settings.cti_queue_dir_resolved, item, reason)
+                    except OSError as exc:
+                        log.warning(
+                            "Could not park out-of-scope CTI item (%s); drafting with activation gate.",
+                            exc,
+                        )
+                        activation_gate_reason = f"Out of estate scope: {decision.reason}"
+                        activation_gate_targets = list(decision.detected_targets)
+                    else:
+                        self.trail.step("scope", "park: %s; draft slot refunded", reason)
+                        log.info(
+                            "Parking out-of-scope CTI item from %s (%s): %s",
+                            item.source,
+                            item.title[:60] or "untitled",
+                            reason,
+                        )
+                        state.refund_draft()
+                        self._advance_past(item)
+                        return RunResult(
+                            outcome="parked_out_of_scope",
+                            detail=reason,
+                            research_id=research_id,
+                            parked_count=parked_count + 1,
+                        )
+                else:
+                    activation_gate_reason = f"Out of estate scope: {decision.reason}"
+                    activation_gate_targets = list(decision.detected_targets)
+                    self.trail.step(
+                        "scope",
+                        "activation_gate: %s (authoring as parked draft)",
+                        decision.reason,
+                    )
+
         # 7. Drafting, Publication & Notifications Phase
         return self._execute_drafting_and_publishing_phase(
             item,
@@ -1479,6 +1533,8 @@ class Orchestrator(
             related_hunts=related_hunts,
             state=state,
             parked_count=parked_count,
+            activation_gate_reason=activation_gate_reason,
+            activation_gate_targets=activation_gate_targets,
         )
 
 
