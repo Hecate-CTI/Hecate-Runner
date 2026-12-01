@@ -322,7 +322,7 @@ def build_release(
                     "platform_execution": "not_tested",
                 }
             else:
-                native[target] = {"status": "unsupported", "reason": result.error_message}
+                native[target] = {"status": "unsupported", "reason": result.error_message or ""}
         entries.append(
             {
                 "id": case["id"],

@@ -327,7 +327,8 @@ def replay_events(
             add("dns_query", {"QueryName": value})
             add("network_connection", {"DestinationHostname": value})
         elif rtype == "url":
-            host, path, query = url_parts(value)
+            host, _port, path = url_parts(value)
+            query = value.partition("?")[2].split("#", 1)[0]
             add("proxy", {"c-uri": value, **({"cs-host": host} if host else {})})
             add(
                 "webserver",
