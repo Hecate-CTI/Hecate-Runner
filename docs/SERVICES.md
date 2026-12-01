@@ -72,8 +72,8 @@ dedicated credential files in `/etc/hecate/` (permissions `0640`, owner
 
 * **`slack.env` (`hecate-slack`):**
   Slack integration tokens (`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`) and pinned channel IDs:
-  - `SLACK_CHANNEL_HUNTS_EXEC` — executive hunts and verified true-positives
-  - `SLACK_CHANNEL_THREAT_HUNTING` — operational hunting and sweep findings
+  - `SLACK_CHANNEL_HUNTS_EXEC` — executive / digests (not duplicate sweep posts)
+  - `SLACK_CHANNEL_THREAT_HUNTING` — operational hunt sweep outcomes (single destination)
   - `SLACK_CHANNEL_OPS_METRICS` — consolidated 24h operational pulse
   - Optional domain digests: `DETECTION_ENGINEERING`, `THREAT_INTEL`, `EXPLOITS`, `SANDBOX`, `APT`, `CLOUD`, `C2`
 

@@ -492,10 +492,10 @@ def test_scheduler_pivot_on_recommended_action() -> None:
     assert should_pivot is True
 
 
-def test_scheduler_dual_channel_notification(
+def test_scheduler_single_channel_notification(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """HuntExecutionScheduler dispatches sweep notifications to executive and threat hunting channels."""
+    """Sweep notifications go to one channel (threat-hunting preferred)."""
     posted_channels: list[str] = []
 
     class MockNotifier:
@@ -521,5 +521,4 @@ def test_scheduler_dual_channel_notification(
     assert scheduler.notify_fn is not None
 
     scheduler.notify_fn([{"type": "section", "text": {"type": "mrkdwn", "text": "test"}}])
-    assert "C0CC5R9S4EP" in posted_channels
-    assert "C0CCA3NLN0N" in posted_channels
+    assert posted_channels == ["C0CCA3NLN0N"]
