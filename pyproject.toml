@@ -119,6 +119,7 @@ warn_redundant_casts = true
 warn_unused_ignores = true
 warn_return_any = true
 files = ["src/hecate_runner"]
+mypy_path = ["../Hecate-Core"]
 
 [[tool.mypy.overrides]]
 module = "tests.*"
@@ -132,10 +133,17 @@ ignore_missing_imports = true
 module = "tavily.*"
 ignore_missing_imports = true
 
-# hecate-agent ships no py.typed marker, so mypy cannot see into it.
+[[tool.mypy.overrides]]
+module = ["numpy", "numpy.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+follow_imports_for_stubs = true
+
+# hecate-agent ships py.typed for consumer type checking; suppress Core's own
+# non-strict internals from failing Runner's strict checks.
 [[tool.mypy.overrides]]
 module = "hecate_agent.*"
-ignore_missing_imports = true
+ignore_errors = true
 
 # Following tiktoken pulls in numpy's stubs, which use 3.12-only syntax that a
 # python_version = "3.11" check cannot parse -- the whole run then stops.

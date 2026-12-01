@@ -360,6 +360,8 @@ class SiemAlertVerifier:
         from hecate_agent.core.splunk_client import SplunkClient
 
         try:
+            if not splunk_host:
+                raise ValueError("Missing SPLUNK_HOST")
             client = SplunkClient(
                 host=splunk_host,
                 token=splunk_role_token("read", env),
@@ -651,6 +653,8 @@ class SiemAlertVerifier:
             f"(settle={settle_sec:.1f}s, max_attempts={attempts})"
         ]
         try:
+            if not splunk_host:
+                raise ValueError("Missing SPLUNK_HOST")
             client = SplunkClient(
                 host=splunk_host,
                 token=splunk_role_token("read", env),

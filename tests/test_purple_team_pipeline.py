@@ -489,3 +489,22 @@ detection:
     outcome = replay_rule(broad_web_rule, events)
     assert outcome.status == "baseline_match"
     assert outcome.false_positives > 0
+
+
+def test_replay_events_unpacks_url_parts_correctly() -> None:
+    from hecate_agent.core.provenance import IndicatorRecord
+
+    from hecate_runner.purple_team import replay_events
+
+    record = IndicatorRecord(
+        value="https://evil.example:8443/api/upload?x=1#frag",
+        type="url",
+        role="c2",
+    )
+    events = replay_events(records=[record], artifacts=[])
+    assert "webserver" in events
+    web = events["webserver"][0]
+    assert web["cs-host"] == "evil.example"
+    assert web["cs-uri-stem"] == "/api/upload"
+    assert web["cs-uri-query"] == "x=1"
+    assert web["cs-method"] == "POST"
