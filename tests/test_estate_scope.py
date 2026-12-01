@@ -317,7 +317,7 @@ def test_orchestrator_park_cti_skips_out_of_scope_at_intake_and_drafts_next_in_s
     )
     provider = _QueueProvider([wp_item, drupal_item])
     orch = Orchestrator(settings=settings, hecate=mock_hecate, cti_provider=provider)
-    with patch("hecate_agent.api.generate_enrichment_summary", return_value=""):
+    with patch("hecate_agent.api.generate_enrichment_summary", return_value="") as enrich:
         result = orch.run_once()
 
     assert result.outcome == "draft_created"
@@ -326,6 +326,101 @@ def test_orchestrator_park_cti_skips_out_of_scope_at_intake_and_drafts_next_in_s
     assert len(parked) == 1
     assert "out of estate scope" in parked[0].reason.lower()
     assert mock_hecate.hypothesis_generator.call_count == 1
+    # WordPress parked at intake — enrichment runs only for the Drupal draft.
+    assert enrich.call_count == 1
+
+
+def test_orchestrator_park_cti_before_enrichment_even_when_triage_off(
+    settings: Settings, workspace: Path, mock_hecate: MagicMock
+) -> None:
+    """Structured foreign products must not burn enrichment/research when triage is off."""
+    _write_verified_env(workspace)
+    settings.estate_scope_mode = "park_cti"
+    settings.cti_triage = "off"
+    settings.research_enabled = True
+    settings.sigma_generation_enabled = False
+
+    wp_item = CTIItem(
+        source="vulncheck",
+        identifier="CVE-2026-9282",
+        title="VulnCheck KEV: CVE-2026-9282 - Unknown Vendor w3_total_cache",
+        content=(
+            "VulnCheck KEV: CVE-2026-9282\n"
+            "Target System: Unknown Vendor w3_total_cache\n"
+            "Unauthenticated attackers exploit W3 Total Cache WordPress plugin (T1190)."
+        ),
+        metadata={"vendor": "Unknown Vendor", "product": "w3_total_cache", "techniques": ["T1190"]},
+    )
+    orch = Orchestrator(
+        settings=settings,
+        hecate=mock_hecate,
+        cti_provider=SingleItemProvider(wp_item),
+    )
+    with patch("hecate_agent.api.generate_enrichment_summary", return_value="") as enrich:
+        result = orch.run_once()
+
+    # Intake parks estate-scope misses without requiring cti_triage=park, so the
+    # cycle reports no actionable CTI — never enrichment/research/hypothesis.
+    assert result.outcome == "no_actionable_cti"
+    assert result.parked_count == 1
+    assert enrich.call_count == 0
+    assert mock_hecate.research_new.call_count == 0
+    assert mock_hecate.hypothesis_generator.call_count == 0
+    parked = list_parked(settings.cti_queue_dir_resolved)
+    assert len(parked) == 1
+    assert "out of estate scope" in parked[0].reason.lower()
+
+
+def test_estate_scope_filter_caches_environment_mtime(tmp_path: Path) -> None:
+    from hecate_runner.estate_scope import EstateScopeFilter, clear_estate_scope_cache
+
+    clear_estate_scope_cache()
+    _write_verified_env(tmp_path)
+    first = EstateScopeFilter.from_workspace(tmp_path)
+    second = EstateScopeFilter.from_workspace(tmp_path)
+    assert first is second
+
+    env_path = tmp_path / "knowledge" / "environment.md"
+    env_path.write_text(env_path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    third = EstateScopeFilter.from_workspace(tmp_path)
+    assert third is not first
+    clear_estate_scope_cache()
+
+
+def test_orchestrator_run_body_early_scope_park_before_quota_and_enrichment(
+    settings: Settings, workspace: Path, mock_hecate: MagicMock
+) -> None:
+    """Body-level early gate parks before draft quota / enrichment if intake did not."""
+    _write_verified_env(workspace)
+    settings.estate_scope_mode = "park_cti"
+    settings.cti_triage = "off"
+    settings.research_enabled = True
+    settings.sigma_generation_enabled = False
+
+    wp_item = CTIItem(
+        source="vulncheck",
+        identifier="CVE-2026-9282",
+        title="VulnCheck KEV: CVE-2026-9282 - Unknown Vendor w3_total_cache",
+        content="Target System: Unknown Vendor w3_total_cache (T1190).",
+        metadata={"vendor": "Unknown Vendor", "product": "w3_total_cache", "techniques": ["T1190"]},
+    )
+    orch = Orchestrator(
+        settings=settings,
+        hecate=mock_hecate,
+        cti_provider=SingleItemProvider(wp_item),
+    )
+    with (
+        patch.object(orch, "_next_actionable_item", return_value=(wp_item, 0, 0)),
+        patch.object(orch, "_advance_past", return_value=True),
+        patch("hecate_agent.api.generate_enrichment_summary", return_value="") as enrich,
+    ):
+        result = orch.run_once()
+
+    assert result.outcome == "parked_out_of_scope"
+    assert result.parked_count == 1
+    assert enrich.call_count == 0
+    assert mock_hecate.research_new.call_count == 0
+    assert mock_hecate.hypothesis_generator.call_count == 0
 
 
 def test_orchestrator_park_cti_catches_windows_only_after_hypothesis(
