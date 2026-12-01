@@ -7,6 +7,7 @@ from pathlib import Path
 from hecate_runner.lifecycle import (
     get_hunt_lifecycle,
     parse_hunt_frontmatter,
+    record_hunt_execution,
     set_hunt_lifecycle,
 )
 
@@ -201,3 +202,45 @@ tags:
     assert "`sentinel` (lab probe)" in updated
     assert "**Reviewed:**" in updated
     assert "lead_analyst (approved for active hunting)" in updated
+
+
+def test_record_hunt_execution_does_not_accumulate_blank_lines_above_heading(
+    tmp_path: Path,
+) -> None:
+    """Sweeps must not insert an extra blank line between frontmatter and `# H-…`."""
+    hunts_dir = tmp_path / "hunts"
+    hunts_dir.mkdir(parents=True, exist_ok=True)
+    hunt_file = hunts_dir / "H-0099.md"
+    hunt_file.write_text(
+        "---\n"
+        "hunt_id: H-0099\n"
+        "title: Blank-line regression\n"
+        "status: active\n"
+        "execution_run_count: 0\n"
+        "---\n"
+        "\n"
+        "\n"
+        "\n"
+        "# H-0099: Blank-line regression\n"
+        "\n"
+        "Body stays put.\n",
+        encoding="utf-8",
+    )
+
+    for _ in range(3):
+        result = record_hunt_execution(
+            tmp_path,
+            "H-0099",
+            outcome="clean",
+            matched_count=0,
+            target="splunk",
+            detail="no hits",
+        )
+        assert result["ok"] is True
+
+    updated = hunt_file.read_text(encoding="utf-8")
+    _, _, body = parse_hunt_frontmatter(updated)
+    # Join uses a single `\n` after the closing fence; never grow a blank-line run.
+    assert body.lstrip().startswith("# H-0099: Blank-line regression\n")
+    assert not body.startswith("\n\n"), repr(body[:40])
+    assert updated.count("### Automated Hunt Execution") == 3

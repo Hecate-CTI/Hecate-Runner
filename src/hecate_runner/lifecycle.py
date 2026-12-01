@@ -553,7 +553,10 @@ def record_hunt_execution(
             clean_row,
         )
 
-    new_content = f"---\n{new_yaml}---\n{body.rstrip()}\n{exec_entry}"
+    # Strip leading body whitespace so the `\n` after `---` does not accumulate an
+    # extra blank line above `# H-XXXX` on every sweep (set_hunt_lifecycle already
+    # uses lstrip for the same reason).
+    new_content = f"---\n{new_yaml}---\n{body.lstrip().rstrip()}\n{exec_entry}"
     write_artifact(hunt_path, new_content, workspace)
 
     log.info("Recorded execution for %s: outcome=%s, matches=%d", hunt_id, outcome, matched_count)
