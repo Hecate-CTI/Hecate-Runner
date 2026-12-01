@@ -208,7 +208,7 @@ def test_malformed_worker_response_fails_closed(isolated_client, monkeypatch, ou
     import subprocess
 
     monkeypatch.setattr(
-        "hecate_runner.subprocess_utils.run_process_group",
+        "hecate_agent.core.subprocess_utils.run_process_group",
         lambda *a, **kw: subprocess.CompletedProcess([], 0, stdout=output),
     )
     with pytest.raises(HecateError, match="invalid"):
@@ -305,7 +305,7 @@ def test_workers_inherit_interpreter_isolation(tmp_path, monkeypatch, isolated, 
             response = {"version": 1, "ok": True, "result": result[stage]}
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(response))
 
-    monkeypatch.setattr("hecate_runner.subprocess_utils.run_process_group", run)
+    monkeypatch.setattr("hecate_agent.core.subprocess_utils.run_process_group", run)
     client = HecateClient(Path(sys.executable), tmp_path)
     if stage == "source":
         client.source_evidence_with_indicators("https://example.test", {}, timeout_sec=2)

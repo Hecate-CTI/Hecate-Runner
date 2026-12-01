@@ -12,9 +12,9 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from hecate_agent.core.atomic_write import atomic_write_text
 from hecate_agent.core.splunk_credentials import splunk_token as splunk_role_token
 
-from hecate_runner.atomic_write import atomic_write_text
 from hecate_runner.bas.approved import confirms_technique, resolve_fidelity_scope
 from hecate_runner.bas.base import DetonationResult
 from hecate_runner.bas.forwarder import (

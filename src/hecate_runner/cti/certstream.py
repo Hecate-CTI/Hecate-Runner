@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from hecate_runner.atomic_write import atomic_write_text
+from hecate_agent.core.atomic_write import atomic_write_text
+
 from hecate_runner.cti.base import CTIItem, CTIProvider
 
 log = logging.getLogger(__name__)

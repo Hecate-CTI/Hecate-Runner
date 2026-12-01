@@ -256,7 +256,7 @@ class HecateClient:
         A timed-out stage cannot continue provider calls or write late artifacts.
         Files already written before cancellation are not rolled back.
         """
-        from hecate_runner.subprocess_utils import run_process_group
+        from hecate_agent.core.subprocess_utils import run_process_group
 
         deadline = self._resolve_timeout(timeout_sec)
         env = {**os.environ, **self.env_overrides}
@@ -393,8 +393,7 @@ class HecateClient:
         """
         from hecate_agent.core.provenance import IndicatorRecord
         from hecate_agent.core.source_evidence import SourceArtifact, SourceEvidence
-
-        from hecate_runner.subprocess_utils import run_process_group
+        from hecate_agent.core.subprocess_utils import run_process_group
 
         raw_env = {**os.environ, **self.env_overrides}
         raw_env["HECATE_WORKSPACE"] = str(self.workspace.resolve())

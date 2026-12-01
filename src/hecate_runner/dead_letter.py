@@ -19,7 +19,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from hecate_runner.atomic_write import atomic_write_text
+from hecate_agent.core.atomic_write import atomic_write_text
+
 from hecate_runner.cti import CTIItem
 
 _fcntl: ModuleType | None

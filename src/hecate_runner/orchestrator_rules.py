@@ -10,10 +10,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
+from hecate_agent.core.atomic_write import atomic_write_text
 from hecate_agent.core.command_rules import command_candidates
 from hecate_agent.core.sigma_semantics import repair_sigma_semantics, semantic_problem
 
-from hecate_runner.atomic_write import atomic_write_text
 from hecate_runner.context_metrics import log_payload_metrics
 from hecate_runner.cti import CTIItem
 from hecate_runner.cti.reference_rules import reference_candidates
@@ -621,11 +621,13 @@ class OrchestratorRulesMixin:
         if not result.rules:
             atomic_write_text(path, render_draft(req))
             return
-        if self.settings.purple_team_validation_enabled:
-            self._run_purple_team_validation(req, result.rules, out_dir, item)
+        is_parked_draft = bool(getattr(req, "activation_gate_reason", ""))
+        if not is_parked_draft:
+            if self.settings.purple_team_validation_enabled:
+                self._run_purple_team_validation(req, result.rules, out_dir, item)
 
-        if getattr(self.settings, "bas_enabled", False):
-            self._run_bas_validation(req, result.rules, out_dir, item)
+            if getattr(self.settings, "bas_enabled", False):
+                self._run_bas_validation(req, result.rules, out_dir, item)
 
         for warning in result.warnings:
             if "no rule returned" in warning or "unsupported" in warning:
@@ -654,10 +656,17 @@ class OrchestratorRulesMixin:
                 except Exception as t_err:
                     log.debug("Native EDR query generation for %s skipped (%s)", r_path.name, t_err)
 
-        if getattr(self.settings, "siem_deploy_enabled", False):
-            req.siem_deployments = self._deploy_native_queries(req, result.rules, out_dir)
-        if getattr(self.settings, "lab_hit_probe_enabled", True):
-            req.lab_probe = self._probe_lab_hits(req, out_dir)
+        if is_parked_draft:
+            self.trail.step(
+                "scope",
+                "skipped validation, SIEM deploy, and lab probe for parked draft %s",
+                req.hunt_id,
+            )
+        else:
+            if getattr(self.settings, "siem_deploy_enabled", False):
+                req.siem_deployments = self._deploy_native_queries(req, result.rules, out_dir)
+            if getattr(self.settings, "lab_hit_probe_enabled", True):
+                req.lab_probe = self._probe_lab_hits(req, out_dir)
         try:
             req.sigma_rule_dir = str(out_dir.relative_to(self.settings.hecate_workspace))
         except ValueError:  # out_dir outside the workspace -- show it whole

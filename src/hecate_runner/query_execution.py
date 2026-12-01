@@ -25,8 +25,7 @@ from urllib.parse import quote, urlsplit
 from uuid import UUID
 
 import httpx
-
-from hecate_runner.subprocess_utils import run_process_group
+from hecate_agent.core.subprocess_utils import run_process_group
 
 log = logging.getLogger(__name__)
 
@@ -348,7 +347,7 @@ class _HTTPQueryProvider(QueryProvider):
                 raise _QueryError("; ".join(errors))
             env = self._environment()
             endpoint, body, headers, params = self._request(query, env)
-            from hecate_runner.http_pool import get_shared_client
+            from hecate_agent.core.http_pool import get_shared_client
 
             client = get_shared_client(
                 pool_name=f"query:{self.name}",

@@ -22,7 +22,7 @@ from hecate_runner.orchestrator import RunResult
 def notification_transport(monkeypatch):
     """Inject a client so HTTP stubs exercise the notification boundary."""
     monkeypatch.setattr(
-        "hecate_runner.http_pool.get_shared_client",
+        "hecate_agent.core.http_pool.get_shared_client",
         lambda **kwargs: SimpleNamespace(post=lambda *args, **kw: httpx.post(*args, **kw)),
     )
 

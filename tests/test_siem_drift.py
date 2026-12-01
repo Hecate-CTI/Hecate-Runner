@@ -300,7 +300,7 @@ def test_notify_siem_drift(mock_workspace: Path):
     with (
         mock.patch("httpx.post") as mock_post,
         mock.patch(
-            "hecate_runner.http_pool.get_shared_client",
+            "hecate_agent.core.http_pool.get_shared_client",
             side_effect=lambda **kwargs: SimpleNamespace(post=mock_post),
         ),
     ):

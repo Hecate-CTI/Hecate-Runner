@@ -156,7 +156,7 @@ class SlackNotificationRouter:
                 if self._client is not None:
                     resp = self._client.post(url, headers=headers, json=payload)
                 else:
-                    from hecate_runner.http_pool import get_shared_client
+                    from hecate_agent.core.http_pool import get_shared_client
 
                     resp = get_shared_client(pool_name="slack", timeout=10.0).post(
                         url, headers=headers, json=payload, timeout=10.0
@@ -189,7 +189,7 @@ class SlackNotificationRouter:
                 if self._client is not None:
                     resp = self._client.post(self.settings.slack_webhook_url, json=payload)
                 else:
-                    from hecate_runner.http_pool import get_shared_client
+                    from hecate_agent.core.http_pool import get_shared_client
 
                     resp = get_shared_client(pool_name="slack", timeout=10.0).post(
                         self.settings.slack_webhook_url, json=payload, timeout=10.0

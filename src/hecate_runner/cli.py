@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from hecate_agent.core.atomic_write import atomic_write_text
 from hecate_agent.core.grounding import TechniqueFact, render_grounding_section
 from rich.console import Console
 from rich.panel import Panel
@@ -37,7 +38,6 @@ from rich.table import Table
 
 from hecate_runner import __version__
 from hecate_runner.api_calls import install_api_call_recorder
-from hecate_runner.atomic_write import atomic_write_text
 from hecate_runner.commands.bas import (
     bas_check_cmd,
     bas_detonate_cmd,

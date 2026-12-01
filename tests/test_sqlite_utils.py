@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from hecate_runner.sqlite_utils import connect_sqlite
+from hecate_agent.core.sqlite_utils import connect_sqlite
 
 
 def test_connect_sqlite_enables_wal_and_busy_timeout(tmp_path: Path) -> None:

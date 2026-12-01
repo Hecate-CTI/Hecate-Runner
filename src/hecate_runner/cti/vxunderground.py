@@ -22,7 +22,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from hecate_runner.atomic_write import atomic_write_text
+from hecate_agent.core.atomic_write import atomic_write_text
+
 from hecate_runner.cti.base import CTIItem, CTIProvider
 
 log = logging.getLogger(__name__)
@@ -103,7 +104,7 @@ class VxUndergroundProvider(CTIProvider):
         if not self.github_token:
             return []
 
-        from hecate_runner.http_pool import pooled_get
+        from hecate_agent.core.http_pool import pooled_get
 
         url = repo_info["api_commits_url"]
         headers = {
@@ -150,7 +151,7 @@ class VxUndergroundProvider(CTIProvider):
 
     def _fetch_from_atom(self, repo_info: dict[str, str]) -> list[dict[str, Any]]:
         """Fetch latest commits from GitHub public Atom feed with zero rate limits."""
-        from hecate_runner.http_pool import pooled_get
+        from hecate_agent.core.http_pool import pooled_get
 
         url = repo_info["atom_url"]
         headers = {"User-Agent": "Hecate-Agent/1.0"}
@@ -208,7 +209,7 @@ class VxUndergroundProvider(CTIProvider):
 
     def _fetch_commit_details(self, commit_url: str) -> dict[str, Any]:
         """Fetch the commit patch to extract modified files, platform, and hash."""
-        from hecate_runner.http_pool import pooled_get
+        from hecate_agent.core.http_pool import pooled_get
 
         patch_url = f"{commit_url}.patch"
         headers = {"User-Agent": "Hecate-Agent/1.0"}

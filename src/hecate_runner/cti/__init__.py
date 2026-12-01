@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from hecate_agent.core.http_pool import get_shared_client
+
 from hecate_runner.config import Settings
 from hecate_runner.cti.abuse_ch import AbuseChProvider
 from hecate_runner.cti.anyrun import AnyRunProvider
@@ -32,7 +34,6 @@ from hecate_runner.cti.shadowserver import ShadowserverProvider
 from hecate_runner.cti.triage import TriageProvider
 from hecate_runner.cti.vulncheck import VulnCheckProvider
 from hecate_runner.cti.vxunderground import VxUndergroundProvider
-from hecate_runner.http_pool import get_shared_client
 
 __all__ = [
     "ATTACK_TECHNIQUE_LINE",

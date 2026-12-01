@@ -26,12 +26,12 @@ from uuid import UUID, uuid4, uuid5
 import httpx
 import yaml
 from hecate_agent.core.provenance import refang
+from hecate_agent.core.sqlite_utils import connect_sqlite
 
 from hecate_runner.config import Settings
 from hecate_runner.github_publisher import snapshot_hunt_artifacts
 from hecate_runner.integration_health import protect_request_logs
 from hecate_runner.private_data import prepare_directory, protect_file
-from hecate_runner.sqlite_utils import connect_sqlite
 
 log = logging.getLogger(__name__)
 

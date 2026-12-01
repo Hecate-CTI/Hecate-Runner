@@ -23,7 +23,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from hecate_runner.atomic_write import atomic_write_text
+from hecate_agent.core.atomic_write import atomic_write_text
+
 from hecate_runner.cti.base import ATTACK_TECHNIQUE_LINE, CTIItem, CTIProvider
 
 log = logging.getLogger(__name__)
@@ -344,7 +345,7 @@ class GitHubPocProvider(CTIProvider):
         url = f"https://api.github.com/search/repositories?q={query}&sort=updated&order=desc&per_page=15"
 
         try:
-            from hecate_runner.http_pool import pooled_get
+            from hecate_agent.core.http_pool import pooled_get
 
             resp = pooled_get(
                 url,
@@ -391,7 +392,7 @@ class GitHubPocProvider(CTIProvider):
         """Fallback to raw nomi-sec/PoC-in-GitHub README feed (zero rate limit)."""
         url = "https://raw.githubusercontent.com/nomi-sec/PoC-in-GitHub/master/README.md"
         try:
-            from hecate_runner.http_pool import pooled_get
+            from hecate_agent.core.http_pool import pooled_get
 
             resp = pooled_get(
                 url,
@@ -442,7 +443,7 @@ class GitHubPocProvider(CTIProvider):
 
     def _fetch_readme_text(self, repo_full_name: str) -> str:
         """Fetch README content via GitHub API or raw githubusercontent."""
-        from hecate_runner.http_pool import pooled_get
+        from hecate_agent.core.http_pool import pooled_get
 
         # Try GitHub API first
         api_url = f"https://api.github.com/repos/{repo_full_name}/readme"

@@ -12,8 +12,8 @@ from typing import Any
 
 import httpx
 import yaml
+from hecate_agent.core.atomic_write import atomic_write_text
 
-from hecate_runner.atomic_write import atomic_write_text
 from hecate_runner.cti.base import CTIItem, CTIProvider
 from hecate_runner.integration_health import record_health
 
@@ -34,7 +34,7 @@ class AttackDeltaProvider(CTIProvider):
             self.client = client
             self.owns_client = False
         else:
-            from hecate_runner.http_pool import get_shared_client
+            from hecate_agent.core.http_pool import get_shared_client
 
             self.client = get_shared_client(pool_name="cti:attack_deltas", timeout=60.0)
             self.owns_client = False

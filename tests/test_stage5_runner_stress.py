@@ -24,8 +24,9 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
+from hecate_agent.core.atomic_write import atomic_write_text
+from hecate_agent.core.sqlite_utils import connect_sqlite, connect_sqlite_ro
 
-from hecate_runner.atomic_write import atomic_write_text
 from hecate_runner.execution.attack_sequence import (
     AttackStage,
     correlate_events_into_sequences,
@@ -40,7 +41,6 @@ from hecate_runner.query_execution import (
     ProposedQuery,
     QueryResult,
 )
-from hecate_runner.sqlite_utils import connect_sqlite, connect_sqlite_ro
 from hecate_runner.state import OrchestratorState
 from hecate_runner.trail import CycleTrail
 from hecate_runner.work_locks import acquire_work_lock

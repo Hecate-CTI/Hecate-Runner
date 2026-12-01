@@ -89,7 +89,7 @@ import subprocess
 import sys
 from pathlib import Path
 from hecate_runner.hecate_client import HecateClient, HecateError
-from hecate_runner.subprocess_utils import run_process_group
+from hecate_agent.core.subprocess_utils import run_process_group
 
 cache = os.environ.get("HECATE_STIX_CACHE")
 if cache:

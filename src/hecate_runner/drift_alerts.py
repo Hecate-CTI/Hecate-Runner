@@ -11,7 +11,8 @@ import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from hecate_runner.sqlite_utils import connect_sqlite
+from hecate_agent.core.sqlite_utils import connect_sqlite
+
 from hecate_runner.work_locks import acquire_work_lock
 
 if TYPE_CHECKING:
@@ -25,7 +26,9 @@ _LEASE_SEC = 300
 
 
 def _connect(settings: Settings) -> sqlite3.Connection:
-    conn = connect_sqlite(settings.hecate_workspace / ".hecate/siem/drift_alerts.db")
+    conn: sqlite3.Connection = connect_sqlite(
+        settings.hecate_workspace / ".hecate/siem/drift_alerts.db"
+    )
     conn.row_factory = sqlite3.Row
     return conn
 

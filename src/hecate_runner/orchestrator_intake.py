@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from hecate_runner.cti import CTIItem
 from hecate_runner.cti_triage import source_quality_verdict, triage
 from hecate_runner.dead_letter import quarantine, record_failure
+from hecate_runner.estate_scope import EstateScopeFilter
 from hecate_runner.orchestrator_derivations import _MAX_SKIPS_PER_CYCLE, is_actionable
 from hecate_runner.parked_store import park
 from hecate_runner.trail import clip, counts, listing
@@ -153,6 +154,16 @@ class OrchestratorIntakeMixin:
                 )
                 if verdict is not None and verdict.park:
                     reason = verdict.reason
+                elif (
+                    self.settings.cti_triage == "park"
+                    and getattr(self.settings, "estate_scope_mode", "off") == "park_cti"
+                    and not (
+                        scope_decision := EstateScopeFilter.from_workspace(
+                            self.settings.hecate_workspace
+                        ).evaluate(item)
+                    ).in_scope
+                ):
+                    reason = f"out of estate scope: {scope_decision.reason}"
                 else:
                     earlier = (
                         self._drafted_from_same_source(item)

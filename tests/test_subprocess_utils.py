@@ -9,8 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
-
-from hecate_runner.subprocess_utils import run_process_group
+from hecate_agent.core.subprocess_utils import run_process_group
 
 
 def test_run_process_group_successful_execution() -> None:
