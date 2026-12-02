@@ -88,14 +88,24 @@ _COMMENTARY_TITLE_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(
+        r"\b(?:generally available|now available|ga announcement|product launch)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
         r"\b(?:best practices for|top \d+ (?:tips|ways|strategies)|security checklist)\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:in the ai era|ai-driven security|embracing ai|transforming security)\b",
+        r"\b(?:in the ai era|ai-driven security|embracing ai|transforming security|"
+        r"secure ai with|from detection to prevention)\b",
         re.IGNORECASE,
     ),
     re.compile(r"^(?:overview of|introduction to|understanding the basics of)\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:workstation sensor|green agent|agentic endpoint)\b.{0,40}"
+        r"\b(?:enter(?:s|ing)?|available|remediate|securing)\b",
+        re.IGNORECASE,
+    ),
 )
 
 # A paragraph of prose with none of these is a topic, not an intrusion. Short
@@ -325,6 +335,17 @@ def triage(
     aged_out = item.metadata.get("aged_out")
     if aged_out:
         return TriageVerdict(True, f"aged out: {aged_out}")
+
+    # Nuclei/capability templates are request recipes, not intrusion reports.
+    # Research routinely burns 1-3 minutes then parks them as non-behavioral;
+    # park here before enrichment/research spend.
+    if item.metadata.get("evidence_profile") == "vulnerability_template" or (
+        item.metadata.get("reference_only") and str(item.source or "").lower() == "nuclei"
+    ):
+        return TriageVerdict(
+            True,
+            "vulnerability/capability template is not an adversary behavior report",
+        )
 
     for category in _categories(item):
         if category in _COMMENTARY_CATEGORIES:

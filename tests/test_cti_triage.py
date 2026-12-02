@@ -61,10 +61,29 @@ def test_a_research_category_is_not_parked(category: str) -> None:
         "Black Hat 2026 recap: what we saw",
         "What is Managed EDR?",
         "How to choose a managed detection provider",
+        "Cloud Threat Intel: Wiz Green Agent is now generally available",
+        "Closing the Cloud Security Loop: From Detection to Prevention",
+        "Announcing our new product release for endpoint sensors",
     ],
 )
 def test_a_commentary_title_is_parked_without_categories(title: str) -> None:
     assert triage(_item(title)).park is True
+
+
+def test_vulnerability_template_is_parked_before_research() -> None:
+    item = CTIItem(
+        content="HTTP template for CVE-2023-27482 Home Assistant auth bypass.",
+        source="nuclei",
+        title="Nuclei template: CVE-2023-27482 - Home Assistant Supervisor",
+        metadata={
+            "evidence_profile": "vulnerability_template",
+            "reference_only": True,
+            "cve_id": "CVE-2023-27482",
+        },
+    )
+    verdict = triage(item, min_cve_year=2021)
+    assert verdict.park is True
+    assert "template" in verdict.reason
 
 
 # --- Never parked -----------------------------------------------------------
