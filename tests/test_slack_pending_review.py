@@ -18,6 +18,7 @@ def _drain_hitl(service: SlackBotService) -> None:
         max_workers=2, thread_name_prefix="hecate-slack-hitl"
     )
 
+
 _BODY = """
 # {hunt_id}: Draft
 

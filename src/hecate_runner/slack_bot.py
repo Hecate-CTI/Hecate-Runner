@@ -2257,13 +2257,9 @@ class SlackBotService:
                 res = tuner.tune_hunt_rule(hunt_id, tuning_instruction)
 
                 if res.ok:
-                    purple_res = replay_hunt_purple_team(
-                        self.settings.hecate_workspace, hunt_id
-                    )
+                    purple_res = replay_hunt_purple_team(self.settings.hecate_workspace, hunt_id)
                     fidelity = (
-                        purple_res.get("fidelity", "unavailable")
-                        if purple_res.get("ok")
-                        else "N/A"
+                        purple_res.get("fidelity", "unavailable") if purple_res.get("ok") else "N/A"
                     )
                     passed = purple_res.get("passed_rules", 0) if purple_res.get("ok") else 0
                     total = purple_res.get("total_rules", 0) if purple_res.get("ok") else 0
