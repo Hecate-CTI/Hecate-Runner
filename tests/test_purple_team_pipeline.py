@@ -171,7 +171,7 @@ def test_the_stage_replays_by_log_source_and_marks_only_validated_files(tmp_path
 
     assert [r["purple_team"]["status"] for r in rules] == [
         "self_consistent",
-        "no_match",
+        "error",
         "no_replay_events",
     ]
     assert (
@@ -508,3 +508,18 @@ def test_replay_events_unpacks_url_parts_correctly() -> None:
     assert web["cs-uri-stem"] == "/api/upload"
     assert web["cs-uri-query"] == "x=1"
     assert web["cs-method"] == "POST"
+
+
+def test_replay_rule_reports_error_on_unsupported_sigma_construct() -> None:
+    unsupported_rule = """title: Unsupported Fieldref Rule
+logsource:
+  category: process_creation
+detection:
+  selection:
+    Image|fieldref: ParentImage
+  condition: selection
+"""
+    outcome = replay_rule(unsupported_rule, [{"Image": "/bin/sh", "ParentImage": "/bin/sh"}])
+    assert outcome.status == "error"
+    assert outcome.matched is False
+    assert any("Unsupported Sigma" in note for note in outcome.notes)

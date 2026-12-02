@@ -952,32 +952,33 @@ def watch(
         time.sleep(1)
 
     handle = log_file.open(encoding="utf-8", errors="replace")
-    earlier = [shown for raw in handle if (shown := _watch_line(raw, show_all)) is not None]
-    for shown in earlier[-lines:] if lines > 0 else []:
-        print(shown)
-    if not follow:
-        return
-
-    inode = os.fstat(handle.fileno()).st_ino
     try:
-        while True:
-            raw = handle.readline()
-            if raw:
-                shown = _watch_line(raw, show_all)
-                if shown is not None:
-                    print(shown, flush=True)
-                continue
-            time.sleep(0.5)
-            # The log rotates at the start of a cycle; reopen the new file.
-            try:
-                if os.stat(log_file).st_ino != inode:
-                    handle.close()
-                    handle = log_file.open(encoding="utf-8", errors="replace")
-                    inode = os.fstat(handle.fileno()).st_ino
-            except FileNotFoundError:
-                continue
-    except KeyboardInterrupt:
-        pass
+        earlier = [shown for raw in handle if (shown := _watch_line(raw, show_all)) is not None]
+        for shown in earlier[-lines:] if lines > 0 else []:
+            print(shown)
+        if not follow:
+            return
+
+        inode = os.fstat(handle.fileno()).st_ino
+        try:
+            while True:
+                raw = handle.readline()
+                if raw:
+                    shown = _watch_line(raw, show_all)
+                    if shown is not None:
+                        print(shown, flush=True)
+                    continue
+                time.sleep(0.5)
+                # The log rotates at the start of a cycle; reopen the new file.
+                try:
+                    if os.stat(log_file).st_ino != inode:
+                        handle.close()
+                        handle = log_file.open(encoding="utf-8", errors="replace")
+                        inode = os.fstat(handle.fileno()).st_ino
+                except FileNotFoundError:
+                    continue
+        except KeyboardInterrupt:
+            pass
     finally:
         handle.close()
 

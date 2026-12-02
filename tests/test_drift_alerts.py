@@ -1,3 +1,4 @@
+import contextlib
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -156,7 +157,7 @@ def test_delivery_occurs_after_commit_and_retry_survives_restart(settings):
 
     def send(*args):
         # A separate writer must be able to proceed while Slack is contacted.
-        with sqlite3.connect(database, timeout=0) as conn:
+        with contextlib.closing(sqlite3.connect(database, timeout=0)) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             assert conn.execute("SELECT count(*) FROM outbox").fetchone()[0] == 1
         return True, "ok"
@@ -168,7 +169,7 @@ def test_delivery_occurs_after_commit_and_retry_survives_restart(settings):
 def test_crashed_claim_is_retried_only_after_expiry(settings):
     notify_drift_report(settings, report(query()), now=100)
     database = settings.hecate_workspace / ".hecate/siem/drift_alerts.db"
-    with sqlite3.connect(database) as conn:
+    with contextlib.closing(sqlite3.connect(database)) as conn, conn:
         conn.execute("UPDATE outbox SET claim_token='crashed',lease_until=200")
     send = Mock(return_value=(True, "ok"))
     assert deliver_drift_alerts(settings, send, now=199) == 0
@@ -238,7 +239,7 @@ def test_resolved_query_is_removed_from_pending_card_even_when_another_errors(se
 def test_existing_delivered_state_migrates_without_realerting(settings):
     notify_drift_report(settings, report(query()), Mock(return_value=(True, "ok")), now=100)
     database = settings.hecate_workspace / ".hecate/siem/drift_alerts.db"
-    with sqlite3.connect(database) as conn:
+    with contextlib.closing(sqlite3.connect(database)) as conn, conn:
         old = conn.execute("SELECT hunt,observed,delivered,last_sent FROM alerts").fetchone()
         conn.execute("DROP TABLE alerts")
         conn.execute(
