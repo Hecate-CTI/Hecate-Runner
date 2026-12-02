@@ -23,6 +23,9 @@ def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s.min_hours_between_drafts == 6.0
     assert s.cti_provider == "file"
     assert s.log_level == "INFO"
+    assert s.research_depth == "basic"
+    assert s.llm_timeout_sec == 600
+    assert s.sigma_timeout_sec == 900
 
 
 def test_derived_paths(settings: Settings, workspace: Path) -> None:

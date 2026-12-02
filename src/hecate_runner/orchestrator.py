@@ -797,6 +797,12 @@ class Orchestrator(
             None,
         )
 
+    def _research_depth_for_cycle(self, *, activation_gated: bool = False) -> str:
+        """Prefer basic for activation-gated drafts; otherwise use configured depth."""
+        if activation_gated:
+            return "basic"
+        return str(self.settings.research_depth)
+
     def _execute_research_phase(
         self,
         item: CTIItem,
@@ -806,6 +812,7 @@ class Orchestrator(
         sweep_inventory: dict[str, int],
         state: OrchestratorState,
         parked_count: int,
+        activation_gated: bool = False,
     ) -> tuple[str | None, list[str], RunResult | None]:
         """Perform contextual background research or reuse recent matching analysis."""
         research_id: str | None = None
@@ -817,12 +824,14 @@ class Orchestrator(
         if not self.settings.research_enabled:
             return None, [], None
 
+        research_depth = self._research_depth_for_cycle(activation_gated=activation_gated)
         topic, technique = derive_research_topic(item.content, title=item.title or None)
         self.trail.step(
             "research",
-            'starting: topic "%s"%s; web search %s; source text %d chars',
+            'starting: topic "%s"%s; depth %s; web search %s; source text %d chars',
             clip(topic, 80),
             f", technique {technique}" if technique else "",
+            research_depth,
             "on" if intel_has_narrative else "off",
             len(research_context),
         )
@@ -870,7 +879,7 @@ class Orchestrator(
                     research_result = self.hecate.research_new(
                         topic=topic,
                         technique=technique,
-                        depth=self.settings.research_depth,
+                        depth=research_depth,
                         timeout_sec=self.settings.llm_timeout_sec,
                         web_search_enabled=intel_has_narrative,
                         source_context=research_context,
@@ -1496,6 +1505,7 @@ class Orchestrator(
             sweep_inventory=sweep_inventory,
             state=state,
             parked_count=parked_count,
+            activation_gated=bool(activation_gate_reason),
         )
         if research_result is not None:
             return research_result

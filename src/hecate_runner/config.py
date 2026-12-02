@@ -193,20 +193,18 @@ class Settings(BaseSettings):
         ),
     )
     llm_timeout_sec: int = Field(
-        default=1500,
+        default=600,
         ge=30,
         le=3600,
         alias="HECATE_RUNNER_LLM_TIMEOUT_SEC",
         description=(
             "Per-subprocess-call timeout for each `hecate-agent` invocation (research, "
-            "hypothesis-generator, technique lookup). Must comfortably exceed "
-            "research_depth's own ceiling (advanced: ~15-20 min) or `hecate "
-            "research new` gets killed mid-run and the cycle refunds its quota "
-            "instead of producing a draft. 1500s (25 min) leaves headroom above "
-            "advanced depth's stated ceiling. The resident daemon schedules "
-            "cycles without a separate oneshot systemd deadline. "
-            "Primary-source fetching, extraction and indicator classification share "
-            "one hard deadline of this length."
+            "hypothesis-generator, technique lookup). Default 600s matches "
+            "research_depth=basic (~5 min) with headroom. Raise toward 1500 when "
+            "using research_depth=advanced (~15-20 min) so `hecate research new` is "
+            "not killed mid-run. The resident daemon schedules cycles without a "
+            "separate oneshot systemd deadline. Primary-source fetching, extraction "
+            "and indicator classification share one hard deadline of this length."
         ),
     )
     cti_provider: Literal[
@@ -601,28 +599,26 @@ class Settings(BaseSettings):
         description="Automatically generate rule tuning suggestions when continuous replay or live BAS detects a missed alert.",
     )
     sigma_timeout_sec: int = Field(
-        default=1800,
+        default=900,
         ge=30,
         alias="HECATE_RUNNER_SIGMA_TIMEOUT_SEC",
         description=(
-            "Timeout for the whole Sigma drafting subprocess. Generous because "
-            "drafting makes one LLM call per applicable log source, and a hunt "
-            "can apply to six -- so the worst case is six model timeouts back "
-            "to back, not one. Each individual call is bounded by "
-            "HECATE_OLLAMA_TIMEOUT_SEC in the workspace .env."
+            "Timeout for the whole Sigma drafting subprocess. Drafting makes one "
+            "LLM call per applicable log source (up to six); default 900s bounds "
+            "a cycle without allowing a 30-minute monopoly. Raise toward 1800 if "
+            "multi-logsource drafts regularly hit this ceiling. Each individual "
+            "call is also bounded by HECATE_OLLAMA_TIMEOUT_SEC in the workspace .env."
         ),
     )
     research_depth: Literal["basic", "advanced"] = Field(
-        default="advanced",
+        default="basic",
         alias="HECATE_RUNNER_RESEARCH_DEPTH",
         description=(
-            "basic (~5 min) or advanced (~15-20 min, full 5-skill methodology "
-            "-- Hecate's own documented default). advanced is the default here "
-            "too, on the condition that llm_timeout_sec (this file) and the "
-            "systemd unit's TimeoutStartSec (systemd/hecate-runner-daemon."
-            "service) are both raised to comfortably exceed it -- both have "
-            "been. Drop to basic only for time-sensitive/urgent drafting, or "
-            "if either of those two ceilings is ever lowered back down."
+            "basic (~5 min) or advanced (~15-20 min, full 5-skill methodology). "
+            "Default basic keeps routine CTI from monopolizing a daemon cycle; "
+            "set advanced for thin sources that need the full skill fan-out and "
+            "raise llm_timeout_sec to match (~1500). Activation-gated / parked "
+            "drafts always run basic regardless of this setting."
         ),
     )
 
