@@ -289,13 +289,19 @@ def reconcile_queries_cmd(
     table.add_column("Remote ID")
     table.add_column("Detail")
 
-    results = siem_drift.reconcile_hunt_queries(
-        settings.hecate_workspace,
-        clean_id,
-        target=target,
-        dry_run=dry_run,
-        force=force,
-    )
+    from hecate_runner.deploy_safety import DeployBlockedError
+
+    try:
+        results = siem_drift.reconcile_hunt_queries(
+            settings.hecate_workspace,
+            clean_id,
+            target=target,
+            dry_run=dry_run,
+            force=force,
+        )
+    except DeployBlockedError as exc:
+        console.print(f"[red]Live reconcile blocked for {clean_id}:[/red] {'; '.join(exc.reasons)}")
+        raise typer.Exit(code=1) from exc
 
     if not results:
         console.print(f"[green]All queries for {clean_id} are already in sync.[/green]")

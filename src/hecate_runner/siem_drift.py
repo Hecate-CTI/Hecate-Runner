@@ -342,6 +342,13 @@ def reconcile_hunt_queries(
         log.info("Skipping reconciliation for retired hunt %s", hunt_id)
         return []
 
+    # Live reconcile is a deploy: refuse blocked/parked/unvalidated/planning hunts.
+    # Dry-run stays allowed so operators can preview drift repair.
+    if not dry_run:
+        from hecate_runner.deploy_safety import assert_live_deploy_allowed
+
+        assert_live_deploy_allowed(workspace, hunt_id)
+
     # First discover current sync status unless forcing complete re-deploy
     current_sync = sync_queries_for_hunt(workspace, hunt_id, dry_run=dry_run, target=target)
     sync_map = {f"{item['file']}:{item['target']}": item for item in current_sync}
@@ -450,14 +457,37 @@ def reconcile_all_drifted_queries(
         audit.get("missing_by_hunt", {}).keys()
     )
 
+    from hecate_runner.deploy_safety import DeployBlockedError
+
     reconciled_by_hunt: dict[str, list[dict[str, Any]]] = {}
     total_reconciled = 0
     total_failed = 0
+    total_blocked = 0
 
     for hunt_id in sorted(hunts_to_reconcile):
-        results = reconcile_hunt_queries(
-            workspace, hunt_id, target=target, dry_run=dry_run, actor=actor
-        )
+        try:
+            results = reconcile_hunt_queries(
+                workspace, hunt_id, target=target, dry_run=dry_run, actor=actor
+            )
+        except DeployBlockedError as exc:
+            log.warning(
+                "Skipping live SIEM reconcile for %s: %s",
+                hunt_id,
+                "; ".join(exc.reasons),
+            )
+            total_blocked += 1
+            reconciled_by_hunt[hunt_id] = [
+                {
+                    "ok": False,
+                    "status": "blocked",
+                    "previous_status": "blocked",
+                    "detail": str(exc),
+                    "target": target or "all",
+                    "file": "",
+                }
+            ]
+            total_failed += 1
+            continue
         if results:
             reconciled_by_hunt[hunt_id] = results
             for r in results:
@@ -470,6 +500,7 @@ def reconcile_all_drifted_queries(
         "hunts_count": len(reconciled_by_hunt),
         "total_reconciled": total_reconciled,
         "total_failed": total_failed,
+        "total_blocked": total_blocked,
         "by_hunt": reconciled_by_hunt,
         "dry_run": dry_run,
         "reconciled_at": datetime.now(UTC).isoformat(),

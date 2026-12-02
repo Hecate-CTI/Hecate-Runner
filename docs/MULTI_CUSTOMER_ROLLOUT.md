@@ -45,6 +45,8 @@ Required customer-local facts:
 - Query provider settings (`HECATE_RUNNER_QUERY_PROVIDER`, SIEM endpoints/tokens)
 - Estate scope mode (`HECATE_RUNNER_ESTATE_SCOPE_MODE=park_cti` recommended)
 - Deploy posture: keep `HECATE_RUNNER_SIEM_DEPLOY_DRY_RUN=true` until HITL go-live
+- Keep `HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=false` until you want autonomous
+  SIEM pushes; live reconcile still refuses blocked/parked/unvalidated hunts
 - Research depth: `HECATE_RUNNER_RESEARCH_DEPTH=basic` unless intentionally raised
 
 Validate before enabling the daemon:
