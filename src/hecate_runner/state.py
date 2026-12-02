@@ -47,11 +47,14 @@ class OrchestratorState:
 
     date: str = ""
     drafts_today: int = 0
+    sweeps_today: int = 0
     research_runs_today: int = 0
     research_attempts_today: int = 0
     total_drafts_ever: int = 0
+    total_sweeps_ever: int = 0
     last_run_iso: str = ""
     last_draft_iso: str = ""
+    last_sweep_iso: str = ""
     consecutive_failures: int = 0
     extras: dict[str, str] = field(default_factory=dict)
 
@@ -86,12 +89,12 @@ class OrchestratorState:
 
     # --- Behaviors ---------------------------------------------------------
 
-    def check_spacing(self, min_hours: float) -> tuple[bool, float]:
-        """Return (True, 0.0) if spacing between drafts is satisfied, or (False, elapsed_hours)."""
-        if min_hours <= 0.0 or not self.last_draft_iso:
+    @staticmethod
+    def _check_timestamp_spacing(last_iso: str, min_hours: float) -> tuple[bool, float]:
+        if min_hours <= 0.0 or not last_iso:
             return True, 0.0
         try:
-            last_dt = datetime.fromisoformat(self.last_draft_iso)
+            last_dt = datetime.fromisoformat(last_iso)
             if last_dt.tzinfo is None:
                 last_dt = last_dt.replace(tzinfo=UTC)
             elapsed = (datetime.now(UTC) - last_dt).total_seconds() / 3600.0
@@ -100,6 +103,14 @@ class OrchestratorState:
         except (ValueError, TypeError):
             pass
         return True, 0.0
+
+    def check_spacing(self, min_hours: float) -> tuple[bool, float]:
+        """Return (True, 0.0) if spacing between drafts is satisfied, or (False, elapsed_hours)."""
+        return self._check_timestamp_spacing(self.last_draft_iso, min_hours)
+
+    def check_sweep_spacing(self, min_hours: float) -> tuple[bool, float]:
+        """Return (True, 0.0) if spacing between indicator sweeps is satisfied."""
+        return self._check_timestamp_spacing(self.last_sweep_iso, min_hours)
 
     def check_and_reserve_draft(self, max_per_day: int) -> bool:
         """Return True if we're under quota (and consume one), False if capped."""
@@ -115,6 +126,21 @@ class OrchestratorState:
         """Refund a reserved draft slot when a cycle fails or produces no draft."""
         self.drafts_today = max(0, self.drafts_today - 1)
         self.total_drafts_ever = max(0, self.total_drafts_ever - 1)
+
+    def check_and_reserve_sweep(self, max_per_day: int) -> bool:
+        """Return True if indicator sweeps are under daily cap (and consume one)."""
+        self._roll_day()
+        if self.sweeps_today >= max_per_day:
+            return False
+
+        self.sweeps_today += 1
+        self.total_sweeps_ever += 1
+        return True
+
+    def refund_sweep(self) -> None:
+        """Refund a reserved indicator sweep slot when a cycle fails or produces no draft."""
+        self.sweeps_today = max(0, self.sweeps_today - 1)
+        self.total_sweeps_ever = max(0, self.total_sweeps_ever - 1)
 
     def check_and_reserve_research(self, max_per_day: int, max_attempts: int | None = None) -> bool:
         """Return True if a web-searching research run is under quota (and consume one).
@@ -143,6 +169,7 @@ class OrchestratorState:
         if self.date != today:
             self.date = today
             self.drafts_today = 0
+            self.sweeps_today = 0
             self.research_runs_today = 0
             self.research_attempts_today = 0
 

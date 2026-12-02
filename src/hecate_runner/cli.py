@@ -1017,9 +1017,12 @@ def status(
             "llm_circuit_breaker": cb.status_dict(),
             "drafts_today": state.drafts_today if not quota_issue else None,
             "max_drafts_per_day": settings.max_drafts_per_day,
+            "sweeps_today": state.sweeps_today if not quota_issue else None,
+            "max_indicator_sweeps_per_day": settings.max_indicator_sweeps_per_day,
             "research_runs_today": state.research_runs_today if not quota_issue else None,
             "max_research_runs_per_day": settings.max_research_runs_per_day,
             "total_drafts_ever": state.total_drafts_ever if not quota_issue else None,
+            "total_sweeps_ever": state.total_sweeps_ever if not quota_issue else None,
             "last_run": state.last_run_iso if not quota_issue else None,
             "consecutive_failures": state.consecutive_failures if not quota_issue else None,
             "parked_drafts": parked_count,
@@ -1044,10 +1047,15 @@ def status(
     else:
         table.add_row("Drafts today", f"{state.drafts_today} / {settings.max_drafts_per_day}")
         table.add_row(
+            "Indicator sweeps today",
+            f"{state.sweeps_today} / {settings.max_indicator_sweeps_per_day}",
+        )
+        table.add_row(
             "Research runs today",
             f"{state.research_runs_today} / {settings.max_research_runs_per_day}",
         )
         table.add_row("Total drafts ever", str(state.total_drafts_ever))
+        table.add_row("Total indicator sweeps ever", str(state.total_sweeps_ever))
         table.add_row("Last run", state.last_run_iso or "(never)")
         table.add_row("Consecutive failures", str(state.consecutive_failures))
     table.add_row("Parked drafts", str(parked_count))

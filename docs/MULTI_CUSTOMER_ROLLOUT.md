@@ -30,7 +30,7 @@ Verify these prerequisites before deploying Hecate onto any customer environment
    - Wildcard SIEM sync/deploy/reconcile skips platforms without configured credentials (`#106`) rather than emitting errors, and `hecate-runner-daemon` (`hecate-reader`) skips inline live pushes cleanly.
    - Only Splunk currently enforces separate `SPLUNK_READ_TOKEN` (`reader.env`) and `SPLUNK_WRITE_TOKEN` (`writer.env`) credentials under `HECATE_STRICT_CREDENTIAL_ROLES=1`. If the customer uses **Microsoft Sentinel, CrowdStrike, Rapid7, SentinelOne, or Elastic**, test live sync/deploy/undeploy and `lab_probe` against their tenant APIs before enabling live pushes.
 6. **Tune CTI intake feeds & daily quotas:**
-   Review `HECATE_RUNNER_CTI_MULTI_PROVIDERS` and `HECATE_RUNNER_MAX_DRAFTS_PER_DAY`. Raw hash-only feeds (such as Abuse.ch / ThreatFox / MalwareBazaar) produce `planning` indicator sweeps that can use daily draft quota quickly if mixed with behavioral threat intelligence.
+   Review `HECATE_RUNNER_CTI_MULTI_PROVIDERS`, `HECATE_RUNNER_MAX_DRAFTS_PER_DAY` (behavioral hunts), and `HECATE_RUNNER_MAX_INDICATOR_SWEEPS_PER_DAY` (hash/IOC sweeps; default 5). Indicator sweeps no longer consume the behavioral draft budget; when the sweep cap is hit, hash feeds are deferred so narrative CTI can still run. Optionally tune `HECATE_RUNNER_MIN_HOURS_BETWEEN_SWEEPS` separately from draft spacing.
 7. **Lock down Slack RBAC and operator group access:**
    Configure dedicated customer Slack channels, `HECATE_RUNNER_SLACK_ALLOWED_USERS`, and `HECATE_RUNNER_SLACK_DEPLOY_USERS`. Run `newgrp hecate-data` (or re-login) after running `setup-services.sh` so operators can inspect service-owned artifacts.
 

@@ -64,6 +64,11 @@ _COMMENTARY_CATEGORIES = frozenset(
     }
 )
 
+_TITLE_PREFIX_RE = re.compile(
+    r"^(?:Cloud Threat Intel|RSS|OTX Pulse|MISP Event)\s*:\s*",
+    re.IGNORECASE,
+)
+
 #: Title shapes for the feeds that declare no categories at all (Huntress and
 #: SANS among those subscribed). Each requires a recurring-series or
 #: explainer shape, not merely a topic word, so a real advisory that happens
@@ -74,6 +79,12 @@ _COMMENTARY_TITLE_PATTERNS = (
     re.compile(
         r"\b(?:black hat|def ?con|rsa conference|hacker summer camp)\b.{0,40}"
         r"\b(?:standouts?|recap|highlights?|takeaways?|what we learned)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:at\s+(?:aws\s+)?re:invent|at\s+(?:microsoft\s+ignite|google\s+cloud\s+next|kubecon|rsac))\b"
+        r".{0,40}\b(?:session|booth|join\s+us|recap|highlights?|standouts?|panel|keynote)\b"
+        r"|\b(?:wiz|crowdstrike|palo\s+alto|sentinelone|datadog|aws)\s+at\s+(?:aws\s+)?re:invent\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -88,7 +99,19 @@ _COMMENTARY_TITLE_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:generally available|now available|ga announcement|product launch)\b",
+        r"\b(?:generally available|now available|ga announcement|product launch|"
+        r"(?:now\s+in|enters?|entering|announcing)\s+(?:public|private|gated)\s+preview|"
+        r"early\s+access\s+program)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:joins?|welcoming|acquisition\s+of|acquires|partnering\s+with|strategic\s+partnership)\b"
+        r".{0,50}\b(?:platform|portfolio|ecosystem|customers|cloud)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bhow\s+\w+\s+(?:secures?|protects?|empowers?|unifies?|accelerates?)\b"
+        r"|\bclosing\s+the\s+\w+\s+(?:loop|gap)\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -208,20 +231,60 @@ def _names_an_intrusion(title: str) -> bool:
     )
 
 
+_WRAPPER_METADATA_LINE_RE = re.compile(
+    r"^(?:Cloud Threat Intelligence|Feed Source|Feed|Source|Link|Tags)\s*:.*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_EXEC_SUMMARY_PREFIX_RE = re.compile(r"^Executive Summary\s*:\s*", re.IGNORECASE | re.MULTILINE)
+_ATTACK_TECHNIQUES_LINE_RE = re.compile(
+    r"^MITRE ATT&CK Techniques\s*:.*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _uses_synthetic_fallback_technique(item: CTIItem) -> bool:
+    """Return True when the only technique tag was cloud_threat's default fallback."""
+    if item.metadata.get("synthetic_fallback_technique"):
+        return True
+    return (
+        str(item.source or "").strip().lower() == "cloud_threat"
+        and item.metadata.get("evidence_profile") == "cloud_telemetry"
+        and not item.metadata.get("cves")
+        and not item.metadata.get("iam_actions")
+        and not item.metadata.get("k8s_terms")
+        and not _has_indicators(item)
+        and list(item.metadata.get("techniques") or []) == ["T1078.004"]
+    )
+
+
+def _scannable_prose_body(item: CTIItem) -> str:
+    """Strip feed wrapper headers (and synthetic fallback footer) before prose checks."""
+    text = item.content or ""
+    text = _WRAPPER_METADATA_LINE_RE.sub("", text)
+    text = _EXEC_SUMMARY_PREFIX_RE.sub("", text)
+    if _uses_synthetic_fallback_technique(item):
+        text = _ATTACK_TECHNIQUES_LINE_RE.sub("", text)
+    return text.strip()
+
+
 def _has_specific_intrusion(item: CTIItem) -> bool:
     """A named intrusion, an exploit procedure, or an indicator list."""
     if _has_indicators(item):
         return True
-    blob = f"{item.title or ''}\n{item.content or ''}"
+    body = _scannable_prose_body(item)
+    title = _TITLE_PREFIX_RE.sub("", (item.title or "").strip())
+    blob = f"{title}\n{body}"
     if _TECHNIQUE_RE.search(blob) or _CVE_RE.search(blob) or _HASH_RE.search(blob):
         return True
     if _PATH_RE.search(blob) or _COMMAND_RE.search(blob) or _URL_RE.search(blob):
         return True
     if _MALWARE_TERMS_RE.search(blob) or _EXECUTABLE_RE.search(blob):
         return True
-    if "MITRE ATT&CK Techniques:" in (item.content or ""):
+    if not _uses_synthetic_fallback_technique(item) and "MITRE ATT&CK Techniques:" in (
+        item.content or ""
+    ):
         return True
-    return _names_an_intrusion(item.title or "")
+    return _names_an_intrusion(title)
 
 
 def topic_without_intrusion(item: CTIItem) -> str:
@@ -230,7 +293,7 @@ def topic_without_intrusion(item: CTIItem) -> str:
     Runs before research. A recoverable park is cheaper than a cycle spent on
     an essay that has nothing to detect.
     """
-    words = re.findall(r"[A-Za-z0-9']+", item.content or "")
+    words = re.findall(r"[A-Za-z0-9']+", _scannable_prose_body(item))
     if len(words) < _MIN_TOPIC_WORDS or _has_specific_intrusion(item):
         return ""
     return "topic prose names no intrusion, exploit procedure, or indicator"
@@ -353,9 +416,11 @@ def triage(
                 True, f"publisher category {category!r} is commentary, not intelligence"
             )
 
-    title = (item.title or "").strip()
+    raw_title = (item.title or "").strip()
+    stripped_title = _TITLE_PREFIX_RE.sub("", raw_title).strip()
+    title_candidates = [raw_title] if raw_title == stripped_title else [raw_title, stripped_title]
     for pattern in _COMMENTARY_TITLE_PATTERNS:
-        if pattern.search(title):
+        if any(pattern.search(candidate) for candidate in title_candidates):
             return TriageVerdict(
                 True, f"title matches a recurring commentary shape ({pattern.pattern[:44]}...)"
             )

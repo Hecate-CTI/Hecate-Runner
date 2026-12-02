@@ -231,8 +231,10 @@ class CloudThreatProvider(CTIProvider):
         if _CVE_RE.search(combined_text):
             techniques.add("T1190")
 
+        used_fallback_technique = False
         if not techniques:
             techniques.add("T1078.004")
+            used_fallback_technique = True
 
         # Procedural artifact lines
         cves = sorted(set(_CVE_RE.findall(combined_text)))
@@ -265,6 +267,7 @@ class CloudThreatProvider(CTIProvider):
             "k8s_terms": k8s_terms,
             "link": link,
             "techniques": sorted(techniques),
+            "synthetic_fallback_technique": used_fallback_technique,
             "evidence_profile": "cloud_telemetry",
             "indicators": {"cve": cves} if cves else {},
         }

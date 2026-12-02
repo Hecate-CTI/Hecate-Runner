@@ -142,6 +142,16 @@ class Settings(BaseSettings):
         le=100,
         alias="HECATE_RUNNER_MAX_DRAFTS_PER_DAY",
     )
+    max_indicator_sweeps_per_day: int = Field(
+        default=5,
+        ge=0,
+        le=100,
+        alias="HECATE_RUNNER_MAX_INDICATOR_SWEEPS_PER_DAY",
+        description=(
+            "Daily cap on fast deterministic indicator-sweep drafts (ThreatFox, "
+            "MalwareBazaar, IOC dumps), tracked separately from behavioral hunt drafts."
+        ),
+    )
     max_research_runs_per_day: int = Field(
         default=10,
         ge=0,

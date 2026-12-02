@@ -118,6 +118,9 @@ class MultiProvider(CTIProvider):
         self._by_name = {p.name: p for p in providers}
         #: Deadline until which a provider may be skipped after empty.
         self._empty_until: dict[str, float] = self._load_cooldowns()
+        #: Deadline until which a provider is skipped after hitting a per-category quota.
+        self._deferred_file = cursor_file.parent / f"{cursor_file.name}.deferred.json"
+        self._deferred_until: dict[str, float] = self._load_deadline_map(self._deferred_file)
 
     # --- CTIProvider interface -----------------------------------------------
 
@@ -125,11 +128,12 @@ class MultiProvider(CTIProvider):
         for provider in self.providers:
             provider.close()
 
-    def _load_cooldowns(self) -> dict[str, float]:
-        if not self.cooldown_file.exists():
+    @staticmethod
+    def _load_deadline_map(path: Path) -> dict[str, float]:
+        if not path.exists():
             return {}
         try:
-            data = json.loads(self.cooldown_file.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 now = time.time()
                 return {
@@ -137,17 +141,40 @@ class MultiProvider(CTIProvider):
                     for k, v in data.items()
                     if isinstance(v, (int, float)) and float(v) > now
                 }
-            return {}
         except Exception as exc:
-            log.warning(
-                "Multi CTI cooldown file %s unreadable (%s); starting fresh",
-                self.cooldown_file,
-                exc,
-            )
-            return {}
+            log.warning("Multi CTI deadline file %s unreadable (%s); starting fresh", path, exc)
+        return {}
+
+    def _load_cooldowns(self) -> dict[str, float]:
+        return self._load_deadline_map(self.cooldown_file)
+
+    def _prune_deadline_map(
+        self, deadlines: dict[str, float], *, now: float | None = None
+    ) -> dict[str, float]:
+        """Drop expired entries so on-disk deadline files stay small."""
+        cutoff = time.time() if now is None else now
+        return {name: until for name, until in deadlines.items() if until > cutoff}
+
+    def _save_deferred(self) -> None:
+        try:
+            self._deferred_until = self._prune_deadline_map(self._deferred_until)
+            self._deferred_file.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(self._deferred_file, json.dumps(self._deferred_until, indent=2))
+        except Exception as exc:
+            log.warning("Failed to save Multi CTI deferred file %s: %s", self._deferred_file, exc)
+
+    def _is_deferred(self, name: str, *, now: float) -> bool:
+        until = self._deferred_until.get(name)
+        if until is None:
+            return False
+        if now >= until:
+            self._deferred_until.pop(name, None)
+            return False
+        return True
 
     def _save_cooldowns(self) -> None:
         try:
+            self._empty_until = self._prune_deadline_map(self._empty_until)
             self.cooldown_file.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(self.cooldown_file, json.dumps(self._empty_until, indent=2))
         except Exception as exc:
@@ -191,18 +218,24 @@ class MultiProvider(CTIProvider):
         for tier in tiers:
             t_count = len(tier)
             t_start = cursor.next_index % t_count
-            # If every provider in the tier is cooling down, probe only one
-            # (rotation start) so a stalled source like OTX cannot serialize
-            # N * request_timeout on the intake cycle. Advance rotation when that
-            # forced probe is empty/failed so the next cycle tries another source.
-            force_probe = all(
-                self._is_cooling_down(tier[(t_start + o) % t_count].name, now=now)
-                for o in range(t_count)
+            # If every active (non-deferred) provider in the tier is cooling down,
+            # probe only one (rotation start) so a stalled source like OTX cannot
+            # serialize N * request_timeout on the intake cycle. Quota-deferred
+            # providers stay skipped until their deferral expires so lower tiers run.
+            active_in_tier = [p for p in tier if not self._is_deferred(p.name, now=now)]
+            force_probe = bool(active_in_tier) and all(
+                self._is_cooling_down(p.name, now=now) for p in active_in_tier
             )
             forced_probes = 0
             for offset in range(t_count):
                 idx = (t_start + offset) % t_count
                 provider = tier[idx]
+                if self._is_deferred(provider.name, now=now):
+                    log.debug(
+                        "Multi CTI: skipping %s (quota deferred)",
+                        provider.name,
+                    )
+                    continue
                 if not force_probe and self._is_cooling_down(provider.name, now=now):
                     log.debug(
                         "Multi CTI: skipping %s (empty within TTL)",
@@ -249,6 +282,23 @@ class MultiProvider(CTIProvider):
             )
             return
         provider.acknowledge(item)
+        self._advance_rotation_past(provider.name)
+
+    def defer(self, item: CTIItem, cooldown_sec: float = 300.0) -> None:
+        """Temporarily skip *item*'s source without consuming the item.
+
+        Used when a provider's item hits a per-category quota (for example, the
+        daily indicator-sweep cap) while other behavioral feeds still have quota
+        available. The item stays queued for later cycles while rotation and
+        priority tiers advance past this source temporarily.
+        """
+        provider = self._by_name.get(item.source)
+        if provider is None:
+            return
+        ttl = max(self.empty_ttl_sec, float(cooldown_sec))
+        if ttl > 0:
+            self._deferred_until[provider.name] = time.time() + ttl
+            self._save_deferred()
         self._advance_rotation_past(provider.name)
 
     def _advance_rotation_past(self, name: str) -> None:

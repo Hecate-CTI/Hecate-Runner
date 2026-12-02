@@ -490,20 +490,36 @@ class OrchestratorRulesMixin:
         )
         out_dir = self.settings.hecate_workspace / "queries" / req.hunt_id
 
+        pivot_techniques = list(getattr(self, "_vt_pivot_techniques", []))
+        if not techniques and pivot_techniques:
+            techniques = pivot_techniques
+        pivot_observables = list(getattr(self, "_vt_pivot_observables", []))
+        pivot_context = str(getattr(self, "_vt_pivot_context", "") or "")
+        threat_intel_text = (
+            f"{item.content}\n\n{pivot_context}"
+            if pivot_context and pivot_context not in item.content
+            else item.content
+        )
+        observables: list[str] = []
+        for obs in [
+            *req.hypothesis.observables,
+            req.hypothesis.evidence,
+            *source_observables,
+            *pivot_observables,
+        ]:
+            if obs and obs.strip() and obs not in observables:
+                observables.append(obs)
+
         payload = {
             "hunt_id": req.hunt_id,
-            "threat_intel": item.content,
+            "threat_intel": threat_intel_text,
             "hypothesis": req.hypothesis.hypothesis,
             "justification": req.hypothesis.justification,
             "techniques": techniques,
             "platforms": req.platforms,
             "indicators": indicators,
             "references": [item.source_url] if item.source_url else [],
-            "observables": [
-                o
-                for o in [*req.hypothesis.observables, req.hypothesis.evidence, *source_observables]
-                if o and o.strip()
-            ],
+            "observables": observables,
             "indicator_records": records,
             "detection_guidance": self._detection_guidance,
             "source_artifacts": self._source_artifacts(),

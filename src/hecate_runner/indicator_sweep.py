@@ -21,8 +21,16 @@ listed indicators.
 from __future__ import annotations
 
 import re
+from collections import Counter
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from hecate_runner.hecate_client import HypothesisResult
+
+if TYPE_CHECKING:
+    from hecate_runner.cti import CTIItem
 
 # The inventory line each provider emits: MISP's `_event_to_blurb` writes
 # "Attributes (245 total): domain (146), ip-dst|port (78), url (21)" and
@@ -226,3 +234,217 @@ def build_indicator_sweep(cti_content: str, title: str | None = None) -> Hypothe
             if claim
         ]
     return result
+
+
+_ATTACK_ID_RE = re.compile(r"^T\d{4}(?:\.\d{3})?$")
+
+_TAG_PLATFORMS: tuple[tuple[str, frozenset[str]], ...] = (
+    (
+        "Windows",
+        frozenset(
+            {
+                "pe32",
+                "pe64",
+                "win32",
+                "win64",
+                "windows",
+                "exe",
+                "dll",
+                "msi",
+                "ps1",
+                "powershell",
+                "batch",
+                "vbs",
+                "nsis",
+                "inno",
+                "dotnet",
+                ".net",
+            }
+        ),
+    ),
+    (
+        "Linux",
+        frozenset({"elf", "linux", "rpm", "deb", "bash", "sh"}),
+    ),
+    (
+        "macOS",
+        frozenset({"macho", "macos", "osx", "dmg", "pkg", "plist"}),
+    ),
+)
+
+_CANONICAL_OS = {"windows": "Windows", "linux": "Linux", "macos": "macOS"}
+
+
+@dataclass(frozen=True)
+class VTBehaviorPivot:
+    """Behavioral pivot signals extracted from VirusTotal sandbox behavior graphs."""
+
+    techniques: list[str]
+    platforms: list[str]
+    tactics: list[str]
+    data_sources: list[str]
+    observables: list[str]
+    technique_facts: dict[str, Any]
+    context_text: str
+
+
+def _infer_platforms_from_tags(tags: Iterable[str]) -> list[str]:
+    lowered = {str(tag).strip().lower() for tag in tags if str(tag).strip()}
+    found: list[str] = []
+    for platform, markers in _TAG_PLATFORMS:
+        if lowered & markers:
+            found.append(platform)
+    return found
+
+
+def vt_behavior_pivot(
+    item: CTIItem,
+    *,
+    indicator_types: Iterable[str] = (),
+    lookup_fn: Callable[[str], Any] | None = None,
+) -> VTBehaviorPivot | None:
+    """Promote behavioral Sigma context from VT sandbox graphs on indicator dumps.
+
+    When an indicator feed item (for example, a MalwareBazaar or ThreatFox hash)
+    yields VirusTotal sandbox behavior graphs containing ATT&CK techniques,
+    capability tags, contacted C2 infrastructure, or dropped filenames, build a
+    scoped behavioral context for Sigma rule synthesis without mutating the
+    CTI item's source-asserted metadata.
+    """
+    raw_graphs = item.metadata.get("vt_behavior_graphs") or []
+    if not isinstance(raw_graphs, list) or not raw_graphs:
+        return None
+
+    techniques: list[str] = []
+    tags: list[str] = []
+    contacted_ips: list[str] = []
+    contacted_domains: list[str] = []
+    dropped_names: list[str] = []
+
+    def _add_unique(bucket: list[str], value: str, cap: int) -> None:
+        clean = value.strip()
+        if clean and clean not in bucket and len(bucket) < cap:
+            bucket.append(clean)
+
+    for entry in raw_graphs:
+        if not isinstance(entry, dict):
+            continue
+        graph = entry.get("graph") if isinstance(entry.get("graph"), dict) else entry
+        if not isinstance(graph, dict):
+            continue
+
+        for raw_tech in graph.get("mitre_techniques") or []:
+            tid = (
+                str(raw_tech.get("id", "")).strip().upper()
+                if isinstance(raw_tech, dict)
+                else str(raw_tech).strip().upper()
+            )
+            if _ATTACK_ID_RE.match(tid):
+                _add_unique(techniques, tid, 12)
+
+        for raw_tag in graph.get("tags") or []:
+            _add_unique(tags, str(raw_tag), 16)
+        for raw_ip in graph.get("contacted_ips") or []:
+            _add_unique(contacted_ips, str(raw_ip), 8)
+        for raw_domain in graph.get("contacted_domains") or []:
+            _add_unique(contacted_domains, str(raw_domain), 8)
+        for raw_path in graph.get("dropped_files") or []:
+            name = Path(str(raw_path).replace("\\", "/")).name
+            _add_unique(dropped_names, name, 6)
+
+    if not (techniques or tags or contacted_ips or contacted_domains or dropped_names):
+        return None
+
+    platforms = _infer_platforms_from_tags(tags)
+    tactics: list[str] = []
+    technique_facts: dict[str, Any] = {}
+    attack_os_counts: Counter[str] = Counter()
+
+    from hecate_agent.core.grounding import TechniqueFact
+
+    technique_names: dict[str, str] = {}
+    if lookup_fn is not None:
+        for tid in techniques:
+            try:
+                meta = lookup_fn(tid)
+            except Exception:
+                meta = None
+            if meta is None or (
+                not getattr(meta, "found", True)
+                and not (
+                    getattr(meta, "tactics", None)
+                    or getattr(meta, "platforms", None)
+                    or getattr(meta, "name", None)
+                )
+            ):
+                continue
+            names = tuple(
+                n for n in (getattr(meta, "name", ""), getattr(meta, "parent_name", "")) if n
+            )
+            if names:
+                technique_names[tid] = names[0]
+            canon_platforms = tuple(
+                _CANONICAL_OS[str(plat).strip().lower()]
+                for plat in (getattr(meta, "platforms", ()) or ())
+                if str(plat).strip().lower() in _CANONICAL_OS
+            )
+            technique_facts[tid] = TechniqueFact(
+                valid=bool(getattr(meta, "found", True)),
+                superseded_by=(
+                    getattr(meta, "superseded_from", "") and getattr(meta, "technique_id", "")
+                )
+                or "",
+                names=names,
+                platforms=canon_platforms,
+            )
+            for tactic in getattr(meta, "tactics", ()) or ():
+                if tactic and tactic not in tactics:
+                    tactics.append(tactic)
+            for canon in canon_platforms:
+                attack_os_counts[canon] += 1
+
+    if not platforms and attack_os_counts:
+        top_os, top_count = attack_os_counts.most_common(1)[0]
+        if len(attack_os_counts) == 1 or top_count == len(techniques):
+            platforms = [top_os]
+
+    from hecate_runner.orchestrator_derivations import (
+        derive_data_sources,
+        platform_consistent_data_sources,
+    )
+
+    data_sources = derive_data_sources(techniques, list(indicator_types))
+    if platforms:
+        data_sources = platform_consistent_data_sources(data_sources, platforms)
+
+    observables: list[str] = []
+    for value in [*contacted_ips[:5], *contacted_domains[:5], *dropped_names[:4], *tags[:6]]:
+        _add_unique(observables, value, 16)
+
+    lines = ["### VirusTotal Behavioral Pivot (Sandbox Execution Context)"]
+    if techniques:
+        formatted = []
+        for tid in techniques:
+            name = technique_names.get(tid, "")
+            formatted.append(f"{tid} ({name})" if name else tid)
+        lines.append(f"- Sandbox ATT&CK Techniques: {', '.join(formatted)}")
+    if platforms:
+        lines.append(f"- Inferred Platforms: {', '.join(platforms)}")
+    if tags:
+        lines.append(f"- Capability Tags: {', '.join(tags)}")
+    if contacted_ips:
+        lines.append(f"- Sandbox-Contacted IPs: {', '.join(contacted_ips)}")
+    if contacted_domains:
+        lines.append(f"- Sandbox-Resolved Domains: {', '.join(contacted_domains)}")
+    if dropped_names:
+        lines.append(f"- Sandbox Dropped Files: {', '.join(dropped_names)}")
+
+    return VTBehaviorPivot(
+        techniques=techniques,
+        platforms=platforms,
+        tactics=tactics,
+        data_sources=data_sources,
+        observables=observables,
+        technique_facts=technique_facts,
+        context_text="\n".join(lines),
+    )
