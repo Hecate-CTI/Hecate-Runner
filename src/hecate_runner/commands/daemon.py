@@ -360,6 +360,15 @@ def daemon(
                     int(wait_sec),
                 )
                 stop_event.wait(float(wait_sec))
+            elif result.outcome == "sweep_quota_reached":
+                # Only the indicator-sweep budget is exhausted; behavioral CTI
+                # drafts may still proceed on the next poll interval.
+                log.info(
+                    "Daily indicator sweep quota reached (%s). Polling again in %ds...",
+                    result.detail or result.outcome,
+                    effective_interval,
+                )
+                stop_event.wait(float(effective_interval))
             elif result.outcome == "spacing_cooldown":
                 # Do not thrash every 60s when cooldown has hours remaining.
                 # Sleep until cooldown expires, polling at least every 15m (900s)

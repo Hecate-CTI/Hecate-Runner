@@ -34,7 +34,11 @@ from hecate_runner.hunt_writer import (
     DraftHuntRequest,
     write_draft,
 )
-from hecate_runner.indicator_sweep import build_indicator_sweep, parse_indicator_inventory
+from hecate_runner.indicator_sweep import (
+    build_indicator_sweep,
+    parse_indicator_inventory,
+    vt_behavior_pivot,
+)
 from hecate_runner.metrics import CycleMetrics, MetricsStore
 from hecate_runner.misp_publisher import enqueue_misp_hunt, sync_misp_outbox
 from hecate_runner.notifications import notify_draft_created
@@ -131,6 +135,7 @@ class RunResult:
             "no_cti",
             "no_actionable_cti",
             "quota_reached",
+            "sweep_quota_reached",
             "spacing_cooldown",
             "research_quota_reached",
             "parked_after_research",
@@ -199,6 +204,10 @@ class Orchestrator(
         self._research_grounding_label = ""
         self._enriched_context: str = ""
         self._enrichment_citations: list[dict[str, str]] = []
+        self._reserved_quota_kind: str = ""
+        self._vt_pivot_techniques: list[str] = []
+        self._vt_pivot_observables: list[str] = []
+        self._vt_pivot_context: str = ""
         # Defaults to a no-op so tests and callers that don't care about
         # notifications don't have to pass one.
         self.notify = notify or (lambda result: None)
@@ -215,11 +224,13 @@ class Orchestrator(
         result = RunResult(outcome="error", detail="cycle did not complete")
         self.trail.step(
             "start",
-            "cycle %s%s; drafts today %d/%d, research runs today %d/%d",
+            "cycle %s%s; drafts today %d/%d, sweeps today %d/%d, research runs today %d/%d",
             self.trail.cycle_id,
             " (dry run)" if dry_run else "",
             state.drafts_today,
             self.settings.max_drafts_per_day,
+            state.sweeps_today,
+            self.settings.max_indicator_sweeps_per_day,
             state.research_runs_today,
             self.settings.max_research_runs_per_day,
         )
@@ -230,7 +241,12 @@ class Orchestrator(
             result = self._run_body(state, dry_run=dry_run)
             state.mark_run(success=result.ok)
             if result.outcome == "draft_created":
-                state.last_draft_iso = datetime.now(UTC).isoformat()
+                now_iso = datetime.now(UTC).isoformat()
+                if self._reserved_quota_kind == "sweep":
+                    state.last_sweep_iso = now_iso
+                else:
+                    state.last_draft_iso = now_iso
+                self._reserved_quota_kind = "settled"
             self.trail.step(
                 "done",
                 "%s%s%s in %.0fs",
@@ -242,7 +258,7 @@ class Orchestrator(
             return result
         except Exception as exc:  # top-level guard
             log.exception("Cycle failed unexpectedly: %s", exc)
-            state.refund_draft()
+            self._refund_reserved_slot(state)
             state.mark_run(success=False)
             self.trail.step("done", "error after %.0fs: %s", self.trail.elapsed, clip(str(exc)))
             result = RunResult(outcome="error", detail=str(exc))
@@ -325,6 +341,27 @@ class Orchestrator(
         self._technique_evidence = []
         self._claim_audit = []
         self._claim_evidence = []
+        self._reserved_quota_kind = ""
+        self._vt_pivot_techniques = []
+        self._vt_pivot_observables = []
+        self._vt_pivot_context = ""
+
+    @staticmethod
+    def _is_indicator_sweep_item(item: CTIItem) -> bool:
+        """Return True when *item* routes to the fast indicator-sweep track."""
+        return item.metadata.get("processing_track") != "deep" and (
+            bool(parse_indicator_inventory(item.content))
+            if not has_narrative(item.content)
+            else False
+        )
+
+    def _refund_reserved_slot(self, state: OrchestratorState) -> None:
+        """Refund whichever quota slot (draft or indicator sweep) was reserved."""
+        if self._reserved_quota_kind == "sweep":
+            state.refund_sweep()
+        elif self._reserved_quota_kind in ("draft", ""):
+            state.refund_draft()
+        self._reserved_quota_kind = ""
 
     def _try_campaign_correlation(
         self,
@@ -408,31 +445,38 @@ class Orchestrator(
         parked_count: int,
         dry_run: bool,
     ) -> RunResult | None:
-        """Enforce spacing cooldown between hunts and reserve a draft quota slot."""
-        is_sweep = item.metadata.get("processing_track") != "deep" and (
-            bool(parse_indicator_inventory(item.content))
-            if not has_narrative(item.content)
-            else False
-        )
-        effective_spacing = (
-            self.settings.min_hours_between_sweeps
-            if is_sweep
-            else self.settings.min_hours_between_drafts
-        )
-        if not dry_run and self.settings.max_drafts_per_day < 900000:
-            spaced, elapsed = state.check_spacing(effective_spacing)
+        """Enforce spacing cooldown between hunts and reserve a draft or sweep quota slot."""
+        is_sweep = self._is_indicator_sweep_item(item)
+        if is_sweep:
+            effective_spacing = self.settings.min_hours_between_sweeps
+            quota_limit = self.settings.max_indicator_sweeps_per_day
+            spacing_fn = state.check_sweep_spacing
+            reserve_fn = state.check_and_reserve_sweep
+            quota_kind = "sweep"
+            track = "indicator sweep"
+        else:
+            effective_spacing = self.settings.min_hours_between_drafts
+            quota_limit = self.settings.max_drafts_per_day
+            spacing_fn = state.check_spacing
+            reserve_fn = state.check_and_reserve_draft
+            quota_kind = "draft"
+            track = "narrative research"
+
+        if not dry_run and quota_limit < 900000:
+            spaced, elapsed = spacing_fn(effective_spacing)
             if not spaced:
-                track = "indicator sweep" if is_sweep else "narrative research"
                 log.info(
-                    "Spacing cooldown active for %s: last draft was %.1fh ago (min spacing: %.1fh). Leaving CTI in queue.",
+                    "Spacing cooldown active for %s: last %s was %.1fh ago (min spacing: %.1fh). Leaving CTI in queue.",
                     track,
+                    quota_kind,
                     elapsed,
                     effective_spacing,
                 )
                 self.trail.step(
                     "quota",
-                    "spacing cooldown (%s): last draft was %.1fh ago (needs %.1fh); item stays queued",
+                    "spacing cooldown (%s): last %s was %.1fh ago (needs %.1fh); item stays queued",
                     track,
+                    quota_kind,
                     elapsed,
                     effective_spacing,
                 )
@@ -444,26 +488,53 @@ class Orchestrator(
                     parked_count=parked_count,
                 )
 
-        if not state.check_and_reserve_draft(self.settings.max_drafts_per_day):
+        if not reserve_fn(quota_limit):
+            if is_sweep:
+                # Defer sweep-only feeds when behavioral draft budget remains so
+                # raw hash queues do not starve narrative CTI behind them.
+                if state.drafts_today < self.settings.max_drafts_per_day:
+                    defer = getattr(self.cti, "defer", None)
+                    if callable(defer):
+                        defer(item)
+                log.warning(
+                    "Daily indicator sweep quota reached (%d/%d). Deferring sweep item.",
+                    state.sweeps_today,
+                    quota_limit,
+                )
+                self.trail.step(
+                    "quota",
+                    "daily indicator sweep quota full (%d/%d); sweep deferred",
+                    state.sweeps_today,
+                    quota_limit,
+                )
+                return RunResult(
+                    outcome="sweep_quota_reached",
+                    detail=f"{state.sweeps_today}/{quota_limit}",
+                    parked_count=parked_count,
+                )
             log.warning(
                 "Daily draft quota reached (%d). Leaving CTI in queue for next cycle.",
-                self.settings.max_drafts_per_day,
+                quota_limit,
             )
             self.trail.step("quota", "daily draft quota full; item stays queued")
             return RunResult(
                 outcome="quota_reached",
-                detail=f"{state.drafts_today}/{self.settings.max_drafts_per_day}",
+                detail=f"{state.drafts_today}/{quota_limit}",
             )
+
+        self._reserved_quota_kind = quota_kind
+        used_count = state.sweeps_today if is_sweep else state.drafts_today
         self.trail.step(
             "quota",
-            "draft slot %d/%d reserved",
-            state.drafts_today,
-            self.settings.max_drafts_per_day,
+            "%s slot %d/%d reserved",
+            quota_kind,
+            used_count,
+            quota_limit,
         )
 
         if dry_run:
             log.info("[dry-run] Would call hecate and write a draft; leaving CTI in queue.")
-            state.refund_draft()  # reverse the reservation in dry-run
+            self._refund_reserved_slot(state)  # reverse the reservation in dry-run
             return RunResult(
                 outcome="dry_run", detail=item.content[:100], parked_count=parked_count
             )
@@ -524,7 +595,7 @@ class Orchestrator(
                 "Daily research quota reached (%d). Leaving CTI in queue for next cycle.",
                 self.settings.max_research_runs_per_day,
             )
-            state.refund_draft()
+            self._refund_reserved_slot(state)
             return (
                 "",
                 "",
@@ -911,7 +982,7 @@ class Orchestrator(
                     "hecate-agent research new failed (%s); refusing to generate without configured research context",
                     exc,
                 )
-                state.refund_draft()
+                self._refund_reserved_slot(state)
                 return (
                     None,
                     [],
@@ -922,7 +993,7 @@ class Orchestrator(
                 log.error(
                     "hecate-agent research new produced no research_id; refusing to generate without configured research context"
                 )
-                state.refund_draft()
+                self._refund_reserved_slot(state)
                 return None, [], RunResult(outcome="research_empty", parked_count=parked_count)
 
             research_id = research_result.research_id
@@ -968,7 +1039,7 @@ class Orchestrator(
                     item.title[:60] or "untitled",
                     reason,
                 )
-                state.refund_draft()
+                self._refund_reserved_slot(state)
                 state.refund_research()
                 self._advance_past(item)
                 return (
@@ -1103,7 +1174,7 @@ class Orchestrator(
                             item.title[:60] or "untitled",
                             reason,
                         )
-                        state.refund_draft()
+                        self._refund_reserved_slot(state)
                         self._advance_past(item)
                         return None, RunResult(
                             outcome="parked_after_hypothesis",
@@ -1114,7 +1185,7 @@ class Orchestrator(
 
         if hypothesis.is_empty:
             log.warning("hecate returned empty hypothesis; refunding quota and leaving CTI.")
-            state.refund_draft()
+            self._refund_reserved_slot(state)
             return None, RunResult(outcome="empty_hypothesis", parked_count=parked_count)
 
         return hypothesis, None
@@ -1207,6 +1278,41 @@ class Orchestrator(
                 specimen=self._specimen_platforms(item),
             )
 
+        if (
+            sweep_inventory
+            and not hypothesis.techniques
+            and item.metadata.get("vt_behavior_graphs")
+        ):
+            pivot = vt_behavior_pivot(
+                item,
+                indicator_types=indicator_types,
+                lookup_fn=lambda tid: self.hecate.lookup_technique(
+                    tid, timeout_sec=self.settings.llm_timeout_sec
+                ),
+            )
+            if pivot is not None:
+                self._vt_pivot_techniques = pivot.techniques
+                self._vt_pivot_observables = pivot.observables
+                self._vt_pivot_context = pivot.context_text
+                if not platforms and pivot.platforms:
+                    platforms = list(pivot.platforms)
+                for tactic in pivot.tactics:
+                    if tactic not in tactics:
+                        tactics.append(tactic)
+                for source in pivot.data_sources:
+                    if source not in hypothesis.data_sources:
+                        hypothesis.data_sources.append(source)
+                for tid, fact in pivot.technique_facts.items():
+                    technique_facts.setdefault(tid, fact)
+                self.trail.step(
+                    "vt_pivot",
+                    "pivoted from VT behavior graph: %d technique(s) %s, platforms %s, %d sandbox observable(s)",
+                    len(pivot.techniques),
+                    listing(pivot.techniques),
+                    listing(platforms, "unscoped"),
+                    len(pivot.observables),
+                )
+
         hypothesis.data_sources = platform_consistent_data_sources(
             hypothesis.data_sources, platforms
         )
@@ -1266,7 +1372,7 @@ class Orchestrator(
                     item.title[:60] or "untitled",
                     reason,
                 )
-                state.refund_draft()
+                self._refund_reserved_slot(state)
                 self._advance_past(item)
                 return (
                     [],
@@ -1402,12 +1508,14 @@ class Orchestrator(
             self._attach_sigma_rules(req, path, item, technique_facts)
 
         log.info(
-            "Draft %s created at %s (research=%s, drafts today: %d/%d)",
+            "Draft %s created at %s (research=%s, drafts today: %d/%d, sweeps today: %d/%d)",
             hunt_id,
             path,
             research_id or "none",
             state.drafts_today,
             self.settings.max_drafts_per_day,
+            state.sweeps_today,
+            self.settings.max_indicator_sweeps_per_day,
         )
 
         result = RunResult(
@@ -1586,7 +1694,7 @@ class Orchestrator(
                             item.title[:60] or "untitled",
                             reason,
                         )
-                        state.refund_draft()
+                        self._refund_reserved_slot(state)
                         self._advance_past(item)
                         return RunResult(
                             outcome="parked_out_of_scope",
@@ -1630,7 +1738,11 @@ def build_default_orchestrator(
     """Wire up the standard orchestrator from settings alone."""
     if ignore_quota:
         settings = settings.model_copy(
-            update={"max_drafts_per_day": 999999, "max_research_runs_per_day": 999999}
+            update={
+                "max_drafts_per_day": 999999,
+                "max_indicator_sweeps_per_day": 999999,
+                "max_research_runs_per_day": 999999,
+            }
         )
     hecate = HecateClient(
         hecate_bin=settings.hecate_bin_resolved,
@@ -1658,6 +1770,7 @@ def build_orchestrator_for_item(
     updates: dict[str, Any] = {"cti_triage": "off"}
     if ignore_quota:
         updates["max_drafts_per_day"] = 999999
+        updates["max_indicator_sweeps_per_day"] = 999999
         updates["max_research_runs_per_day"] = 999999
     settings = settings.model_copy(update=updates)
     hecate = HecateClient(

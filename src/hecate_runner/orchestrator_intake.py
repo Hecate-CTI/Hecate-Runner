@@ -242,7 +242,7 @@ class OrchestratorIntakeMixin:
         """Handle a fatal failure during CTI item processing with DLQ retry management."""
         from hecate_runner.orchestrator import RunResult
 
-        state.refund_draft()
+        self._refund_reserved_slot(state)
 
         queue_dir = self.settings.cti_queue_dir_resolved
         attempts = record_failure(queue_dir, item, error_msg)
