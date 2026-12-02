@@ -801,7 +801,7 @@ class Orchestrator(
         """Prefer basic for activation-gated drafts; otherwise use configured depth."""
         if activation_gated:
             return "basic"
-        return self.settings.research_depth
+        return str(self.settings.research_depth)
 
     def _execute_research_phase(
         self,
