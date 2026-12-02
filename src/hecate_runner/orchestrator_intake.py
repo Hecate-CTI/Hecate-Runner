@@ -155,14 +155,15 @@ class OrchestratorIntakeMixin:
                 if verdict is not None and verdict.park:
                     reason = verdict.reason
                 elif (
-                    self.settings.cti_triage == "park"
-                    and getattr(self.settings, "estate_scope_mode", "off") == "park_cti"
+                    getattr(self.settings, "estate_scope_mode", "park_cti") == "park_cti"
                     and not (
                         scope_decision := EstateScopeFilter.from_workspace(
                             self.settings.hecate_workspace
                         ).evaluate(item)
                     ).in_scope
                 ):
+                    # Fail closed on structured/catalog foreign targets before any
+                    # draft quota or LLM spend; does not require cti_triage=park.
                     reason = f"out of estate scope: {scope_decision.reason}"
                 else:
                     earlier = (

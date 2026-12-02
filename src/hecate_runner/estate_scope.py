@@ -482,6 +482,15 @@ class EstateScopeDecision:
     matched_assets: tuple[str, ...] = ()
 
 
+# workspace resolve() -> (mtime_ns or None if missing, filter)
+_FILTER_CACHE: dict[Path, tuple[int | None, EstateScopeFilter]] = {}
+
+
+def clear_estate_scope_cache() -> None:
+    """Drop cached estate profiles (tests / after writing environment.md)."""
+    _FILTER_CACHE.clear()
+
+
 class EstateScopeFilter:
     """Evaluates whether CTI items or hypotheses match the workspace's declared estate."""
 
@@ -490,7 +499,19 @@ class EstateScopeFilter:
 
     @classmethod
     def from_workspace(cls, workspace: Path) -> EstateScopeFilter:
-        return cls(EstateProfile.from_workspace(workspace))
+        """Load ``knowledge/environment.md``, reusing a process-local mtime cache."""
+        root = workspace.resolve()
+        env_path = root / "knowledge" / "environment.md"
+        try:
+            mtime_ns: int | None = env_path.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = None
+        cached = _FILTER_CACHE.get(root)
+        if cached is not None and cached[0] == mtime_ns:
+            return cached[1]
+        filt = cls(EstateProfile.from_workspace(root))
+        _FILTER_CACHE[root] = (mtime_ns, filt)
+        return filt
 
     def _matches_estate_asset(self, text: str) -> list[str]:
         matched: list[str] = []

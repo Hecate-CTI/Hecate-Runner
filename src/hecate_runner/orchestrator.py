@@ -1419,6 +1419,58 @@ class Orchestrator(
         ):
             return corr_result
 
+        # 1b. Early estate scope gate — park clear foreign targets before quota,
+        # enrichment, or research spend. Ambiguous items stay in-scope here and
+        # are re-checked after hypothesis/platform grounding (step 6b).
+        scope_mode = getattr(self.settings, "estate_scope_mode", "park_cti")
+        activation_gate_reason = ""
+        activation_gate_targets: list[str] = []
+        estate_filter = (
+            EstateScopeFilter.from_workspace(self.settings.hecate_workspace)
+            if scope_mode in {"park_cti", "parked_draft"}
+            else None
+        )
+        if estate_filter is not None:
+            early_decision = estate_filter.evaluate(item)
+            if not early_decision.in_scope:
+                if scope_mode == "park_cti":
+                    reason = f"out of estate scope: {early_decision.reason}"
+                    try:
+                        park(self.settings.cti_queue_dir_resolved, item, reason)
+                    except OSError as exc:
+                        log.warning(
+                            "Could not park out-of-scope CTI item (%s); drafting with activation gate.",
+                            exc,
+                        )
+                        activation_gate_reason = f"Out of estate scope: {early_decision.reason}"
+                        activation_gate_targets = list(early_decision.detected_targets)
+                    else:
+                        self.trail.step(
+                            "scope",
+                            "park before enrichment: %s",
+                            reason,
+                        )
+                        log.info(
+                            "Parking out-of-scope CTI item from %s (%s) before enrichment: %s",
+                            item.source,
+                            item.title[:60] or "untitled",
+                            reason,
+                        )
+                        self._advance_past(item)
+                        return RunResult(
+                            outcome="parked_out_of_scope",
+                            detail=reason,
+                            parked_count=parked_count + 1,
+                        )
+                else:
+                    activation_gate_reason = f"Out of estate scope: {early_decision.reason}"
+                    activation_gate_targets = list(early_decision.detected_targets)
+                    self.trail.step(
+                        "scope",
+                        "activation_gate before enrichment: %s",
+                        early_decision.reason,
+                    )
+
         # 2. Spacing and Quota Reservation
         if quota_result := self._check_quotas_and_spacing(
             item, state=state, parked_count=parked_count, dry_run=dry_run
@@ -1475,12 +1527,10 @@ class Orchestrator(
         if grounding_result is not None:
             return grounding_result
 
-        # 6b. Estate Scope Gate against knowledge/environment.md
-        activation_gate_reason = ""
-        activation_gate_targets: list[str] = []
-        scope_mode = getattr(self.settings, "estate_scope_mode", "off")
-        if scope_mode in {"park_cti", "parked_draft"}:
-            decision = EstateScopeFilter.from_workspace(self.settings.hecate_workspace).evaluate(
+        # 6b. Late estate scope gate — hypothesis text + grounded platforms only.
+        # Early-gated parked_draft items already carry activation_gate_reason.
+        if estate_filter is not None and not activation_gate_reason:
+            decision = estate_filter.evaluate(
                 item,
                 hypothesis_text=getattr(hypothesis, "hypothesis", "") or "",
                 platforms=platforms,

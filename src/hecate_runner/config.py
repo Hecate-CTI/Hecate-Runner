@@ -1385,7 +1385,9 @@ class Settings(BaseSettings):
         description=(
             "How the orchestrator handles CTI items targeting applications or platforms "
             "outside the verified knowledge/environment.md profile: "
-            "'park_cti' parks out-of-scope CTI items before drafting; "
+            "'park_cti' parks clear out-of-scope items at intake / before enrichment and "
+            "research (structured vendor/product/CVE or foreign catalog hits), with a "
+            "second cheap gate after hypothesis/platform grounding for ambiguous cases; "
             "'parked_draft' authors them as planning-only drafts with an activation gate "
             "and skips SIEM deploy/probes; "
             "'off' disables estate scope filtering."
