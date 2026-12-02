@@ -148,7 +148,9 @@ class MultiProvider(CTIProvider):
     def _load_cooldowns(self) -> dict[str, float]:
         return self._load_deadline_map(self.cooldown_file)
 
-    def _prune_deadline_map(self, deadlines: dict[str, float], *, now: float | None = None) -> dict[str, float]:
+    def _prune_deadline_map(
+        self, deadlines: dict[str, float], *, now: float | None = None
+    ) -> dict[str, float]:
         """Drop expired entries so on-disk deadline files stay small."""
         cutoff = time.time() if now is None else now
         return {name: until for name, until in deadlines.items() if until > cutoff}

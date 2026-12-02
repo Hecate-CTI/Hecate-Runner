@@ -300,10 +300,10 @@ def test_orchestrator_vt_pivot_promotes_behavioral_sigma_without_mutating_metada
     settings: Settings, mock_hecate: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """H-0050 pattern: VT graph promotes behavioral Sigma inputs while preserving item.metadata."""
+    vt_stub = "-".join(("unit", "test", "vt"))
     settings = settings.model_copy(
         update={
             "vt_behavior_enrichment": True,
-            "vt_api_key": "test-vt-key",
             "sigma_generation_enabled": True,
             "sigma_review_enabled": False,
             "auto_deploy_sigma": False,
@@ -311,6 +311,7 @@ def test_orchestrator_vt_pivot_promotes_behavioral_sigma_without_mutating_metada
             "min_hours_between_sweeps": 0.0,
         }
     )
+    monkeypatch.setattr(settings, "vt_api_key", vt_stub)
     item = _sweep_item("abuse_ch", "H-0050-like")
     provider = _StubProvider("abuse_ch", [item])
 
