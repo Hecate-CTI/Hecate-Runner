@@ -126,3 +126,103 @@ def test_sync_queries_live_allows_blocked_or_planning_hunts(
     results = sync_queries_for_hunt(ws, "H-0200", dry_run=False)
     assert len(results) == 1
     assert results[0]["status"] == "missing_remote"
+
+
+def test_reconcile_live_raises_when_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hecate_agent import api
+
+    from hecate_runner.siem_drift import reconcile_hunt_queries
+
+    ws = tmp_path / "ws"
+    _write_hunt(ws, publish_check="block", readiness="unvalidated", status="planning")
+    deploy_calls: list[str] = []
+    monkeypatch.setattr(
+        api,
+        "sync_transpiled_query",
+        lambda **kwargs: {"status": "missing_remote", "ok": False, "remote_id": "r1"},
+    )
+    monkeypatch.setattr(
+        api,
+        "deploy_transpiled_query",
+        lambda **kwargs: (
+            deploy_calls.append(kwargs["target"])
+            or {"status": "deployed", "ok": True, "remote_id": "r1"}
+        ),
+    )
+
+    with pytest.raises(DeployBlockedError) as exc_info:
+        reconcile_hunt_queries(ws, "H-0200", dry_run=False, force=True, actor="maintenance")
+    assert "publish_check=block" in exc_info.value.reasons
+    assert deploy_calls == []
+
+
+def test_reconcile_dry_run_skips_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hecate_agent import api
+
+    from hecate_runner.siem_drift import reconcile_hunt_queries
+
+    ws = tmp_path / "ws"
+    _write_hunt(ws, publish_check="block", status="planning")
+    monkeypatch.setattr(
+        api,
+        "sync_transpiled_query",
+        lambda **kwargs: {"status": "missing_remote", "ok": False, "remote_id": "r1"},
+    )
+    monkeypatch.setattr(
+        api,
+        "deploy_transpiled_query",
+        lambda **kwargs: {"status": "dry_run", "ok": True, "remote_id": None},
+    )
+
+    results = reconcile_hunt_queries(ws, "H-0200", dry_run=True, force=True)
+    assert len(results) == 1
+    assert results[0]["ok"] is True
+
+
+def test_reconcile_all_skips_blocked_hunts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hecate_agent import api
+
+    from hecate_runner.siem_drift import reconcile_all_drifted_queries
+
+    ws = tmp_path / "ws"
+    _write_hunt(ws, "H-0200", publish_check="block", status="planning")
+    _write_hunt(
+        ws,
+        "H-0201",
+        publish_check="pass",
+        readiness="lab_validated",
+        status="active",
+    )
+
+    monkeypatch.setattr(
+        "hecate_runner.siem_drift.audit_workspace_queries",
+        lambda *args, **kwargs: {
+            "drifted_by_hunt": {},
+            "missing_by_hunt": {
+                "H-0200": [{"file": "proc__test.spl", "target": "splunk_spl"}],
+                "H-0201": [{"file": "proc__test.spl", "target": "splunk_spl"}],
+            },
+        },
+    )
+    state = {"deployed": False}
+
+    def _sync(**_kwargs: object) -> dict[str, object]:
+        if state["deployed"]:
+            return {"status": "in_sync", "ok": True, "remote_id": "r1"}
+        return {"status": "missing_remote", "ok": False, "remote_id": "r1"}
+
+    def _deploy(**_kwargs: object) -> dict[str, object]:
+        state["deployed"] = True
+        return {"status": "deployed", "ok": True, "remote_id": "r1"}
+
+    monkeypatch.setattr(api, "sync_transpiled_query", _sync)
+    monkeypatch.setattr(api, "deploy_transpiled_query", _deploy)
+
+    summary = reconcile_all_drifted_queries(ws, dry_run=False, actor="maintenance")
+    assert summary["total_blocked"] == 1
+    assert summary["by_hunt"]["H-0200"][0]["status"] == "blocked"
+    assert summary["total_reconciled"] >= 1
+    assert "H-0201" in summary["by_hunt"]
+    assert summary["by_hunt"]["H-0201"][0]["ok"] is True

@@ -20,7 +20,7 @@ Verify these prerequisites before deploying Hecate onto any customer environment
 1. **Isolate one host or VM per customer:**
    `scripts/install-isolated-services.py` and `scripts/update-service-runtime.py` manage a single fixed set of system accounts and systemd units (`hecate-runner-daemon`, `hecate-runner-maintenance`, `hecate-slack-bot`, `hecate-bas-broker`) bound to `/etc/hecate/{reader,writer,slack}.env`. Deploy a separate VM/host per customer unless you parameterize systemd template units (`@<customer>`) and per-tenant `/etc/hecate/<customer>/` directories.
 2. **Keep auto-reconcile disabled during customer pilots (`HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=false`):**
-   `deploy_queries_for_hunt`, `_deploy_native_queries`, Slack HITL deploy, and CLI `deploy-queries --live` fail closed on blocked/planning/unvalidated hunts (`assert_live_deploy_allowed`). However, `reconcile_hunt_queries` during `hecate-runner-maintenance`'s `siem` job can still push `missing_remote` files if auto-reconcile is turned on. Keep both `HECATE_RUNNER_SIEM_DEPLOY_DRY_RUN=true` and `HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=false` in customer pilots until hunts are human-reviewed and promoted.
+   Live deploy and live reconcile (`deploy_queries_for_hunt`, `_deploy_native_queries`, Slack HITL, CLI `--live`, and `reconcile_hunt_queries`) fail closed on blocked/planning/unvalidated hunts via `assert_live_deploy_allowed`. Batch reconcile skips blocked hunts. Still keep `HECATE_RUNNER_SIEM_DEPLOY_DRY_RUN=true` and `HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=false` in customer pilots until hunts are human-reviewed and promoted.
 3. **Replace `knowledge/environment.md` with verified customer inventory:**
    `scripts/init-customer-workspace.sh --public ../Hecate-Public` copies `environment.md` only as a starting template. An analyst who knows the customer's estate must edit `knowledge/environment.md` to list only verified OSes, products, and telemetry sources before starting the daemon. Keep `HECATE_RUNNER_ESTATE_SCOPE_MODE=park_cti` so foreign vendor CVEs park at intake instead of consuming research/LLM budget.
 4. **Prevent accidental public publishing or lab emulation:**
@@ -65,6 +65,7 @@ Starter `env` checklist for the customer workspace / role env files:
 - Query provider settings (`HECATE_RUNNER_QUERY_PROVIDER`, SIEM endpoints/tokens)
 - Estate scope mode: `HECATE_RUNNER_ESTATE_SCOPE_MODE=park_cti`
 - Deploy safety posture: `HECATE_RUNNER_SIEM_DEPLOY_DRY_RUN=true` and `HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=false`
+  (live reconcile also refuses blocked/parked/unvalidated hunts)
 - Safe publication & BAS posture: `HECATE_RUNNER_GITHUB_PUBLISHING_ENABLED=false` (unless configured for a private customer repo), `HECATE_RUNNER_BAS_ENABLED=false`
 - Research depth: `HECATE_RUNNER_RESEARCH_DEPTH=basic` unless intentionally raised
 
@@ -94,7 +95,7 @@ Ensure `/etc/hecate/writer.env` keeps `HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=f
 
 ## 4. Deploy safety (fail closed)
 
-Live SIEM/EDR pushes via `deploy_queries_for_hunt`, `_deploy_native_queries`, CLI `deploy-queries --live`, and Slack HITL deploy are refused when the hunt is not deploy-safe:
+Live SIEM/EDR pushes via `deploy_queries_for_hunt`, `_deploy_native_queries`, CLI `deploy-queries --live` / `reconcile-queries --live`, Slack HITL deploy, and maintenance auto-reconcile are refused (or skipped in batch) when the hunt is not deploy-safe:
 
 - `publish_check: block`
 - tags include `parked` or `activation-gate`
