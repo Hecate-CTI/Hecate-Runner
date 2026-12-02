@@ -161,7 +161,8 @@ Test fixture IDs such as `H-9999` must never reach Slack or external webhooks.
 
 ## Documentation
 
-- [Onboarding](docs/ONBOARDING.md)
+- [Onboarding and quickstart](docs/ONBOARDING.md)
+- [Multi-customer rollout playbook](docs/MULTI_CUSTOMER_ROLLOUT.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Background services](docs/SERVICES.md)
 - [Service isolation architecture](docs/SERVICE_ISOLATION.md)
