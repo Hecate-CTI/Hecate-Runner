@@ -1,4 +1,5 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -9,6 +10,14 @@ from hecate_runner.config import Settings
 from hecate_runner.lifecycle import parse_hunt_frontmatter
 from hecate_runner.slack_blocks import build_pending_hunts_card
 from hecate_runner.slack_bot import SlackBotService, list_pending_hunts, park_hunt, review_hunt
+
+
+def _drain_hitl(service: SlackBotService) -> None:
+    service._hitl_executor.shutdown(wait=True)
+    service._hitl_executor = ThreadPoolExecutor(
+        max_workers=2, thread_name_prefix="hecate-slack-hitl"
+    )
+
 
 _BODY = """
 # {hunt_id}: Draft
@@ -317,7 +326,7 @@ def test_approval_without_both_release_checks_keeps_the_modal_open(tmp_path: Pat
 
 def test_approval_publishes_and_points_to_the_pull_request(tmp_path: Path):
     path = _write_hunt(tmp_path, "H-0001")
-    _, app = _publishing_service(tmp_path)
+    service, app = _publishing_service(tmp_path)
     ack = MagicMock()
     published = {"ok": True, "pr_url": "https://github.test/pull/7", "pr_number": 7}
 
@@ -331,6 +340,7 @@ def test_approval_publishes_and_points_to_the_pull_request(tmp_path: Path):
             view=_approval(["privacy", "redistribution"], _RIGHTS),
             client=MagicMock(),
         )
+        _drain_hitl(service)
 
     ack.assert_called_once_with()
     fm = _frontmatter(path)
@@ -343,7 +353,7 @@ def test_approval_publishes_and_points_to_the_pull_request(tmp_path: Path):
 
 def test_a_failed_publication_is_reported_and_leaves_the_hunt_approved(tmp_path: Path):
     path = _write_hunt(tmp_path, "H-0001")
-    _, app = _publishing_service(tmp_path)
+    service, app = _publishing_service(tmp_path)
 
     with (
         patch(
@@ -358,6 +368,7 @@ def test_a_failed_publication_is_reported_and_leaves_the_hunt_approved(tmp_path:
             view=_approval(["privacy", "redistribution"], _RIGHTS),
             client=MagicMock(),
         )
+        _drain_hitl(service)
 
     assert _frontmatter(path)["status"] == "active"
     notice = webhook.return_value.send.call_args[1]["attachments"][0]["blocks"][1]["text"]["text"]

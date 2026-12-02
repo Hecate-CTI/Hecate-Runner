@@ -659,7 +659,10 @@ def publish_reviewed_hunt(
         )
         if enqueue_hunt(settings, hunt_id) == "awaiting_review":
             return {"ok": False, "error": "the release sign-off did not match the queued snapshot"}
-        result = next((r for r in sync_outbox(settings) if r.hunt_id == hunt_id), None)
+        result = next(
+            (r for r in sync_outbox(settings, max_items=1) if r.hunt_id == hunt_id),
+            None,
+        )
     except Exception as exc:
         log.warning("Publishing %s after review failed: %s", hunt_id, exc)
         return {"ok": False, "error": str(exc)}
@@ -1395,21 +1398,34 @@ class SlackBotService:
             ack()
 
             notice = _review_notice(res, str(user.get("id", "")))
+
+            def _approve_publish_work() -> None:
+                final_notice = notice
+                if publishing:
+                    published = publish_reviewed_hunt(
+                        self.settings, hunt_id, reviewer=reviewer, rights_note=rights
+                    )
+                    if published["ok"]:
+                        final_notice += (
+                            f"\n*Step 2:* approve "
+                            f"<{published['pr_url']}|PR #{published['pr_number']}>"
+                            " on GitHub to publish it."
+                        )
+                    else:
+                        final_notice += (
+                            f"\n⚠️ Not published: {published['error']}. "
+                            f"Retry with `hecate-runner publish {hunt_id}`."
+                        )
+                _post_review_result(client, metadata, final_notice)
+
             if publishing:
-                published = publish_reviewed_hunt(
-                    self.settings, hunt_id, reviewer=reviewer, rights_note=rights
+                self._run_hitl(
+                    f"approve publish {hunt_id}",
+                    _approve_publish_work,
+                    report_error=lambda msg: _post_review_result(client, metadata, msg),
                 )
-                if published["ok"]:
-                    notice += (
-                        f"\n*Step 2:* approve <{published['pr_url']}|PR #{published['pr_number']}>"
-                        " on GitHub to publish it."
-                    )
-                else:
-                    notice += (
-                        f"\n⚠️ Not published: {published['error']}. "
-                        f"Retry with `hecate-runner publish {hunt_id}`."
-                    )
-            _post_review_result(client, metadata, notice)
+            else:
+                _post_review_result(client, metadata, notice)
 
         def _post_review_result(client: Any, metadata: dict[str, Any], notice: str) -> None:
             if response_url := metadata.get("response_url"):
@@ -2018,7 +2034,7 @@ class SlackBotService:
                                 from hecate_runner.github_publisher import enqueue_hunt, sync_outbox
 
                                 enqueue_hunt(self.settings, hunt_id)
-                                pub_results = sync_outbox(self.settings)
+                                pub_results = sync_outbox(self.settings, max_items=1)
                                 for pr in pub_results:
                                     if pr.hunt_id == hunt_id:
                                         if pr.pr_url:
@@ -2187,63 +2203,85 @@ class SlackBotService:
                 user_id,
                 tuning_instruction,
             )
-            from hecate_runner.rule_tuner import RuleTuner
+            say(
+                text=f"⏳ Tuning `{hunt_id}` from thread instruction…",
+                thread_ts=thread_ts,
+            )
 
-            tuner = RuleTuner(self.settings.hecate_workspace)
-            res = tuner.tune_hunt_rule(hunt_id, tuning_instruction)
+            def _thread_tune_work() -> None:
+                from hecate_runner.rule_tuner import RuleTuner
 
-            if res.ok:
-                purple_res = replay_hunt_purple_team(self.settings.hecate_workspace, hunt_id)
-                fidelity = (
-                    purple_res.get("fidelity", "unavailable") if purple_res.get("ok") else "N/A"
-                )
-                passed = purple_res.get("passed_rules", 0) if purple_res.get("ok") else 0
-                total = purple_res.get("total_rules", 0) if purple_res.get("ok") else 0
-                purple_summary = (
-                    f"{passed}/{total} independent checks passed; "
-                    f"{purple_res.get('not_assessed_rules', 0)} not assessed; "
-                    f"{purple_res.get('failed_rules', 0)} failed; "
-                    f"{purple_res.get('error_rules', 0)} errors ({fidelity} of assessed cases). "
-                    "Live detection remains unverified."
-                )
+                tuner = RuleTuner(self.settings.hecate_workspace)
+                res = tuner.tune_hunt_rule(hunt_id, tuning_instruction)
 
-                gh_summary = ""
-                if self.settings.github_publishing_enabled:
-                    try:
-                        from hecate_runner.github_publisher import enqueue_hunt, sync_outbox
+                if res.ok:
+                    purple_res = replay_hunt_purple_team(self.settings.hecate_workspace, hunt_id)
+                    fidelity = (
+                        purple_res.get("fidelity", "unavailable") if purple_res.get("ok") else "N/A"
+                    )
+                    passed = purple_res.get("passed_rules", 0) if purple_res.get("ok") else 0
+                    total = purple_res.get("total_rules", 0) if purple_res.get("ok") else 0
+                    purple_summary = (
+                        f"{passed}/{total} independent checks passed; "
+                        f"{purple_res.get('not_assessed_rules', 0)} not assessed; "
+                        f"{purple_res.get('failed_rules', 0)} failed; "
+                        f"{purple_res.get('error_rules', 0)} errors ({fidelity} of assessed cases). "
+                        "Live detection remains unverified."
+                    )
 
-                        enqueue_hunt(self.settings, hunt_id)
-                        pub_results = sync_outbox(self.settings)
-                        for pr in pub_results:
-                            if pr.hunt_id == hunt_id:
-                                if pr.pr_url:
-                                    gh_summary = f"\n• *GitHub Pull Request:* <{pr.pr_url}|PR #{pr.pr_number}> updated (`{pr.digest[:8]}`)"
-                                else:
-                                    gh_summary = f"\n• *GitHub Outbox:* Enqueued revision (`{pr.digest[:8]}`)"
-                                break
-                    except Exception as gh_err:
-                        log.warning(
-                            "Failed to sync GitHub PR for %s after tuning: %s", hunt_id, gh_err
-                        )
-                        gh_summary = f"\n• *GitHub PR Sync:* Warning: {gh_err}"
+                    gh_summary = ""
+                    if self.settings.github_publishing_enabled:
+                        try:
+                            from hecate_runner.github_publisher import enqueue_hunt, sync_outbox
 
-                targets_str = ", ".join(f"`{t}`" for t in res.transpiled_targets) or "None"
-                msg = (
-                    f"🛠️ *Sigma Rule Tuned & Re-Transpiled for `{hunt_id}`*\n"
-                    f"• *Analyst Instruction:* _{tuning_instruction}_\n"
-                    f"• *Action Taken:* {res.action_summary}\n"
-                    f"• *Updated Telemetry Targets:* {targets_str}\n"
-                    f"• *Purple-Team Validation:* {purple_summary}"
-                    f"{gh_summary}\n\n"
-                    f"```diff\n{res.diff}\n```"
-                )
-            else:
-                msg = (
-                    f"⚠️ *Rule Tuning Note for `{hunt_id}`:* {res.error}\n"
-                    f"_Try instructions like 'Exclude svchost.exe', 'Filter out CommandLine /update', or 'Add Image pwsh.exe'._"
-                )
+                            enqueue_hunt(self.settings, hunt_id)
+                            pub_results = sync_outbox(self.settings, max_items=1)
+                            for pr in pub_results:
+                                if pr.hunt_id == hunt_id:
+                                    if pr.pr_url:
+                                        gh_summary = (
+                                            f"\n• *GitHub Pull Request:* "
+                                            f"<{pr.pr_url}|PR #{pr.pr_number}> updated "
+                                            f"(`{pr.digest[:8]}`)"
+                                        )
+                                    else:
+                                        gh_summary = (
+                                            f"\n• *GitHub Outbox:* Enqueued revision "
+                                            f"(`{pr.digest[:8]}`)"
+                                        )
+                                    break
+                        except Exception as gh_err:
+                            log.warning(
+                                "Failed to sync GitHub PR for %s after tuning: %s",
+                                hunt_id,
+                                gh_err,
+                            )
+                            gh_summary = f"\n• *GitHub PR Sync:* Warning: {gh_err}"
 
-            say(text=msg, thread_ts=thread_ts)
+                    targets_str = ", ".join(f"`{t}`" for t in res.transpiled_targets) or "None"
+                    msg = (
+                        f"🛠️ *Sigma Rule Tuned & Re-Transpiled for `{hunt_id}`*\n"
+                        f"• *Analyst Instruction:* _{tuning_instruction}_\n"
+                        f"• *Action Taken:* {res.action_summary}\n"
+                        f"• *Updated Telemetry Targets:* {targets_str}\n"
+                        f"• *Purple-Team Validation:* {purple_summary}"
+                        f"{gh_summary}\n\n"
+                        f"```diff\n{res.diff}\n```"
+                    )
+                else:
+                    msg = (
+                        f"⚠️ *Rule Tuning Note for `{hunt_id}`:* {res.error}\n"
+                        f"_Try instructions like 'Exclude svchost.exe', "
+                        f"'Filter out CommandLine /update', or 'Add Image pwsh.exe'._"
+                    )
+
+                say(text=msg, thread_ts=thread_ts)
+
+            self._run_hitl(
+                f"thread tune {hunt_id}",
+                _thread_tune_work,
+                report_error=lambda msg: say(text=msg, thread_ts=thread_ts),
+            )
 
     def start(self) -> None:
         """Start the Socket Mode handler loop."""
