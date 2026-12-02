@@ -206,6 +206,7 @@ For detailed architecture and systemd hardening details, see [Background Service
 | [BAS automation](BAS_AUTOMATION.md) | Pinned Linux procedures, sensors, cleanup and evidence limits; `bas-check` executes lab procedures |
 | [Community releases](COMMUNITY_RELEASES.md) | Exact public-snapshot review, redistribution and separate release approval |
 | [Background services](SERVICES.md) | Dedicated service accounts/units and `scripts/setup-services.sh` |
+| [Multi-customer rollout](MULTI_CUSTOMER_ROLLOUT.md) | One runtime, per-customer workspaces; `scripts/init-customer-workspace.sh` |
 | [Operating recipes](HOW_TO.md) | Commands and troubleshooting for feeds, execution, publication and monitoring |
 
 `hecate-agent monitor` reads the selected workspace. Reopen it after code updates;

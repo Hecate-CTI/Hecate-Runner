@@ -1,4 +1,5 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -12,6 +13,13 @@ from hecate_runner.slack_bot import (
     promote_hunt,
     replay_hunt_purple_team,
 )
+
+
+def _drain_hitl(service: SlackBotService) -> None:
+    service._hitl_executor.shutdown(wait=True)
+    service._hitl_executor = ThreadPoolExecutor(
+        max_workers=2, thread_name_prefix="hecate-slack-hitl"
+    )
 
 
 def _make_dummy_run_result(hunt_id: str = "H-0899") -> RunResult:
@@ -242,6 +250,7 @@ def test_slack_bot_action_handlers_execution(tmp_path: Path):
     say_mock.reset_mock()
     l_deploy = _get_listener("hecate_deploy_queries")
     l_deploy.ack_function(ack=ack_mock, body=body, say=say_mock)
+    _drain_hitl(service)
     assert ack_mock.called
     assert say_mock.called
     assert "SIEM & EDR Query Deployment" in say_mock.call_args[1]["text"]
@@ -251,6 +260,7 @@ def test_slack_bot_action_handlers_execution(tmp_path: Path):
     say_mock.reset_mock()
     l_purple = _get_listener("hecate_rerun_purple")
     l_purple.ack_function(ack=ack_mock, body=body, say=say_mock)
+    _drain_hitl(service)
     assert ack_mock.called
     assert say_mock.called
     assert "Purple Team Replay" in say_mock.call_args[1]["text"]

@@ -745,6 +745,27 @@ class OrchestratorRulesMixin:
 
         deploy_results = []
         is_dry_run = getattr(self.settings, "siem_deploy_dry_run", True)
+        if not is_dry_run:
+            from hecate_runner.deploy_safety import DeployBlockedError, assert_live_deploy_allowed
+
+            try:
+                assert_live_deploy_allowed(self.settings.hecate_workspace, req.hunt_id)
+            except DeployBlockedError as exc:
+                log.warning("Skipping live SIEM deploy for %s: %s", req.hunt_id, exc)
+                self.trail.step(
+                    "deploy",
+                    "live deploy blocked for %s: %s",
+                    req.hunt_id,
+                    "; ".join(exc.reasons),
+                )
+                return [
+                    {
+                        "ok": False,
+                        "status": "blocked",
+                        "target": "all",
+                        "detail": str(exc),
+                    }
+                ]
 
         with get_query_deployer() as deployer:
             for rule in rules:

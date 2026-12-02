@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -7,6 +8,14 @@ from hecate_runner.config import Settings
 from hecate_runner.orchestrator import RunResult
 from hecate_runner.slack_blocks import build_runner_status_card, build_slash_help_card
 from hecate_runner.slack_bot import SlackBotService
+
+
+def _drain_hitl(service: SlackBotService) -> None:
+    """Wait for background Slack HITL work started after ack()."""
+    service._hitl_executor.shutdown(wait=True)
+    service._hitl_executor = ThreadPoolExecutor(
+        max_workers=2, thread_name_prefix="hecate-slack-hitl"
+    )
 
 
 def test_build_slash_help_card():
@@ -186,8 +195,11 @@ def test_slash_command_deploy(tmp_path: Path):
         },
         respond=respond_mock,
     )
+    _drain_hitl(service)
     assert ack_mock.called
-    text = respond_mock.call_args[1]["text"]
+    texts = [c[1]["text"] for c in respond_mock.call_args_list]
+    assert any("Deploying queries for `H-0505`" in t for t in texts)
+    text = texts[-1]
     assert "SIEM & EDR Query Deployment for `H-0505`" in text
     assert "sentinel_kql" in text
 
@@ -244,9 +256,11 @@ detection:
         },
         respond=respond_mock,
     )
+    _drain_hitl(service)
     assert ack_mock.called
-    text = respond_mock.call_args[1]["text"]
-    assert "Purple Team Replay for `H-0506` Completed" in text
+    texts = [c[1]["text"] for c in respond_mock.call_args_list]
+    assert any("Running purple-team replay for `H-0506`" in t for t in texts)
+    assert "Purple Team Replay for `H-0506` Completed" in texts[-1]
 
 
 def test_slash_command_hunt(tmp_path: Path):
@@ -296,6 +310,7 @@ def test_slash_command_hunt(tmp_path: Path):
             },
             respond=respond_mock,
         )
+        _drain_hitl(service)
         assert ack_mock.called
         assert respond_mock.call_count == 2
         # First call is initial acknowledgment
@@ -351,9 +366,12 @@ detection:
         },
         respond=respond_mock,
     )
+    _drain_hitl(service)
     assert ack_mock.called
     assert respond_mock.called
-    text = respond_mock.call_args[1]["text"]
+    texts = [c[1]["text"] for c in respond_mock.call_args_list]
+    assert any("Tuning rule for `H-0950`" in t for t in texts)
+    text = texts[-1]
     assert "Sigma Rule Tuned & Autonomous Validation Completed for `H-0950`" in text
     assert "filter_svchost_services" in text
     assert "Purple-Team Validation:" in text
