@@ -191,11 +191,15 @@ class MultiProvider(CTIProvider):
         for tier in tiers:
             t_count = len(tier)
             t_start = cursor.next_index % t_count
-            # If every provider in the tier is cooling down, probe them all.
+            # If every provider in the tier is cooling down, probe only one
+            # (rotation start) so a stalled source like OTX cannot serialize
+            # N * request_timeout on the intake cycle. Advance rotation when that
+            # forced probe is empty/failed so the next cycle tries another source.
             force_probe = all(
                 self._is_cooling_down(tier[(t_start + o) % t_count].name, now=now)
                 for o in range(t_count)
             )
+            forced_probes = 0
             for offset in range(t_count):
                 idx = (t_start + offset) % t_count
                 provider = tier[idx]
@@ -205,14 +209,20 @@ class MultiProvider(CTIProvider):
                         provider.name,
                     )
                     continue
+                if force_probe and forced_probes >= 1:
+                    break
                 try:
                     item = provider.next_item()
                 except Exception as exc:  # one bad source shouldn't sink the cycle
                     log.warning(
-                        "CTI sub-provider %r failed (%s); trying the next configured source",
+                        "CTI sub-provider %r failed (%s); cooling down and trying the next configured source",
                         provider.name,
                         exc,
                     )
+                    self._mark_empty(provider.name, now=now)
+                    if force_probe:
+                        forced_probes += 1
+                        self._advance_rotation_past(provider.name)
                     continue
                 if item is not None:
                     self._clear_empty(provider.name)
@@ -222,6 +232,9 @@ class MultiProvider(CTIProvider):
                     )
                     return item
                 self._mark_empty(provider.name, now=now)
+                if force_probe:
+                    forced_probes += 1
+                    self._advance_rotation_past(provider.name)
 
         log.debug("No new entries across %d configured CTI sources", len(self.providers))
         return None

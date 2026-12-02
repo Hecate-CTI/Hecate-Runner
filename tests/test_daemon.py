@@ -99,6 +99,41 @@ class TestDaemonCommand:
         assert "Outcome: spacing_cooldown" in result.output
         assert slept_durations == [900.0]
 
+    def test_daemon_quota_reached_sleeps_until_next_utc_day(
+        self, cli_env: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import UTC, datetime
+
+        from hecate_runner.commands.daemon import _seconds_until_next_utc_day
+
+        slept_durations: list[float] = []
+
+        class FakeOrch:
+            def run_once(self, dry_run: bool = False) -> RunResult:
+                return RunResult(outcome="quota_reached", detail="2/2")
+
+        monkeypatch.setattr(
+            cli, "build_default_orchestrator", lambda s, ignore_quota=False: FakeOrch()
+        )
+        monkeypatch.setattr(
+            "threading.Event.wait",
+            lambda self, timeout=None: (
+                slept_durations.append(timeout) if timeout is not None else None
+            ),
+        )
+        fixed = datetime(2026, 12, 2, 19, 30, tzinfo=UTC)
+        monkeypatch.setattr(
+            "hecate_runner.commands.daemon._seconds_until_next_utc_day",
+            lambda now=None: _seconds_until_next_utc_day(now=fixed),
+        )
+
+        result = runner.invoke(app, ["daemon", "--max-cycles", "2", "--interval", "60"])
+        assert result.exit_code == 0
+        assert "Outcome: quota_reached" in result.output
+        # Sleep happens between cycles; max-cycles=2 yields one wait.
+        assert len(slept_durations) == 1
+        assert slept_durations[0] == pytest.approx(4.5 * 3600, abs=1)
+
     def test_daemon_fatal_exception_exits_one(
         self, cli_env: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

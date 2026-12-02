@@ -647,10 +647,14 @@ class Settings(BaseSettings):
         description="Ignore pulses created before this many days ago.",
     )
     otx_request_timeout_sec: float = Field(
-        default=30.0,
+        default=12.0,
         ge=5.0,
         le=120.0,
         alias="HECATE_RUNNER_OTX_REQUEST_TIMEOUT_SEC",
+        description=(
+            "HTTP timeout for AlienVault OTX pulse fetches. Kept short so a stalled "
+            "OTX cannot dominate multi-provider intake cycles; failures cool down."
+        ),
     )
 
     # --- RSS CTI provider --------------------------------------------------
