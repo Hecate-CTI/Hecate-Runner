@@ -233,6 +233,7 @@ class SiemAlertVerifier:
 
         if is_mock:
             matched_events: list[dict[str, Any]] = []
+            eval_errors: list[str] = []
 
             # 1. If candidate Sigma YAML is available, evaluate via AST
             if can_simulate and telemetry_events:
@@ -241,14 +242,20 @@ class SiemAlertVerifier:
 
                     # Batch-evaluate once; prefer triggering_events over per-event re-eval.
                     report = SigmaEvaluator.evaluate_rule(resolved_yaml, telemetry_events, [])
-                    matched_events = list(getattr(report, "triggering_events", None) or [])
-                    if not matched_events and report.true_positives > 0:
-                        matched_events = [
-                            ev
-                            for ev in telemetry_events
-                            if SigmaEvaluator.evaluate_rule(resolved_yaml, [ev], []).true_positives
-                            > 0
-                        ]
+                    eval_errors = [
+                        str(err) for err in (getattr(report, "errors", None) or []) if str(err)
+                    ]
+                    if not eval_errors:
+                        matched_events = list(getattr(report, "triggering_events", None) or [])
+                        if not matched_events and report.true_positives > 0:
+                            matched_events = [
+                                ev
+                                for ev in telemetry_events
+                                if SigmaEvaluator.evaluate_rule(
+                                    resolved_yaml, [ev], []
+                                ).true_positives
+                                > 0
+                            ]
                 except Exception as eval_exc:
                     notes.append(f"Sigma AST evaluation warning in mock mode: {eval_exc}")
 
@@ -263,6 +270,12 @@ class SiemAlertVerifier:
                 status = "simulation_unsupported"
                 notes.append(
                     "Native query semantics cannot be verified by the offline Sigma evaluator."
+                )
+            elif eval_errors:
+                status = "simulation_unsupported"
+                notes.append(
+                    "Offline Sigma evaluator rejected unsupported rule semantics: "
+                    + "; ".join(eval_errors)
                 )
 
             notes.append(

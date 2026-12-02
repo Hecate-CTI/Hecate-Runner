@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -22,7 +23,7 @@ runner = CliRunner()
 def mock_siem_workspace(tmp_path: Path) -> Path:
     ws = tmp_path / "workspace"
     ws.mkdir(parents=True)
-    init_drift_db(ws)
+    init_drift_db(ws).close()
 
     # Mock H-0011 queries
     query_dir = ws / "queries" / "H-0011"
@@ -505,7 +506,7 @@ def test_legacy_alert_history_schema_migrates_without_granting_proof(tmp_path):
 
     db = get_drift_db_path(tmp_path)
     db.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(db) as connection:
+    with contextlib.closing(sqlite3.connect(db)) as connection, connection:
         connection.execute(
             "CREATE TABLE detection_validations (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT, hunt_id TEXT, technique_id TEXT, ability_id TEXT, bas_provider TEXT, siem_backend TEXT, status TEXT, rule_triggered INTEGER, telemetry_arrived INTEGER, detection_latency_sec REAL, matched_events_count INTEGER, query_used TEXT, search_job_id TEXT, detonation_time_utc TEXT, notes TEXT)"
         )
@@ -562,3 +563,43 @@ def test_verify_detonation_alert_gracefully_handles_none_timestamps(
     assert res.status == "query_match"
     assert any("Invalid detonation wall-clock timestamp" in note for note in res.notes or [])
     assert mock_client.create_search_job.call_args.kwargs["earliest_time"] == "-2m"
+
+
+def test_mock_siem_verifier_reports_unsupported_on_sigma_errors(
+    mock_siem_workspace: Path,
+) -> None:
+    from hecate_runner.bas.base import DetonationResult
+
+    yml_file = (
+        mock_siem_workspace
+        / "queries"
+        / "H-0011"
+        / "process_creation__execution_of_comsvcs_dll_minidump_via_rundll32_exe_for_lsass.yml"
+    )
+    yml_file.write_text(
+        "title: Unsupported Fieldref\ntags:\n  - attack.t1003.001\n"
+        "detection:\n  selection:\n    CommandLine|fieldref: ParentImage\n  condition: selection\n",
+        encoding="utf-8",
+    )
+    detonation = DetonationResult(
+        success=True,
+        hunt_id="H-0011",
+        technique_id="T1003.001",
+        ability_id="ab-test",
+        provider="mock",
+        cleanup_success=True,
+        start_time_utc="2026-01-01T00:00:00Z",
+        end_time_utc="2026-01-01T00:00:01Z",
+        duration_seconds=1.0,
+        exit_code=0,
+        stdout="",
+        stderr="",
+        telemetry_signatures=[{"CommandLine": "MiniDump.exe", "data_source": "process_creation"}],
+    )
+    verifier = SiemAlertVerifier(workspace=mock_siem_workspace)
+    res = verifier.verify_detonation_alert(detonation, hunt_id="H-0011", siem_target="splunk")
+    assert res.status == "simulation_unsupported"
+    assert res.rule_triggered is False
+    assert any(
+        "Offline Sigma evaluator rejected unsupported rule semantics" in n for n in res.notes
+    )

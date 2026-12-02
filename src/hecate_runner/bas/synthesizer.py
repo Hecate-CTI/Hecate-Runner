@@ -496,11 +496,13 @@ def evaluate_rule_synthetically(
         rule_yaml, hunt_id=hunt_id, technique_id=technique_id
     )
     report = SigmaEvaluator.evaluate_rule(rule_yaml, [tp_event], benign_events)
+    errors = list(getattr(report, "errors", None) or [])
     return {
-        "rule_triggered": report.true_positives > 0,
+        "rule_triggered": report.true_positives > 0 and not errors,
         "true_positives": report.true_positives,
         "false_positives": report.false_positives,
-        "is_clean": report.is_clean,
+        "is_clean": report.is_clean and not errors,
+        "errors": errors,
         "tp_event": tp_event,
         "benign_events": benign_events,
     }

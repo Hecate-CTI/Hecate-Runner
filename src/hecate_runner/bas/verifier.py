@@ -369,7 +369,12 @@ class DetectionVerifier:
                 from hecate_agent.core.sigma_evaluator import SigmaEvaluator
 
                 eval_report = SigmaEvaluator.evaluate_rule(rule_yaml, events_to_evaluate, [])
-                if eval_report.true_positives > 0:
+                eval_errors = list(getattr(eval_report, "errors", None) or [])
+                if eval_errors:
+                    notes.append(
+                        f"Sigma AST evaluation error: {'; '.join(str(err) for err in eval_errors)}"
+                    )
+                elif eval_report.true_positives > 0:
                     rule_triggered = True
                     matched_count = eval_report.true_positives
                     samples = list(getattr(eval_report, "triggering_events", None) or [])[:3]

@@ -59,17 +59,17 @@ def _connect(settings: Settings) -> Iterator[sqlite3.Connection]:
     if path.exists() or path.is_symlink():
         protect_file(path)
     db = connect_sqlite(path, timeout=30, wal=True, busy_timeout_ms=30000)
-    protect_file(path)
-    db.row_factory = sqlite3.Row
-    db.execute(
-        """CREATE TABLE IF NOT EXISTS exports (
-        target TEXT NOT NULL, hunt_id TEXT NOT NULL, event_uuid TEXT NOT NULL,
-        digest TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL,
-        attempts INTEGER NOT NULL DEFAULT 0, next_attempt REAL NOT NULL DEFAULT 0,
-        event_id TEXT, last_error TEXT NOT NULL DEFAULT '', confirmed_at TEXT,
-        PRIMARY KEY (target, hunt_id))"""
-    )
     try:
+        protect_file(path)
+        db.row_factory = sqlite3.Row
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS exports (
+            target TEXT NOT NULL, hunt_id TEXT NOT NULL, event_uuid TEXT NOT NULL,
+            digest TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0, next_attempt REAL NOT NULL DEFAULT 0,
+            event_id TEXT, last_error TEXT NOT NULL DEFAULT '', confirmed_at TEXT,
+            PRIMARY KEY (target, hunt_id))"""
+        )
         with db:
             yield db
     finally:

@@ -25,7 +25,7 @@ def _seed_hunt(
     true_positives: int = 0,
     false_positives: int = 0,
 ) -> Path:
-    init_drift_db(workspace)
+    init_drift_db(workspace).close()
     q = workspace / "queries" / hunt_id
     q.mkdir(parents=True)
     (q / "process_creation__core.yml").write_text(
