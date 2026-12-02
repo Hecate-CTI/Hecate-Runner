@@ -122,10 +122,6 @@ files = ["src/hecate_runner"]
 mypy_path = ["../Hecate-Core"]
 
 [[tool.mypy.overrides]]
-module = "tests.*"
-disallow_untyped_defs = false
-
-[[tool.mypy.overrides]]
 module = "feedparser"
 ignore_missing_imports = true
 
@@ -144,12 +140,6 @@ follow_imports_for_stubs = true
 [[tool.mypy.overrides]]
 module = "hecate_agent.*"
 ignore_errors = true
-
-# Following tiktoken pulls in numpy's stubs, which use 3.12-only syntax that a
-# python_version = "3.11" check cannot parse -- the whole run then stops.
-[[tool.mypy.overrides]]
-module = ["tiktoken", "tiktoken.*"]
-follow_imports = "skip"
 
 [[tool.mypy.overrides]]
 module = ["slack_bolt", "slack_bolt.*", "slack_sdk", "slack_sdk.*"]

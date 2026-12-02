@@ -173,7 +173,12 @@ def _check_case(case: dict[str, Any], files: dict[str, str]) -> dict[str, Any]:
                 "CommandLine",
             }:
                 raise CatalogError("Fixtures may contain only public process fields")
-            matched = SigmaEvaluator.evaluate_rule(text, [event], []).true_positives > 0
+            eval_report = SigmaEvaluator.evaluate_rule(text, [event], [])
+            if getattr(eval_report, "errors", None):
+                raise CatalogError(
+                    f"{case['slug']}: Sigma evaluation error: {'; '.join(str(e) for e in eval_report.errors)}"
+                )
+            matched = eval_report.true_positives > 0
             if matched != expected:
                 raise CatalogError(
                     f"{case['slug']}: {'positive' if expected else 'negative'} fixture failed"

@@ -342,7 +342,13 @@ def run_bas_validation(
                                 eval_res = SigmaEvaluator.evaluate_rule(
                                     other_yaml, sensor_events, []
                                 )
-                                if eval_res.true_positives > 0:
+                                if getattr(eval_res, "errors", None):
+                                    log.debug(
+                                        "Sigma evaluator rejected %s: %s",
+                                        other_rule.get("title") or "Unnamed Rule",
+                                        "; ".join(str(e) for e in eval_res.errors),
+                                    )
+                                elif eval_res.true_positives > 0:
                                     validated_count += 1
                                     verified_titles.append(
                                         other_rule.get("title") or "Unnamed Rule"

@@ -801,7 +801,13 @@ def replay_rule(
         # artifacts may target different rules). This is a frozen-rule sanity
         # report after training, never feedback to the tuner or holdout score.
         result = SigmaEvaluator.evaluate_rule(final_rule, events, baseline)
-    if result.true_positives == 0:
+    result_errors = [str(err) for err in (getattr(result, "errors", None) or []) if str(err)]
+    for err in result_errors:
+        if err not in notes:
+            notes.append(err)
+    if result_errors:
+        status = "error"
+    elif result.true_positives == 0:
         status = "no_match"
     elif result.false_positives:
         status = "baseline_match"
