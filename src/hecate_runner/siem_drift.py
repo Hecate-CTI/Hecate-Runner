@@ -19,6 +19,11 @@ from hecate_agent.core.atomic_write import atomic_write_text
 from hecate_agent.core.sqlite_utils import connect_sqlite, connect_sqlite_ro
 
 from hecate_runner.lifecycle import get_hunt_lifecycle, set_hunt_lifecycle
+from hecate_runner.siem_targets import (
+    QUERY_TARGET_BY_SUFFIX,
+    should_filter_wildcard_targets,
+    target_has_credentials,
+)
 from hecate_runner.slack_bot import sync_queries_for_hunt, undeploy_queries_for_hunt
 from hecate_runner.workspace_paths import (
     is_valid_hunt_id,
@@ -331,15 +336,6 @@ def reconcile_hunt_queries(
         log.warning("Query directory not found for %s at %s", hunt_id, query_dir)
         return []
 
-    query_exts = {
-        ".kql": "sentinel_kql",
-        ".cql": "crowdstrike_cql",
-        ".leql": "rapid7_leql",
-        ".s1ql": "sentinelone_s1ql",
-        ".spl": "splunk_spl",
-        ".eql": "elastic_eql",
-    }
-
     # First check hunt lifecycle: if retired, do not reconcile
     lifecycle = get_hunt_lifecycle(workspace, hunt_id)
     if lifecycle.get("is_retired"):
@@ -351,13 +347,18 @@ def reconcile_hunt_queries(
     sync_map = {f"{item['file']}:{item['target']}": item for item in current_sync}
 
     reconciliation_results: list[dict[str, Any]] = []
+    filter_configured = (
+        not dry_run and target is None and should_filter_wildcard_targets(role="write")
+    )
 
     with get_query_deployer() as deployer:
         for q_file in sorted(query_dir.iterdir()):
-            tgt = query_exts.get(q_file.suffix.lower())
+            tgt = QUERY_TARGET_BY_SUFFIX.get(q_file.suffix.lower())
             if not tgt:
                 continue
             if target and target.lower() != tgt.lower():
+                continue
+            if filter_configured and not target_has_credentials(tgt, role="write"):
                 continue
 
             key = f"{q_file.name}:{tgt}"
