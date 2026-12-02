@@ -462,6 +462,7 @@ class TestSlackBotServiceAuthorizationIntegration:
             "channel_id": "C1",
         }
         listener.ack_function(ack=MagicMock(), body=body_lead, respond=respond_mock)
+        _service._hitl_executor.shutdown(wait=True)
         # Since queries/H-0100 doesn't exist, it responds with "No queries found"
         # confirming it passed authorization gate!
         assert "No queries found" in respond_mock.call_args[1].get("text", "")
