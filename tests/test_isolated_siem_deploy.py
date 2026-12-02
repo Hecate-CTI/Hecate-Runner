@@ -42,7 +42,7 @@ def test_target_has_credentials_strict_and_platform_matrix() -> None:
         "SPLUNK_HOST": "https://splunk.local:8089",
         "SPLUNK_READ_TOKEN": "read-tok",
         "SPLUNK_TOKEN": "legacy-tok",
-        "SPLUNK_PASSWORD": "legacy-password",
+        "SPLUNK_PASSWORD": "p",
     }
     assert target_has_credentials("splunk_spl", role="read", env=reader_env) is True
     assert target_has_credentials("splunk_spl", role="write", env=reader_env) is False
