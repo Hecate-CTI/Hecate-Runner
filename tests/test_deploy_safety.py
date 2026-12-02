@@ -106,3 +106,23 @@ def test_deploy_queries_live_raises_when_blocked(tmp_path: Path) -> None:
     _write_hunt(ws, publish_check="block")
     with pytest.raises(DeployBlockedError):
         deploy_queries_for_hunt(ws, "H-0200", dry_run=False)
+
+
+def test_sync_queries_live_allows_blocked_or_planning_hunts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hecate_agent import api
+
+    from hecate_runner.slack_bot import sync_queries_for_hunt
+
+    ws = tmp_path / "ws"
+    _write_hunt(ws, publish_check="block", readiness="unvalidated", status="planning")
+    monkeypatch.setattr(
+        api,
+        "sync_transpiled_query",
+        lambda **kwargs: {"status": "missing_remote", "ok": False, "remote_id": "r1"},
+    )
+
+    results = sync_queries_for_hunt(ws, "H-0200", dry_run=False)
+    assert len(results) == 1
+    assert results[0]["status"] == "missing_remote"

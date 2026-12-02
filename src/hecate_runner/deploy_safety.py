@@ -45,9 +45,7 @@ def live_deploy_blockers(workspace: Path, hunt_id: str) -> list[str]:
 
     hunt_path = find_hunt_path(Path(workspace), norm_id)
     if hunt_path is None:
-        return [
-            "hunt markdown not found; cannot verify publish_check/readiness before a live push"
-        ]
+        return ["hunt markdown not found; cannot verify publish_check/readiness before a live push"]
 
     try:
         content = read_artifact(hunt_path, Path(workspace))

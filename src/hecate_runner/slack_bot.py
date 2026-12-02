@@ -299,11 +299,6 @@ def sync_queries_for_hunt(
     except ImportError:
         pass
 
-    if not dry_run:
-        from hecate_runner.deploy_safety import assert_live_deploy_allowed
-
-        assert_live_deploy_allowed(Path(workspace), hunt_id)
-
     query_dir = query_directory(Path(workspace), hunt_id)
 
     if not query_dir.exists() or query_dir.is_symlink() or not query_dir.is_dir():
@@ -763,7 +758,9 @@ class SlackBotService:
         self._app = app
         self._handler: Any = None
         self._thread_hunt_map: dict[str, str] = {}
-        self._hitl_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hecate-slack-hitl")
+        self._hitl_executor = ThreadPoolExecutor(
+            max_workers=2, thread_name_prefix="hecate-slack-hitl"
+        )
 
         if self._app is None and self.is_configured:
             self._init_app()
@@ -2079,9 +2076,7 @@ class SlackBotService:
                                             )
                                         break
                             except Exception as gh_err:
-                                log.warning(
-                                    "Failed to sync GitHub PR for %s: %s", hunt_id, gh_err
-                                )
+                                log.warning("Failed to sync GitHub PR for %s: %s", hunt_id, gh_err)
                                 gh_summary = f"\n• *GitHub PR Sync:* Warning: {gh_err}"
 
                         targets_str = (
@@ -2089,9 +2084,8 @@ class SlackBotService:
                         )
                         sub_warn_str = ""
                         if tune_res.subsumption_warnings:
-                            sub_warn_str = (
-                                "\n⚠️ *Subsumption Warning:* "
-                                + "; ".join(tune_res.subsumption_warnings)
+                            sub_warn_str = "\n⚠️ *Subsumption Warning:* " + "; ".join(
+                                tune_res.subsumption_warnings
                             )
 
                         msg = (
