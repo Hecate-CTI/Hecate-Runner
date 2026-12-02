@@ -39,7 +39,9 @@ def mock_workspace(tmp_path: Path) -> Path:
         "---\n"
         "hunt_id: H-0007\n"
         "title: 'Test Hunt for Chmod'\n"
-        "status: planning\n"
+        "status: active\n"
+        "readiness: lab_validated\n"
+        "publish_check: pass\n"
         "---\n\n"
         "# H-0007: Test Hunt\n",
         encoding="utf-8",
