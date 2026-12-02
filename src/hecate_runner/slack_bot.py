@@ -20,6 +20,11 @@ from typing import Any
 
 from hecate_runner.config import Settings
 from hecate_runner.deploy_safety import DeployBlockedError
+from hecate_runner.siem_targets import (
+    QUERY_TARGET_BY_SUFFIX,
+    should_filter_wildcard_targets,
+    target_has_credentials,
+)
 from hecate_runner.slack_auth import SlackAction, SlackAuthorizer
 from hecate_runner.slack_blocks import (
     build_approve_hunt_modal,
@@ -121,13 +126,7 @@ def extract_tuning_instruction(text: str) -> str | None:
     return None
 
 
-def deploy_queries_for_hunt(
-    workspace: Path,
-    hunt_id: str,
-    dry_run: bool = True,
-    target: str | None = None,
-) -> list[dict[str, Any]]:
-    """Deploy or simulate deployment of hunt queries to target SIEM/EDR platforms."""
+def _load_workspace_dotenv(workspace: Path) -> None:
     try:
         from dotenv import load_dotenv
 
@@ -136,11 +135,17 @@ def deploy_queries_for_hunt(
     except ImportError:
         pass
 
-    if not dry_run:
-        from hecate_runner.deploy_safety import assert_live_deploy_allowed
 
-        assert_live_deploy_allowed(Path(workspace), hunt_id)
-
+def _iter_hunt_query_files(
+    workspace: Path,
+    hunt_id: str,
+    *,
+    dry_run: bool,
+    target: str | None,
+    role: str,
+) -> list[tuple[Path, str, str, str]]:
+    """Resolve safe query files for ``hunt_id``, skipping unconfigured live wildcard targets."""
+    _load_workspace_dotenv(workspace)
     query_dir = query_directory(Path(workspace), hunt_id)
 
     if not query_dir.exists() or query_dir.is_symlink() or not query_dir.is_dir():
@@ -151,32 +156,51 @@ def deploy_queries_for_hunt(
     if not query_dir.resolve().is_relative_to(expected_root):
         raise ValueError(f"Query directory escapes queries root: {query_dir}")
 
-    from hecate_agent.api import deploy_transpiled_query, get_query_deployer
+    entries: list[tuple[Path, str, str, str]] = []
+    filter_configured = not dry_run and target is None and should_filter_wildcard_targets(role=role)
+    for q_file in sorted(query_dir.iterdir()):
+        if q_file.is_symlink():
+            raise ValueError(f"Refusing symlinked query file: {q_file}")
+        if not q_file.is_file():
+            continue
+        tgt = QUERY_TARGET_BY_SUFFIX.get(q_file.suffix.lower())
+        if not tgt:
+            continue
+        if target and target.lower() != tgt.lower():
+            continue
+        if filter_configured and not target_has_credentials(tgt, role=role):
+            continue
 
-    query_exts = {
-        ".kql": "sentinel_kql",
-        ".cql": "crowdstrike_cql",
-        ".leql": "rapid7_leql",
-        ".s1ql": "sentinelone_s1ql",
-        ".spl": "splunk_spl",
-        ".eql": "elastic_eql",
-    }
+        q_text = read_artifact(q_file, workspace).strip()
+        title = q_file.stem.replace("__", " - ").replace("_", " ").title()
+        entries.append((q_file, tgt, title, q_text))
+
+    return entries
+
+
+def deploy_queries_for_hunt(
+    workspace: Path,
+    hunt_id: str,
+    dry_run: bool = True,
+    target: str | None = None,
+) -> list[dict[str, Any]]:
+    """Deploy or simulate deployment of hunt queries to target SIEM/EDR platforms."""
+    if not dry_run:
+        from hecate_runner.deploy_safety import assert_live_deploy_allowed
+
+        assert_live_deploy_allowed(Path(workspace), hunt_id)
+
+    entries = _iter_hunt_query_files(
+        workspace, hunt_id, dry_run=dry_run, target=target, role="write"
+    )
+    if not entries:
+        return []
+
+    from hecate_agent.api import deploy_transpiled_query, get_query_deployer
 
     results: list[dict[str, Any]] = []
     with get_query_deployer() as deployer:
-        for q_file in sorted(query_dir.iterdir()):
-            if q_file.is_symlink():
-                raise ValueError(f"Refusing symlinked query file: {q_file}")
-            if not q_file.is_file():
-                continue
-            tgt = query_exts.get(q_file.suffix.lower())
-            if not tgt:
-                continue
-            if target and target.lower() != tgt.lower():
-                continue
-
-            q_text = read_artifact(q_file, workspace).strip()
-            title = q_file.stem.replace("__", " - ").replace("_", " ").title()
+        for q_file, tgt, title, q_text in entries:
             res = deploy_transpiled_query(
                 target=tgt,
                 query=q_text,
@@ -207,50 +231,17 @@ def undeploy_queries_for_hunt(
     target: str | None = None,
 ) -> list[dict[str, Any]]:
     """Undeploy or simulate teardown of hunt queries from target SIEM/EDR platforms."""
-    try:
-        from dotenv import load_dotenv
-
-        load_dotenv(override=False)
-        load_dotenv(workspace / ".env", override=False)
-    except ImportError:
-        pass
-
-    query_dir = query_directory(Path(workspace), hunt_id)
-
-    if not query_dir.exists() or query_dir.is_symlink() or not query_dir.is_dir():
-        log.warning("Query directory not found or unsafe for %s at %s", hunt_id, query_dir)
+    entries = _iter_hunt_query_files(
+        workspace, hunt_id, dry_run=dry_run, target=target, role="write"
+    )
+    if not entries:
         return []
-
-    expected_root = workspace_path(Path(workspace), "queries").resolve()
-    if not query_dir.resolve().is_relative_to(expected_root):
-        raise ValueError(f"Query directory escapes queries root: {query_dir}")
 
     from hecate_agent.api import get_query_deployer, undeploy_transpiled_query
 
-    query_exts = {
-        ".kql": "sentinel_kql",
-        ".cql": "crowdstrike_cql",
-        ".leql": "rapid7_leql",
-        ".s1ql": "sentinelone_s1ql",
-        ".spl": "splunk_spl",
-        ".eql": "elastic_eql",
-    }
-
     results: list[dict[str, Any]] = []
     with get_query_deployer() as deployer:
-        for q_file in sorted(query_dir.iterdir()):
-            if q_file.is_symlink():
-                raise ValueError(f"Refusing symlinked query file: {q_file}")
-            if not q_file.is_file():
-                continue
-            tgt = query_exts.get(q_file.suffix.lower())
-            if not tgt:
-                continue
-            if target and target.lower() != tgt.lower():
-                continue
-
-            q_text = read_artifact(q_file, workspace).strip()
-            title = q_file.stem.replace("__", " - ").replace("_", " ").title()
+        for q_file, tgt, title, q_text in entries:
             res = undeploy_transpiled_query(
                 target=tgt,
                 hunt_id=hunt_id,
@@ -291,50 +282,17 @@ def sync_queries_for_hunt(
     target: str | None = None,
 ) -> list[dict[str, Any]]:
     """Verify synchronization and detect drift for hunt queries against target SIEM/EDR."""
-    try:
-        from dotenv import load_dotenv
-
-        load_dotenv(override=False)
-        load_dotenv(workspace / ".env", override=False)
-    except ImportError:
-        pass
-
-    query_dir = query_directory(Path(workspace), hunt_id)
-
-    if not query_dir.exists() or query_dir.is_symlink() or not query_dir.is_dir():
-        log.warning("Query directory not found or unsafe for %s at %s", hunt_id, query_dir)
+    entries = _iter_hunt_query_files(
+        workspace, hunt_id, dry_run=dry_run, target=target, role="read"
+    )
+    if not entries:
         return []
-
-    expected_root = workspace_path(Path(workspace), "queries").resolve()
-    if not query_dir.resolve().is_relative_to(expected_root):
-        raise ValueError(f"Query directory escapes queries root: {query_dir}")
 
     from hecate_agent.api import get_query_deployer, sync_transpiled_query
 
-    query_exts = {
-        ".kql": "sentinel_kql",
-        ".cql": "crowdstrike_cql",
-        ".leql": "rapid7_leql",
-        ".s1ql": "sentinelone_s1ql",
-        ".spl": "splunk_spl",
-        ".eql": "elastic_eql",
-    }
-
     results: list[dict[str, Any]] = []
     with get_query_deployer() as deployer:
-        for q_file in sorted(query_dir.iterdir()):
-            if q_file.is_symlink():
-                raise ValueError(f"Refusing symlinked query file: {q_file}")
-            if not q_file.is_file():
-                continue
-            tgt = query_exts.get(q_file.suffix.lower())
-            if not tgt:
-                continue
-            if target and target.lower() != tgt.lower():
-                continue
-
-            q_text = read_artifact(q_file, workspace).strip()
-            title = q_file.stem.replace("__", " - ").replace("_", " ").title()
+        for q_file, tgt, title, q_text in entries:
             res = sync_transpiled_query(
                 target=tgt,
                 query=q_text,
