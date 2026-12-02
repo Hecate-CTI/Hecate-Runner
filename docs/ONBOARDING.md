@@ -1,8 +1,16 @@
 # Runner onboarding
 
 Core provides the engine, Runner coordinates workflows, and the selected workspace
-supplies knowledge and stores results. Choose catalog browsing, existing-hunt
-execution or model-assisted generation after installation.
+supplies knowledge and stores results.
+
+## Choose your path
+
+| If you want to… | Start here | Credentials needed? |
+| --- | --- | --- |
+| Explore Hecate offline in 5 minutes | [Install once into a shared environment](#install-once-into-a-shared-environment) -> `hecate-runner demo` | None |
+| Run catalog hunts or test `draft` from the CLI | [Workspace and secrets](#workspace-and-secrets) + [Existing-hunt execution](#existing-hunt-execution) | Optional LLM / SIEM |
+| Run 24/7 isolated background workers on a host | [Setting up background services](#setting-up-background-services-autonomous-node) | Role envs in `/etc/hecate/` |
+| Onboard or roll out to a customer | [Multi-customer rollout](MULTI_CUSTOMER_ROLLOUT.md) | Customer-isolated host + workspace |
 
 ## Install once into a shared environment
 
@@ -138,17 +146,20 @@ The installer:
 3. Seeds role-separated credential files in `/etc/hecate/` with permissions `0640`.
 4. Hardens and enables the systemd unit files with `NoNewPrivileges=yes`, `ProtectSystem=strict`, and private namespaces.
 
+> [!NOTE]
+> `setup-services.sh` adds your operator user to the `hecate-data` group so you can inspect worker-created hunt files and logs. Open a new login shell (or run `newgrp hecate-data`) before reading service-owned files under the workspace.
+
 ### Step 2: Configure role environment files
 
 Populate the required credentials in `/etc/hecate/` (permissions must be `0640` owned by `root:hecate-<role>`):
 
 * **`/etc/hecate/reader.env` (`hecate-reader`):**
-  Read-only ingestion keys. Contains `SPLUNK_READ_TOKEN`, `SPLUNK_HOST`, CTI feed API keys (e.g. `OTX_API_KEY`), research web search (`TAVILY_API_KEY`), and LLM configuration (`HECATE_LLM_PROVIDER`, `HECATE_LLM_MODEL`).
+  Read-only ingestion keys. Contains `SPLUNK_READ_TOKEN`, `SPLUNK_HOST`, CTI feed API keys (e.g. `OTX_API_KEY`), research web search (`TAVILY_API_KEY`), and LLM configuration (`HECATE_LLM_PROVIDER`, `HECATE_LLM_MODEL`). Keep `HECATE_RUNNER_SIEM_DEPLOY_DRY_RUN=true` during initial onboarding until an analyst approves live query pushes.
   > [!CAUTION]
-  > Never put publishing keys (`SPLUNK_WRITE_TOKEN`, GitHub App private keys, or Slack app tokens) into `reader.env`.
+  > Never put publishing keys (`SPLUNK_WRITE_TOKEN`, GitHub App private keys, or Slack app tokens) into `reader.env`. Under `HECATE_STRICT_CREDENTIAL_ROLES=1`, `hecate-runner-daemon` skips inline live SIEM pushes cleanly and leaves live deployment/sync to `hecate-runner-maintenance`.
 
 * **`/etc/hecate/writer.env` (`hecate-writer`):**
-  Publishing and maintenance keys. Contains `SPLUNK_WRITE_TOKEN`, `SPLUNK_READ_TOKEN` (for SIEM audits), `HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=true`, GitHub App credentials (`HECATE_RUNNER_GITHUB_APP_PRIVATE_KEY_PATH`), and MISP publishing keys. Keep `TAVILY_API_KEY` in sync when writer-side helpers may search the web.
+  Publishing and maintenance keys. Contains `SPLUNK_WRITE_TOKEN`, `SPLUNK_READ_TOKEN` (for SIEM drift audits), GitHub App credentials (`HECATE_RUNNER_GITHUB_APP_PRIVATE_KEY_PATH`), and MISP publishing keys. Unconfigured SIEM/EDR platforms are skipped automatically during wildcard drift audits and reconciliations. Only enable `HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=true` once hunts in the workspace are reviewed for production deployment (for customer pilots, keep it `false` — see [Multi-customer rollout](MULTI_CUSTOMER_ROLLOUT.md)). Keep `TAVILY_API_KEY` in sync when writer-side helpers may search the web.
 
 * **`/etc/hecate/slack.env` (`hecate-slack`):**
   Slack integration tokens (`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`) and pinned channel IDs:
@@ -181,15 +192,18 @@ hecate-runner doctor
 Production background services execute from the standalone isolated runtime at `/opt/hecate/runtime`. When code changes are committed or pulled into `Hecate-Core` or `Hecate-Runner`, do **not** run `pip install` directly. Instead, build and apply an atomic runtime update:
 
 ```bash
-# 1. Build a new runtime stage as your normal unprivileged user:
+# 1. Build a new runtime stage as your normal unprivileged user from clean checkouts:
 scripts/prepare-service-runtime.sh ../Hecate-Core /tmp/hecate-runtime-stage
 
 # 2. Apply the update atomically as root using the runtime's virtual environment:
-sudo /opt/hecate/runtime/venv/bin/python scripts/update-service-runtime.py --runtime-stage /tmp/hecate-runtime-stage
+sudo PYTHONDONTWRITEBYTECODE=1 /opt/hecate/runtime/venv/bin/python scripts/update-service-runtime.py --runtime-stage /tmp/hecate-runtime-stage
 
 # 3. Clean up the temporary staging directory:
 rm -rf /tmp/hecate-runtime-stage
 ```
+
+> [!TIP]
+> Passing `PYTHONDONTWRITEBYTECODE=1` avoids leaving `root`-owned `__pycache__` files in your source checkout. If `systemd` later prints a `daemon-reload` reminder after unrelated OS package updates (such as `snapd`), `sudo systemctl daemon-reload` clears the warning without restarting Hecate workers.
 
 The update script gracefully drains running workers, swaps `/opt/hecate/runtime` atomically, runs runtime contract verification, and restarts the services. Automatic rollback snapshots are preserved in `/var/backups/hecate-service-isolation/`.
 
