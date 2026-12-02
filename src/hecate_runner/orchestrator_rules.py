@@ -743,30 +743,54 @@ class OrchestratorRulesMixin:
         """Deploy or simulate deployment of transpiled queries to target SIEM/EDR platforms."""
         from hecate_agent.api import deploy_transpiled_query, get_query_deployer
 
+        from hecate_runner.siem_targets import (
+            is_isolated_read_only_worker,
+            target_has_credentials,
+        )
+
         deploy_results = []
         is_dry_run = getattr(self.settings, "siem_deploy_dry_run", True)
         if not is_dry_run:
-            from hecate_runner.deploy_safety import DeployBlockedError, assert_live_deploy_allowed
-
-            try:
-                assert_live_deploy_allowed(self.settings.hecate_workspace, req.hunt_id)
-            except DeployBlockedError as exc:
-                log.warning("Skipping live SIEM deploy for %s: %s", req.hunt_id, exc)
-                self.trail.step(
-                    "deploy",
-                    "live deploy blocked for %s: %s",
-                    req.hunt_id,
-                    "; ".join(exc.reasons),
+            workspace = getattr(self.settings, "hecate_workspace", None)
+            if workspace is not None:
+                from hecate_runner.deploy_safety import (
+                    DeployBlockedError,
+                    assert_live_deploy_allowed,
                 )
-                return [
-                    {
-                        "ok": False,
-                        "status": "blocked",
-                        "target": "all",
-                        "detail": str(exc),
-                    }
-                ]
 
+                try:
+                    assert_live_deploy_allowed(workspace, req.hunt_id)
+                except DeployBlockedError as exc:
+                    log.warning("Skipping live SIEM deploy for %s: %s", req.hunt_id, exc)
+                    self.trail.step(
+                        "deploy",
+                        "live deploy blocked for %s: %s",
+                        req.hunt_id,
+                        "; ".join(exc.reasons),
+                    )
+                    return [
+                        {
+                            "ok": False,
+                            "status": "blocked",
+                            "target": "all",
+                            "detail": str(exc),
+                        }
+                    ]
+
+        if not is_dry_run and is_isolated_read_only_worker():
+            log.info(
+                "Skipping inline live SIEM/EDR deployment for %s in read-only worker "
+                "(handled by maintenance/writer)",
+                req.hunt_id,
+            )
+            self.trail.step(
+                "deploy",
+                "skipped inline live deploy for %s in read-only worker (handled by maintenance/writer)",
+                req.hunt_id,
+            )
+            return []
+
+        skipped_unconfigured = 0
         with get_query_deployer() as deployer:
             for rule in rules:
                 r_yaml = rule.get("rule_yaml")
@@ -782,6 +806,9 @@ class OrchestratorRulesMixin:
                         trans_queries = transpile_sigma_rule(r_yaml)
                     for target, t_res in trans_queries.items():
                         if getattr(t_res, "success", False) and getattr(t_res, "query", None):
+                            if not is_dry_run and not target_has_credentials(target, role="write"):
+                                skipped_unconfigured += 1
+                                continue
                             res = deploy_transpiled_query(
                                 target=target,
                                 query=t_res.query,
@@ -802,5 +829,14 @@ class OrchestratorRulesMixin:
                 "deploy", "processed %d query(s): %s", len(deploy_results), listing(statuses)
             )
             log.info("SIEM/EDR query deployment for %s: %s", req.hunt_id, ", ".join(statuses))
+        elif not is_dry_run and skipped_unconfigured:
+            log.info(
+                "Skipping live SIEM/EDR deployment for %s: no configured target has write credentials",
+                req.hunt_id,
+            )
+            self.trail.step(
+                "deploy",
+                "skipped live deploy (no SIEM/EDR target has write credentials configured)",
+            )
 
         return deploy_results
