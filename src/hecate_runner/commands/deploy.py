@@ -131,13 +131,19 @@ def deploy_queries_cmd(
     total_processed = 0
     all_deployments: list[tuple[str, dict[str, Any]]] = []
 
+    from hecate_runner.deploy_safety import DeployBlockedError
+
     for h_id in target_hunts:
-        deployments = deploy_queries_for_hunt(
-            settings.hecate_workspace,
-            h_id,
-            dry_run=dry_run,
-            target=target,
-        )
+        try:
+            deployments = deploy_queries_for_hunt(
+                settings.hecate_workspace,
+                h_id,
+                dry_run=dry_run,
+                target=target,
+            )
+        except DeployBlockedError as exc:
+            console.print(f"[red]Live deploy blocked for {h_id}:[/red] {'; '.join(exc.reasons)}")
+            raise typer.Exit(code=1) from exc
         for res in deployments:
             total_processed += 1
             all_deployments.append((h_id, res))

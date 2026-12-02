@@ -12,11 +12,14 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from hecate_runner.config import Settings
+from hecate_runner.deploy_safety import DeployBlockedError
 from hecate_runner.slack_auth import SlackAction, SlackAuthorizer
 from hecate_runner.slack_blocks import (
     build_approve_hunt_modal,
@@ -132,6 +135,11 @@ def deploy_queries_for_hunt(
         load_dotenv(workspace / ".env", override=False)
     except ImportError:
         pass
+
+    if not dry_run:
+        from hecate_runner.deploy_safety import assert_live_deploy_allowed
+
+        assert_live_deploy_allowed(Path(workspace), hunt_id)
 
     query_dir = query_directory(Path(workspace), hunt_id)
 
@@ -290,6 +298,11 @@ def sync_queries_for_hunt(
         load_dotenv(workspace / ".env", override=False)
     except ImportError:
         pass
+
+    if not dry_run:
+        from hecate_runner.deploy_safety import assert_live_deploy_allowed
+
+        assert_live_deploy_allowed(Path(workspace), hunt_id)
 
     query_dir = query_directory(Path(workspace), hunt_id)
 
@@ -750,6 +763,7 @@ class SlackBotService:
         self._app = app
         self._handler: Any = None
         self._thread_hunt_map: dict[str, str] = {}
+        self._hitl_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hecate-slack-hitl")
 
         if self._app is None and self.is_configured:
             self._init_app()
@@ -760,6 +774,28 @@ class SlackBotService:
     def register_thread_hunt(self, thread_ts: str, hunt_id: str) -> None:
         """Register a notification thread timestamp to its associated hunt ID."""
         self._thread_hunt_map[thread_ts] = hunt_id
+
+    def _run_hitl(
+        self,
+        label: str,
+        work: Callable[[], None],
+        *,
+        report_error: Callable[[str], None],
+    ) -> None:
+        """Ack-safe background work: never block the Socket Mode listener thread."""
+
+        def _job() -> None:
+            try:
+                work()
+            except DeployBlockedError as exc:
+                report_error(
+                    f"🚫 *Live deploy blocked for `{exc.hunt_id}`:* " + "; ".join(exc.reasons)
+                )
+            except Exception as exc:
+                log.exception("Slack HITL %s failed", label)
+                report_error(f"⚠️ *{label} failed:* {exc}")
+
+        self._hitl_executor.submit(_job)
 
     @property
     def is_configured(self) -> bool:
@@ -847,35 +883,48 @@ class SlackBotService:
                 user_name,
                 mode_str,
             )
-
-            deployments = deploy_queries_for_hunt(
-                self.settings.hecate_workspace,
-                hunt_id,
-                dry_run=is_dry_run,
+            say(
+                text=f"⏳ Deploying queries for `{hunt_id}` ({mode_str})…",
+                thread_ts=thread_ts,
             )
+            actor_mention = user_info.get("id", user_name)
 
-            if not deployments:
+            def _work() -> None:
+                deployments = deploy_queries_for_hunt(
+                    self.settings.hecate_workspace,
+                    hunt_id,
+                    dry_run=is_dry_run,
+                )
+                if not deployments:
+                    say(
+                        text=(
+                            f"⚠️ *No transpiled query files found for `{hunt_id}`* "
+                            f"under `queries/{hunt_id}`."
+                        ),
+                        thread_ts=thread_ts,
+                    )
+                    return
+                rows = []
+                for d in deployments:
+                    status_icon = "✅" if d.get("ok") else "❌"
+                    target = d.get("target")
+                    status = d.get("status")
+                    rem_id = f" (`{d.get('remote_id')}`)" if d.get("remote_id") else ""
+                    rows.append(f"{status_icon} *{target}:* `{status}`{rem_id}")
                 say(
-                    text=f"⚠️ *No transpiled query files found for `{hunt_id}`* under `queries/{hunt_id}`.",
+                    text=(
+                        f"🔍 *SIEM & EDR Query Deployment for `{hunt_id}`*\n"
+                        f"*Mode:* `{mode_str}` | *Initiated by:* <@{actor_mention}>\n\n"
+                        + "\n".join(rows)
+                    ),
                     thread_ts=thread_ts,
                 )
-                return
 
-            rows = []
-            for d in deployments:
-                status_icon = "✅" if d.get("ok") else "❌"
-                target = d.get("target")
-                status = d.get("status")
-                rem_id = f" (`{d.get('remote_id')}`)" if d.get("remote_id") else ""
-                rows.append(f"{status_icon} *{target}:* `{status}`{rem_id}")
-
-            rows_text = "\n".join(rows)
-            msg = (
-                f"🔍 *SIEM & EDR Query Deployment for `{hunt_id}`*\n"
-                f"*Mode:* `{mode_str}` | *Initiated by:* <@{user_info.get('id', user_name)}>\n\n"
-                f"{rows_text}"
+            self._run_hitl(
+                f"deploy {hunt_id}",
+                _work,
+                report_error=lambda msg: say(text=msg, thread_ts=thread_ts),
             )
-            say(text=msg, thread_ts=thread_ts)
 
         @self._app.action("hecate_reconcile_drift")
         def handle_reconcile_drift(ack: Any, body: dict[str, Any], say: Any) -> None:
@@ -916,40 +965,53 @@ class SlackBotService:
                 user_name,
                 mode_str,
             )
-
-            from hecate_runner.siem_drift import reconcile_hunt_queries
-
-            results = reconcile_hunt_queries(
-                self.settings.hecate_workspace,
-                hunt_id,
-                dry_run=is_dry_run,
-                actor=f"slack:{user_name}",
+            say(
+                text=f"⏳ Reconciling SIEM drift for `{hunt_id}` ({mode_str})…",
+                thread_ts=thread_ts,
             )
+            actor_mention = user_info.get("id", user_name)
 
-            if not results:
+            def _work() -> None:
+                from hecate_runner.siem_drift import reconcile_hunt_queries
+
+                results = reconcile_hunt_queries(
+                    self.settings.hecate_workspace,
+                    hunt_id,
+                    dry_run=is_dry_run,
+                    actor=f"slack:{user_name}",
+                )
+                if not results:
+                    say(
+                        text=(
+                            f"ℹ️ *No drifted queries to reconcile for `{hunt_id}`* "  # noqa: RUF001
+                            "(already in sync)."
+                        ),
+                        thread_ts=thread_ts,
+                    )
+                    return
+                rows = []
+                for r in results:
+                    icon = "✅" if r.get("ok") else "❌"
+                    target = r.get("target")
+                    fname = r.get("file")
+                    rem_id = f" (`{r.get('remote_id')}`)" if r.get("remote_id") else ""
+                    prev = r.get("previous_status")
+                    st = r.get("status")
+                    rows.append(f"{icon} *{target}* (`{fname}`): `{prev}` ➔ `{st}`{rem_id}")
                 say(
-                    text=f"ℹ️ *No drifted queries to reconcile for `{hunt_id}`* (already in sync).",  # noqa: RUF001
+                    text=(
+                        f"🔄 *SIEM Detection Reconciliation for `{hunt_id}`*\n"
+                        f"*Mode:* `{mode_str}` | *Initiated by:* <@{actor_mention}>\n\n"
+                        + "\n".join(rows)
+                    ),
                     thread_ts=thread_ts,
                 )
-                return
 
-            rows = []
-            for r in results:
-                icon = "✅" if r.get("ok") else "❌"
-                target = r.get("target")
-                fname = r.get("file")
-                rem_id = f" (`{r.get('remote_id')}`)" if r.get("remote_id") else ""
-                prev = r.get("previous_status")
-                st = r.get("status")
-                rows.append(f"{icon} *{target}* (`{fname}`): `{prev}` ➔ `{st}`{rem_id}")
-
-            rows_text = "\n".join(rows)
-            msg = (
-                f"🔄 *SIEM Detection Reconciliation for `{hunt_id}`*\n"
-                f"*Mode:* `{mode_str}` | *Initiated by:* <@{user_info.get('id', user_name)}>\n\n"
-                f"{rows_text}"
+            self._run_hitl(
+                f"reconcile {hunt_id}",
+                _work,
+                report_error=lambda msg: say(text=msg, thread_ts=thread_ts),
             )
-            say(text=msg, thread_ts=thread_ts)
 
         @self._app.action("hecate_rerun_purple")
         def handle_purple(ack: Any, body: dict[str, Any], say: Any) -> None:
@@ -983,22 +1045,33 @@ class SlackBotService:
             user_name = user_info.get("username") or user_info.get("name") or "analyst"
 
             log.info("Slack HITL action: purple team replay for %s by %s", hunt_id, user_name)
-            res = replay_hunt_purple_team(self.settings.hecate_workspace, hunt_id)
-            if res.get("ok"):
-                msg = (
-                    f"🧪 *Purple Team Replay for `{hunt_id}` Completed*\n"
-                    f"• *Requested by:* <@{user_info.get('id', user_name)}>\n"
-                    f"• *Rules Found:* {res.get('total_rules')}\n"
-                    f"• *Independent Checks Passed:* {res.get('passed_rules')}\n"
-                    f"• *Failed / Errors:* {res.get('failed_rules', 0)} / {res.get('error_rules', 0)}\n"
-                    f"• *Not Assessed:* {res.get('not_assessed_rules', 0)}\n"
-                    f"• *Assessed Case Pass Rate:* {res.get('fidelity')}\n"
-                    f"• *Synthetic Rule-Event Checks:* {res.get('sample_events_count')} events evaluated"
-                )
-            else:
-                msg = f"❌ *Purple Team Replay failed for `{hunt_id}`:* {res.get('error')}"
+            say(text=f"⏳ Running purple-team replay for `{hunt_id}`…", thread_ts=thread_ts)
+            actor_mention = user_info.get("id", user_name)
 
-            say(text=msg, thread_ts=thread_ts)
+            def _work() -> None:
+                res = replay_hunt_purple_team(self.settings.hecate_workspace, hunt_id)
+                if res.get("ok"):
+                    msg = (
+                        f"🧪 *Purple Team Replay for `{hunt_id}` Completed*\n"
+                        f"• *Requested by:* <@{actor_mention}>\n"
+                        f"• *Rules Found:* {res.get('total_rules')}\n"
+                        f"• *Independent Checks Passed:* {res.get('passed_rules')}\n"
+                        f"• *Failed / Errors:* {res.get('failed_rules', 0)} / "
+                        f"{res.get('error_rules', 0)}\n"
+                        f"• *Not Assessed:* {res.get('not_assessed_rules', 0)}\n"
+                        f"• *Assessed Case Pass Rate:* {res.get('fidelity')}\n"
+                        f"• *Synthetic Rule-Event Checks:* {res.get('sample_events_count')} "
+                        "events evaluated"
+                    )
+                else:
+                    msg = f"❌ *Purple Team Replay failed for `{hunt_id}`:* {res.get('error')}"
+                say(text=msg, thread_ts=thread_ts)
+
+            self._run_hitl(
+                f"purple {hunt_id}",
+                _work,
+                report_error=lambda msg: say(text=msg, thread_ts=thread_ts),
+            )
 
         @self._app.action("hecate_park_hunt")
         def handle_park(ack: Any, body: dict[str, Any], say: Any) -> None:
@@ -1074,25 +1147,33 @@ class SlackBotService:
             user_id = str(user_info.get("id") or "unknown")
 
             log.info("Slack HITL action: approve sweep %s by %s", sweep_id, user_name)
-            from hecate_runner.execution.scheduler import HuntExecutionScheduler
+            say(text=f"⏳ Executing approved sweep `{sweep_id}`…", thread_ts=thread_ts)
 
-            scheduler = HuntExecutionScheduler(settings=self.settings)
-            res = scheduler.execute_sweep(sweep_id, approver=f"slack:{user_id} ({user_name})")
+            def _work() -> None:
+                from hecate_runner.execution.scheduler import HuntExecutionScheduler
 
-            icon = (
-                "🟢"
-                if res.outcome == "clean"
-                else ("⚠️" if res.outcome == "hits_detected" else "🚨")
+                scheduler = HuntExecutionScheduler(settings=self.settings)
+                res = scheduler.execute_sweep(sweep_id, approver=f"slack:{user_id} ({user_name})")
+                icon = (
+                    "🟢"
+                    if res.outcome == "clean"
+                    else ("⚠️" if res.outcome == "hits_detected" else "🚨")
+                )
+                msg = (
+                    f"{icon} *Hunt Sweep Executed by <@{user_id}>*\n"
+                    f"• *Hunt ID:* `{res.hunt_id}`\n"
+                    f"• *Target SIEM:* `{res.target}`\n"
+                    f"• *Outcome:* `{res.outcome}`\n"
+                    f"• *Matched Events:* `{res.matched_count}`\n"
+                    f"• *Detail:* {res.detail}"
+                )
+                say(text=msg, thread_ts=thread_ts)
+
+            self._run_hitl(
+                f"sweep {sweep_id}",
+                _work,
+                report_error=lambda msg: say(text=msg, thread_ts=thread_ts),
             )
-            msg = (
-                f"{icon} *Hunt Sweep Executed by <@{user_id}>*\n"
-                f"• *Hunt ID:* `{res.hunt_id}`\n"
-                f"• *Target SIEM:* `{res.target}`\n"
-                f"• *Outcome:* `{res.outcome}`\n"
-                f"• *Matched Events:* `{res.matched_count}`\n"
-                f"• *Detail:* {res.detail}"
-            )
-            say(text=msg, thread_ts=thread_ts)
 
         @self._app.action("hecate_reject_sweep")
         def handle_reject_sweep(ack: Any, body: dict[str, Any], say: Any) -> None:
@@ -1165,38 +1246,51 @@ class SlackBotService:
                 finding_id,
                 user_name,
             )
-            from hecate_runner.execution.watermark_store import WatermarkStore
-            from hecate_runner.rule_tuner import RuleTuner
+            say(text=f"⏳ Auto-tuning rule from finding `{finding_id}`…", thread_ts=thread_ts)
 
-            store = WatermarkStore(db_path=self.settings.hunt_executions_db_resolved)
-            finding = store.get_finding(finding_id)
-            if not finding:
-                say(text=f"❌ *Finding `{finding_id}` not found in ledger.*", thread_ts=thread_ts)
-                return
+            def _tune_finding_work() -> None:
+                from hecate_runner.execution.watermark_store import WatermarkStore
+                from hecate_runner.rule_tuner import RuleTuner
 
-            tuner = RuleTuner(workspace=self.settings.hecate_workspace)
-            res = tuner.auto_tune_from_finding(finding)
+                store = WatermarkStore(db_path=self.settings.hunt_executions_db_resolved)
+                finding = store.get_finding(finding_id)
+                if not finding:
+                    say(
+                        text=f"❌ *Finding `{finding_id}` not found in ledger.*",
+                        thread_ts=thread_ts,
+                    )
+                    return
 
-            if res.ok:
-                store.update_finding_tuning(
-                    finding_id=finding_id,
-                    status="tuned",
-                    instruction="Auto-derived from finding",
-                    summary=res.action_summary,
-                )
-                diff_snip = f"```diff\n{res.diff[:600]}\n```" if res.diff else ""
-                msg = (
-                    f"🛠️ *Sigma Detection Rule Tuned by <@{user_id}>*\n"
-                    f"• *Hunt ID:* `{res.hunt_id}`\n"
-                    f"• *Finding:* `{finding_id}`\n"
-                    f"• *Action:* {res.action_summary}\n"
-                    f"• *Re-transpiled Dialects:* {', '.join(f'`{t}`' for t in res.transpiled_targets)}\n"
-                    f"{diff_snip}"
-                )
-            else:
-                msg = f"⚠️ *Rule Tuning Failed for `{res.hunt_id}`:* {res.error}"
+                tuner = RuleTuner(workspace=self.settings.hecate_workspace)
+                res = tuner.auto_tune_from_finding(finding)
 
-            say(text=msg, thread_ts=thread_ts)
+                if res.ok:
+                    store.update_finding_tuning(
+                        finding_id=finding_id,
+                        status="tuned",
+                        instruction="Auto-derived from finding",
+                        summary=res.action_summary,
+                    )
+                    diff_snip = f"```diff\n{res.diff[:600]}\n```" if res.diff else ""
+                    msg = (
+                        f"🛠️ *Sigma Detection Rule Tuned by <@{user_id}>*\n"
+                        f"• *Hunt ID:* `{res.hunt_id}`\n"
+                        f"• *Finding:* `{finding_id}`\n"
+                        f"• *Action:* {res.action_summary}\n"
+                        f"• *Re-transpiled Dialects:* "
+                        f"{', '.join(f'`{t}`' for t in res.transpiled_targets)}\n"
+                        f"{diff_snip}"
+                    )
+                else:
+                    msg = f"⚠️ *Rule Tuning Failed for `{res.hunt_id}`:* {res.error}"
+
+                say(text=msg, thread_ts=thread_ts)
+
+            self._run_hitl(
+                f"tune finding {finding_id}",
+                _tune_finding_work,
+                report_error=lambda msg: say(text=msg, thread_ts=thread_ts),
+            )
 
         def _reviewer(user: dict[str, Any]) -> str:
             name = user.get("username") or user.get("name") or ""
@@ -1573,32 +1667,40 @@ class SlackBotService:
                 target = tokens[2].lower() if len(tokens) > 2 else None
                 is_dry_run = getattr(self.settings, "siem_deploy_dry_run", True)
                 mode_str = "Simulated (Dry-Run)" if is_dry_run else "Live API Push"
+                respond(text=f"⏳ Deploying queries for `{hunt_id}` ({mode_str})…")
 
-                deployments = deploy_queries_for_hunt(
-                    self.settings.hecate_workspace,
-                    hunt_id,
-                    dry_run=is_dry_run,
-                    target=target,
+                def _deploy_work() -> None:
+                    deployments = deploy_queries_for_hunt(
+                        self.settings.hecate_workspace,
+                        hunt_id,
+                        dry_run=is_dry_run,
+                        target=target,
+                    )
+                    if not deployments:
+                        respond(
+                            text=f"⚠️ *No queries found for `{hunt_id}`* under `queries/{hunt_id}`."
+                        )
+                        return
+                    rows = []
+                    for d in deployments:
+                        icon = "✅" if d.get("ok") else "❌"
+                        tgt = d.get("target")
+                        st = d.get("status")
+                        rem_id = f" (`{d.get('remote_id')}`)" if d.get("remote_id") else ""
+                        rows.append(f"{icon} *{tgt}:* `{st}`{rem_id}")
+                    respond(
+                        text=(
+                            f"🔍 *SIEM & EDR Query Deployment for `{hunt_id}`*\n"
+                            f"*Mode:* `{mode_str}` | *Initiated by:* <@{user_id}>\n\n"
+                            + "\n".join(rows)
+                        )
+                    )
+
+                self._run_hitl(
+                    f"deploy {hunt_id}",
+                    _deploy_work,
+                    report_error=lambda msg: respond(text=msg),
                 )
-                if not deployments:
-                    respond(text=f"⚠️ *No queries found for `{hunt_id}`* under `queries/{hunt_id}`.")
-                    return
-
-                rows = []
-                for d in deployments:
-                    icon = "✅" if d.get("ok") else "❌"
-                    tgt = d.get("target")
-                    st = d.get("status")
-                    rem_id = f" (`{d.get('remote_id')}`)" if d.get("remote_id") else ""
-                    rows.append(f"{icon} *{tgt}:* `{st}`{rem_id}")
-
-                rows_text = "\n".join(rows)
-                msg = (
-                    f"🔍 *SIEM & EDR Query Deployment for `{hunt_id}`*\n"
-                    f"*Mode:* `{mode_str}` | *Initiated by:* <@{user_id}>\n\n"
-                    f"{rows_text}"
-                )
-                respond(text=msg)
                 return
 
             if subcmd == "undeploy":
@@ -1622,32 +1724,40 @@ class SlackBotService:
                 target = tokens[2].lower() if len(tokens) > 2 else None
                 is_dry_run = getattr(self.settings, "siem_deploy_dry_run", True)
                 mode_str = "Simulated (Dry-Run)" if is_dry_run else "Live Teardown"
+                respond(text=f"⏳ Undeploying queries for `{hunt_id}` ({mode_str})…")
 
-                undeployments = undeploy_queries_for_hunt(
-                    self.settings.hecate_workspace,
-                    hunt_id,
-                    dry_run=is_dry_run,
-                    target=target,
+                def _undeploy_work() -> None:
+                    undeployments = undeploy_queries_for_hunt(
+                        self.settings.hecate_workspace,
+                        hunt_id,
+                        dry_run=is_dry_run,
+                        target=target,
+                    )
+                    if not undeployments:
+                        respond(
+                            text=f"⚠️ *No queries found for `{hunt_id}`* under `queries/{hunt_id}`."
+                        )
+                        return
+                    rows = []
+                    for d in undeployments:
+                        icon = "✅" if d.get("ok") else "❌"
+                        tgt = d.get("target")
+                        st = d.get("status")
+                        rem_id = f" (`{d.get('remote_id')}`)" if d.get("remote_id") else ""
+                        rows.append(f"{icon} *{tgt}:* `{st}`{rem_id}")
+                    respond(
+                        text=(
+                            f"🗑️ *SIEM & EDR Query Undeployment for `{hunt_id}`*\n"
+                            f"*Mode:* `{mode_str}` | *Initiated by:* <@{user_id}>\n\n"
+                            + "\n".join(rows)
+                        )
+                    )
+
+                self._run_hitl(
+                    f"undeploy {hunt_id}",
+                    _undeploy_work,
+                    report_error=lambda msg: respond(text=msg),
                 )
-                if not undeployments:
-                    respond(text=f"⚠️ *No queries found for `{hunt_id}`* under `queries/{hunt_id}`.")
-                    return
-
-                rows = []
-                for d in undeployments:
-                    icon = "✅" if d.get("ok") else "❌"
-                    tgt = d.get("target")
-                    st = d.get("status")
-                    rem_id = f" (`{d.get('remote_id')}`)" if d.get("remote_id") else ""
-                    rows.append(f"{icon} *{tgt}:* `{st}`{rem_id}")
-
-                rows_text = "\n".join(rows)
-                msg = (
-                    f"🗑️ *SIEM & EDR Query Undeployment for `{hunt_id}`*\n"
-                    f"*Mode:* `{mode_str}` | *Initiated by:* <@{user_id}>\n\n"
-                    f"{rows_text}"
-                )
-                respond(text=msg)
                 return
 
             if subcmd == "sync":
@@ -1671,36 +1781,44 @@ class SlackBotService:
                 target = tokens[2].lower() if len(tokens) > 2 else None
                 is_dry_run = getattr(self.settings, "siem_deploy_dry_run", True)
                 mode_str = "Simulated (Dry-Run)" if is_dry_run else "Live API Sync"
+                respond(text=f"⏳ Syncing queries for `{hunt_id}` ({mode_str})…")
 
-                syncs = sync_queries_for_hunt(
-                    self.settings.hecate_workspace,
-                    hunt_id,
-                    dry_run=is_dry_run,
-                    target=target,
-                )
-                if not syncs:
-                    respond(text=f"⚠️ *No queries found for `{hunt_id}`* under `queries/{hunt_id}`.")
-                    return
-
-                rows = []
-                for s in syncs:
-                    icon = (
-                        "✅"
-                        if s.get("status") in {"in_sync", "dry_run"}
-                        else ("⚠️" if s.get("status") == "drift_detected" else "❌")
+                def _sync_work() -> None:
+                    syncs = sync_queries_for_hunt(
+                        self.settings.hecate_workspace,
+                        hunt_id,
+                        dry_run=is_dry_run,
+                        target=target,
                     )
-                    tgt = s.get("target")
-                    st = s.get("status")
-                    rem_id = f" (`{s.get('remote_id')}`)" if s.get("remote_id") else ""
-                    rows.append(f"{icon} *{tgt}:* `{st}`{rem_id}")
+                    if not syncs:
+                        respond(
+                            text=f"⚠️ *No queries found for `{hunt_id}`* under `queries/{hunt_id}`."
+                        )
+                        return
+                    rows = []
+                    for s in syncs:
+                        icon = (
+                            "✅"
+                            if s.get("status") in {"in_sync", "dry_run"}
+                            else ("⚠️" if s.get("status") == "drift_detected" else "❌")
+                        )
+                        tgt = s.get("target")
+                        st = s.get("status")
+                        rem_id = f" (`{s.get('remote_id')}`)" if s.get("remote_id") else ""
+                        rows.append(f"{icon} *{tgt}:* `{st}`{rem_id}")
+                    respond(
+                        text=(
+                            f"🔄 *SIEM & EDR Query Synchronization & Drift Check for `{hunt_id}`*\n"
+                            f"*Mode:* `{mode_str}` | *Initiated by:* <@{user_id}>\n\n"
+                            + "\n".join(rows)
+                        )
+                    )
 
-                rows_text = "\n".join(rows)
-                msg = (
-                    f"🔄 *SIEM & EDR Query Synchronization & Drift Check for `{hunt_id}`*\n"
-                    f"*Mode:* `{mode_str}` | *Initiated by:* <@{user_id}>\n\n"
-                    f"{rows_text}"
+                self._run_hitl(
+                    f"sync {hunt_id}",
+                    _sync_work,
+                    report_error=lambda msg: respond(text=msg),
                 )
-                respond(text=msg)
                 return
 
             if subcmd in {"reconcile", "reconcile-queries"}:
@@ -1724,54 +1842,71 @@ class SlackBotService:
                 target = tokens[2].lower() if len(tokens) > 2 else None
                 is_dry_run = getattr(self.settings, "siem_deploy_dry_run", True)
                 mode_str = "Simulated (Dry-Run)" if is_dry_run else "Live Push"
+                respond(text=f"⏳ Reconciling SIEM drift for `{hunt_id}` ({mode_str})…")
 
-                from hecate_runner.siem_drift import reconcile_hunt_queries
+                def _reconcile_work() -> None:
+                    from hecate_runner.siem_drift import reconcile_hunt_queries
 
-                results = reconcile_hunt_queries(
-                    self.settings.hecate_workspace,
-                    hunt_id,
-                    target=target,
-                    dry_run=is_dry_run,
-                    actor=f"slack:{user_id}",
+                    results = reconcile_hunt_queries(
+                        self.settings.hecate_workspace,
+                        hunt_id,
+                        target=target,
+                        dry_run=is_dry_run,
+                        actor=f"slack:{user_id}",
+                    )
+                    reconciled = [r for r in results if r.get("ok")]
+                    rows = [
+                        f"• `{r.get('target')}` ({r.get('file')}): `{r.get('previous_status')}` ➔ `in_sync`"
+                        for r in reconciled
+                    ]
+                    rows_text = "\n".join(rows) if rows else "No drifted or missing queries found."
+                    respond(
+                        text=(
+                            f"🔄 *SIEM Reconciliation for `{hunt_id}`*\n"
+                            f"*Mode:* `{mode_str}` | *Initiated by:* <@{user_id}>\n\n"
+                            f"{rows_text}"
+                        )
+                    )
+
+                self._run_hitl(
+                    f"reconcile {hunt_id}",
+                    _reconcile_work,
+                    report_error=lambda msg: respond(text=msg),
                 )
-                reconciled = [r for r in results if r.get("ok")]
-                rows = [
-                    f"• `{r.get('target')}` ({r.get('file')}): `{r.get('previous_status')}` ➔ `in_sync`"
-                    for r in reconciled
-                ]
-                rows_text = "\n".join(rows) if rows else "No drifted or missing queries found."
-
-                msg = (
-                    f"🔄 *SIEM Reconciliation for `{hunt_id}`*\n"
-                    f"*Mode:* `{mode_str}` | *Initiated by:* <@{user_id}>\n\n"
-                    f"{rows_text}"
-                )
-                respond(text=msg)
                 return
 
             if subcmd in {"audit-siem", "siem-audit"}:
                 target = tokens[1].lower() if len(tokens) > 1 else None
                 is_dry_run = getattr(self.settings, "siem_deploy_dry_run", True)
                 mode_str = "Simulated (Dry-Run)" if is_dry_run else "Live API"
+                respond(text=f"⏳ Auditing SIEM/EDR queries ({mode_str})…")
 
-                from hecate_runner.siem_drift import audit_workspace_queries
+                def _audit_work() -> None:
+                    from hecate_runner.siem_drift import audit_workspace_queries
 
-                report = audit_workspace_queries(
-                    self.settings.hecate_workspace,
-                    target=target,
-                    dry_run=is_dry_run,
-                    trigger=f"slack:{user_id}",
+                    report = audit_workspace_queries(
+                        self.settings.hecate_workspace,
+                        target=target,
+                        dry_run=is_dry_run,
+                        trigger=f"slack:{user_id}",
+                    )
+                    respond(
+                        text=(
+                            f"🔍 *SIEM & EDR Detection-as-Code Audit*\n"
+                            f"*Mode:* `{mode_str}` | *Initiated by:* <@{user_id}>\n\n"
+                            f"• *Hunts Audited:* `{report.get('total_hunts', 0)}`\n"
+                            f"• *Total Queries:* `{report.get('total_queries', 0)}`\n"
+                            f"• *In-Sync:* `{report.get('in_sync_count', 0)}`\n"
+                            f"• *Drifted:* `{report.get('drifted_count', 0)}`\n"
+                            f"• *Missing in SIEM:* `{report.get('missing_count', 0)}`\n"
+                        )
+                    )
+
+                self._run_hitl(
+                    "audit-siem",
+                    _audit_work,
+                    report_error=lambda msg: respond(text=msg),
                 )
-                msg = (
-                    f"🔍 *SIEM & EDR Detection-as-Code Audit*\n"
-                    f"*Mode:* `{mode_str}` | *Initiated by:* <@{user_id}>\n\n"
-                    f"• *Hunts Audited:* `{report.get('total_hunts', 0)}`\n"
-                    f"• *Total Queries:* `{report.get('total_queries', 0)}`\n"
-                    f"• *In-Sync:* `{report.get('in_sync_count', 0)}`\n"
-                    f"• *Drifted:* `{report.get('drifted_count', 0)}`\n"
-                    f"• *Missing in SIEM:* `{report.get('missing_count', 0)}`\n"
-                )
-                respond(text=msg)
                 return
 
             if subcmd in {"siem-status", "siem"}:
@@ -1810,21 +1945,30 @@ class SlackBotService:
                     )
                     return
 
-                res = replay_hunt_purple_team(self.settings.hecate_workspace, hunt_id)
-                if res.get("ok"):
-                    msg = (
-                        f"🧪 *Purple Team Replay for `{hunt_id}` Completed*\n"
-                        f"• *Requested by:* <@{user_id}>\n"
-                        f"• *Rules Found:* {res.get('total_rules')}\n"
-                        f"• *Independent Checks Passed:* {res.get('passed_rules')}\n"
-                        f"• *Failed / Errors:* {res.get('failed_rules', 0)} / {res.get('error_rules', 0)}\n"
-                        f"• *Not Assessed:* {res.get('not_assessed_rules', 0)}\n"
-                        f"• *Assessed Case Pass Rate:* {res.get('fidelity')}\n"
-                        f"• *Synthetic Rule-Event Checks:* {res.get('sample_events_count')} events evaluated"
-                    )
-                else:
-                    msg = f"❌ *Purple Team Replay failed for `{hunt_id}`:* {res.get('error')}"
-                respond(text=msg)
+                respond(text=f"⏳ Running purple-team replay for `{hunt_id}`…")
+
+                def _rerun_work() -> None:
+                    res = replay_hunt_purple_team(self.settings.hecate_workspace, hunt_id)
+                    if res.get("ok"):
+                        msg = (
+                            f"🧪 *Purple Team Replay for `{hunt_id}` Completed*\n"
+                            f"• *Requested by:* <@{user_id}>\n"
+                            f"• *Rules Found:* {res.get('total_rules')}\n"
+                            f"• *Independent Checks Passed:* {res.get('passed_rules')}\n"
+                            f"• *Failed / Errors:* {res.get('failed_rules', 0)} / {res.get('error_rules', 0)}\n"
+                            f"• *Not Assessed:* {res.get('not_assessed_rules', 0)}\n"
+                            f"• *Assessed Case Pass Rate:* {res.get('fidelity')}\n"
+                            f"• *Synthetic Rule-Event Checks:* {res.get('sample_events_count')} events evaluated"
+                        )
+                    else:
+                        msg = f"❌ *Purple Team Replay failed for `{hunt_id}`:* {res.get('error')}"
+                    respond(text=msg)
+
+                self._run_hitl(
+                    f"rerun {hunt_id}",
+                    _rerun_work,
+                    report_error=lambda msg: respond(text=msg),
+                )
                 return
 
             if subcmd == "hunt":
@@ -1845,7 +1989,8 @@ class SlackBotService:
                         f"_Processing within workspace `{self.settings.hecate_workspace.name}`..._"
                     )
                 )
-                try:
+
+                def _hunt_work() -> None:
                     res = execute_adhoc_hunt(self.settings, topic=topic)
                     if getattr(res, "ok", False) and getattr(res, "hunt_id", None):
                         finish_msg = (
@@ -1858,10 +2003,13 @@ class SlackBotService:
                         outcome = getattr(res, "outcome", "error")
                         detail = getattr(res, "detail", "")
                         finish_msg = f"⚠️ *Ad-hoc Hunt finished with status `{outcome}`:* {detail}"
-                except Exception as h_err:
-                    finish_msg = f"❌ *Ad-hoc Hunt failed for `{topic}`:* {h_err}"
+                    respond(text=finish_msg)
 
-                respond(text=finish_msg)
+                self._run_hitl(
+                    f"hunt {topic}",
+                    _hunt_work,
+                    report_error=lambda msg: respond(text=msg),
+                )
                 return
 
             if subcmd == "tune":
@@ -1883,64 +2031,89 @@ class SlackBotService:
                     return
 
                 instruction = " ".join(tokens[2:])
-                from hecate_runner.rule_tuner import RuleTuner
+                respond(text=f"⏳ Tuning rule for `{hunt_id}`…")
 
-                tuner = RuleTuner(self.settings.hecate_workspace)
-                tune_res = tuner.tune_hunt_rule(hunt_id, instruction)
-                if tune_res.ok:
-                    purple_res = replay_hunt_purple_team(self.settings.hecate_workspace, hunt_id)
-                    fidelity = (
-                        purple_res.get("fidelity", "unavailable") if purple_res.get("ok") else "N/A"
-                    )
-                    passed = purple_res.get("passed_rules", 0) if purple_res.get("ok") else 0
-                    total = purple_res.get("total_rules", 0) if purple_res.get("ok") else 0
-                    purple_summary = (
-                        f"{passed}/{total} independent checks passed; "
-                        f"{purple_res.get('not_assessed_rules', 0)} not assessed; "
-                        f"{purple_res.get('failed_rules', 0)} failed; "
-                        f"{purple_res.get('error_rules', 0)} errors ({fidelity} of assessed cases). "
-                        "Live detection remains unverified."
-                    )
+                def _tune_work() -> None:
+                    from hecate_runner.rule_tuner import RuleTuner
 
-                    gh_summary = ""
-                    if self.settings.github_publishing_enabled:
-                        try:
-                            from hecate_runner.github_publisher import enqueue_hunt, sync_outbox
-
-                            enqueue_hunt(self.settings, hunt_id)
-                            pub_results = sync_outbox(self.settings)
-                            for pr in pub_results:
-                                if pr.hunt_id == hunt_id:
-                                    if pr.pr_url:
-                                        gh_summary = f"\n• *GitHub Pull Request:* <{pr.pr_url}|PR #{pr.pr_number}> updated (`{pr.digest[:8]}`)"
-                                    else:
-                                        gh_summary = f"\n• *GitHub Outbox:* Enqueued revision (`{pr.digest[:8]}`)"
-                                    break
-                        except Exception as gh_err:
-                            log.warning("Failed to sync GitHub PR for %s: %s", hunt_id, gh_err)
-                            gh_summary = f"\n• *GitHub PR Sync:* Warning: {gh_err}"
-
-                    targets_str = ", ".join(f"`{t}`" for t in tune_res.transpiled_targets) or "None"
-                    sub_warn_str = ""
-                    if tune_res.subsumption_warnings:
-                        sub_warn_str = (
-                            f"\n⚠️ *Subsumption Warning:* {'; '.join(tune_res.subsumption_warnings)}"
+                    tuner = RuleTuner(self.settings.hecate_workspace)
+                    tune_res = tuner.tune_hunt_rule(hunt_id, instruction)
+                    if tune_res.ok:
+                        purple_res = replay_hunt_purple_team(
+                            self.settings.hecate_workspace, hunt_id
+                        )
+                        fidelity = (
+                            purple_res.get("fidelity", "unavailable")
+                            if purple_res.get("ok")
+                            else "N/A"
+                        )
+                        passed = purple_res.get("passed_rules", 0) if purple_res.get("ok") else 0
+                        total = purple_res.get("total_rules", 0) if purple_res.get("ok") else 0
+                        purple_summary = (
+                            f"{passed}/{total} independent checks passed; "
+                            f"{purple_res.get('not_assessed_rules', 0)} not assessed; "
+                            f"{purple_res.get('failed_rules', 0)} failed; "
+                            f"{purple_res.get('error_rules', 0)} errors ({fidelity} of assessed cases). "
+                            "Live detection remains unverified."
                         )
 
-                    msg = (
-                        f"🛠️ *Sigma Rule Tuned & Autonomous Validation Completed for `{hunt_id}`*\n"
-                        f"• *Analyst Instruction:* _{instruction}_\n"
-                        f"• *Action Taken:* {tune_res.action_summary}\n"
-                        f"• *Updated Telemetry Targets:* {targets_str}\n"
-                        f"• *Purple-Team Validation:* {purple_summary}"
-                        f"{gh_summary}"
-                        f"{sub_warn_str}\n\n"
-                        f"```diff\n{tune_res.diff}\n```"
-                    )
-                else:
-                    msg = f"❌ *Rule tuning failed for `{hunt_id}`:* {tune_res.error}"
+                        gh_summary = ""
+                        if self.settings.github_publishing_enabled:
+                            try:
+                                from hecate_runner.github_publisher import enqueue_hunt, sync_outbox
 
-                respond(text=msg)
+                                enqueue_hunt(self.settings, hunt_id)
+                                pub_results = sync_outbox(self.settings)
+                                for pr in pub_results:
+                                    if pr.hunt_id == hunt_id:
+                                        if pr.pr_url:
+                                            gh_summary = (
+                                                f"\n• *GitHub Pull Request:* "
+                                                f"<{pr.pr_url}|PR #{pr.pr_number}> updated "
+                                                f"(`{pr.digest[:8]}`)"
+                                            )
+                                        else:
+                                            gh_summary = (
+                                                f"\n• *GitHub Outbox:* Enqueued revision "
+                                                f"(`{pr.digest[:8]}`)"
+                                            )
+                                        break
+                            except Exception as gh_err:
+                                log.warning(
+                                    "Failed to sync GitHub PR for %s: %s", hunt_id, gh_err
+                                )
+                                gh_summary = f"\n• *GitHub PR Sync:* Warning: {gh_err}"
+
+                        targets_str = (
+                            ", ".join(f"`{t}`" for t in tune_res.transpiled_targets) or "None"
+                        )
+                        sub_warn_str = ""
+                        if tune_res.subsumption_warnings:
+                            sub_warn_str = (
+                                "\n⚠️ *Subsumption Warning:* "
+                                + "; ".join(tune_res.subsumption_warnings)
+                            )
+
+                        msg = (
+                            f"🛠️ *Sigma Rule Tuned & Autonomous Validation Completed for `{hunt_id}`*\n"
+                            f"• *Analyst Instruction:* _{instruction}_\n"
+                            f"• *Action Taken:* {tune_res.action_summary}\n"
+                            f"• *Updated Telemetry Targets:* {targets_str}\n"
+                            f"• *Purple-Team Validation:* {purple_summary}"
+                            f"{gh_summary}"
+                            f"{sub_warn_str}\n\n"
+                            f"```diff\n{tune_res.diff}\n```"
+                        )
+                    else:
+                        msg = f"❌ *Rule tuning failed for `{hunt_id}`:* {tune_res.error}"
+
+                    respond(text=msg)
+
+                self._run_hitl(
+                    f"tune {hunt_id}",
+                    _tune_work,
+                    report_error=lambda msg: respond(text=msg),
+                )
                 return
 
             respond(
@@ -2138,3 +2311,4 @@ class SlackBotService:
         if self._handler:
             self._handler.close()
             self._handler = None
+        self._hitl_executor.shutdown(wait=False, cancel_futures=True)
