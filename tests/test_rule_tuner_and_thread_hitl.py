@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -6,6 +7,13 @@ from slack_bolt import App, BoltRequest, BoltResponse
 from hecate_runner.config import Settings
 from hecate_runner.rule_tuner import RuleTuner
 from hecate_runner.slack_bot import SlackBotService
+
+
+def _drain_hitl(service: SlackBotService) -> None:
+    service._hitl_executor.shutdown(wait=True)
+    service._hitl_executor = ThreadPoolExecutor(
+        max_workers=2, thread_name_prefix="hecate-slack-hitl"
+    )
 
 BASE_SIGMA_RULE = """title: Suspicious Process Execution
 status: test
@@ -159,11 +167,13 @@ def test_slack_thread_message_listener_and_hitl(tmp_path: Path):
 
     # Execute thread message handler
     msg_listener.ack_function(body=body, say=say_mock)
+    _drain_hitl(service)
 
     assert say_mock.called
-    call_kwargs = say_mock.call_args[1]
-    assert call_kwargs["thread_ts"] == thread_ts
-    text = call_kwargs["text"]
+    texts = [c[1]["text"] for c in say_mock.call_args_list]
+    assert any("Tuning `H-0701`" in t for t in texts)
+    text = texts[-1]
+    assert say_mock.call_args_list[-1][1]["thread_ts"] == thread_ts
     assert "Sigma Rule Tuned & Re-Transpiled for `H-0701`" in text
     assert "Added exclusion filter" in text
     assert "```diff" in text
@@ -199,6 +209,7 @@ def test_slack_thread_message_explicit_hunt_id_in_text(tmp_path: Path):
     }
 
     msg_listener.ack_function(body=body, say=say_mock)
+    _drain_hitl(service)
 
     assert say_mock.called
     assert "Sigma Rule Tuned & Re-Transpiled for `H-0702`" in say_mock.call_args[1]["text"]
@@ -309,7 +320,10 @@ def test_slack_thread_message_autonomous_purple_and_github_sync(tmp_path: Path, 
         pr_url="https://github.com/example/repo/pull/42",
     )
     monkeypatch.setattr("hecate_runner.github_publisher.enqueue_hunt", lambda s, h: "queue_id")
-    monkeypatch.setattr("hecate_runner.github_publisher.sync_outbox", lambda s: [fake_result])
+    monkeypatch.setattr(
+        "hecate_runner.github_publisher.sync_outbox",
+        lambda s, max_items=20: [fake_result],
+    )
 
     msg_listener = _get_event_listener(mock_app, "message")
     say_mock = MagicMock()
@@ -323,6 +337,7 @@ def test_slack_thread_message_autonomous_purple_and_github_sync(tmp_path: Path, 
         }
     }
     msg_listener.ack_function(body=body, say=say_mock)
+    _drain_hitl(service)
 
     assert say_mock.called
     text = say_mock.call_args[1]["text"]
@@ -361,6 +376,7 @@ def test_slack_app_mention_handling(tmp_path: Path):
         }
     }
     mention_listener.ack_function(body=body, say=say_mock)
+    _drain_hitl(service)
 
     assert say_mock.called
     text = say_mock.call_args[1]["text"]
