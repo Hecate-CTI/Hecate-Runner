@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -186,11 +187,40 @@ def test_empty_ttl_force_probes_when_all_cooling_down(tmp_path: Path) -> None:
 def test_isolates_failing_sub_provider(tmp_path: Path) -> None:
     broken = _FakeProvider("misp", fail=True)
     rss = _FakeProvider("rss", [_item("rss", "rss-1")])
-    provider = MultiProvider(providers=[broken, rss], cursor_file=tmp_path / "cursor.json")
+    provider = MultiProvider(
+        providers=[broken, rss],
+        cursor_file=tmp_path / "cursor.json",
+        empty_ttl_sec=60.0,
+    )
 
     item = provider.next_item()
     assert item is not None
     assert item.content == "rss-1"
+    # Failed providers cool down so a stalled OTX/MISP is not retried every cycle.
+    assert provider._is_cooling_down("misp", now=time.time())
+
+
+def test_force_probe_caps_to_one_provider_per_cycle(tmp_path: Path) -> None:
+    calls = {"rss": 0, "otx": 0}
+
+    class CountingEmpty(_FakeProvider):
+        def next_item(self):  # type: ignore[no-untyped-def]
+            calls[self.name] += 1
+            return None
+
+    a = CountingEmpty("rss", [])
+    b = CountingEmpty("otx", [])
+    provider = MultiProvider(
+        providers=[a, b],
+        cursor_file=tmp_path / "cursor.json",
+        empty_ttl_sec=60.0,
+    )
+    assert provider.next_item() is None
+    assert calls == {"rss": 1, "otx": 1}
+    calls["rss"] = calls["otx"] = 0
+    # All cooling → only one forced probe this cycle.
+    assert provider.next_item() is None
+    assert calls["rss"] + calls["otx"] == 1
 
 
 # --- acknowledge ---------------------------------------------------------------

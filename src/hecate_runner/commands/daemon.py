@@ -8,6 +8,7 @@ import signal
 import sys
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, cast
 
@@ -22,6 +23,13 @@ from hecate_runner.work_locks import acquire_work_lock
 
 log = logging.getLogger(__name__)
 console = Console()
+
+
+def _seconds_until_next_utc_day(*, now: datetime | None = None) -> float:
+    """Seconds until the next UTC midnight (daily draft/research quota reset)."""
+    current = now.astimezone(UTC) if now is not None else datetime.now(UTC)
+    nxt = current.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    return max(1.0, (nxt - current).total_seconds())
 
 
 def _get_settings() -> Settings:
@@ -338,13 +346,20 @@ def daemon(
             elif result.outcome in ("empty", "queue_empty", "no_cti"):
                 log.info("CTI intake queue is idle. Sleeping for %ds...", effective_interval)
                 stop_event.wait(float(effective_interval))
-            elif result.outcome in ("quota_reached", "quota_exceeded"):
+            elif result.outcome in (
+                "quota_reached",
+                "quota_exceeded",
+                "research_quota_reached",
+            ):
+                # Draft/research quotas reset at UTC midnight. Sleep until then
+                # (interruptible) instead of waking every idle interval to no-op.
+                wait_sec = _seconds_until_next_utc_day()
                 log.warning(
-                    "Daily quota reached (%s). Waiting for next window (%ds)...",
-                    result.detail or "",
-                    effective_interval,
+                    "Daily quota reached (%s). Sleeping until next UTC day (~%ds)...",
+                    result.detail or result.outcome,
+                    int(wait_sec),
                 )
-                stop_event.wait(float(effective_interval))
+                stop_event.wait(float(wait_sec))
             elif result.outcome == "spacing_cooldown":
                 # Do not thrash every 60s when cooldown has hours remaining.
                 # Sleep until cooldown expires, polling at least every 15m (900s)

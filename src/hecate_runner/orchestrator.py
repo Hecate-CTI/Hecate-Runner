@@ -507,10 +507,14 @@ class Orchestrator(
             route = "no narrative -> research without web search -> indicator-only hypothesis"
         self.trail.step("route", "%s", route)
 
+        skip_research_quota = bool(item.metadata.get("reference_only")) or item.metadata.get(
+            "evidence_profile"
+        ) in {"vulnerability_template"}
         if (
             not sweep_inventory
             and self.settings.research_enabled
             and intel_has_narrative
+            and not skip_research_quota
             and not state.check_and_reserve_research(
                 self.settings.max_research_runs_per_day,
                 max_attempts=self.settings.max_research_attempts_per_day,
@@ -822,6 +826,23 @@ class Orchestrator(
             return None, [], None
 
         if not self.settings.research_enabled:
+            return None, [], None
+
+        # Reference-only templates were already parked at triage when enabled;
+        # if triage is off, still skip the expensive research LLM — drafts can
+        # proceed without burning a research quota slot on non-behavioral sources.
+        if item.metadata.get("reference_only") or item.metadata.get("evidence_profile") in {
+            "vulnerability_template",
+        }:
+            log.info(
+                "Skipping research for reference-only/%s item from %s",
+                item.metadata.get("evidence_profile") or "reference",
+                item.source,
+            )
+            self.trail.step(
+                "research",
+                "skipped: reference-only/capability template (no adversary-behavior research)",
+            )
             return None, [], None
 
         research_depth = self._research_depth_for_cycle(activation_gated=activation_gated)
