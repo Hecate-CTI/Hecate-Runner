@@ -321,3 +321,23 @@ def test_event_in_window_supports_event_time_fallback():
         "event_time": now.isoformat(),
     }
     assert DetectionVerifier._event_in_window(event, w_start, w_end)
+
+
+def test_offline_verifier_returns_error_on_unsupported_sigma():
+    detonation = make_sample_detonation(
+        telemetry=[
+            {"data_source": "process_creation", "Image": "/bin/sh", "ParentImage": "/bin/sh"}
+        ]
+    )
+    unsupported_rule = """title: Unsupported Fieldref
+logsource:
+  category: process_creation
+detection:
+  selection:
+    Image|fieldref: ParentImage
+  condition: selection
+"""
+    result = DetectionVerifier().verify_detonation(detonation, rule_yaml=unsupported_rule)
+    assert result.status == VerificationStatus.ERROR
+    assert result.rule_triggered is False
+    assert any("Sigma AST evaluation error:" in n for n in result.notes)

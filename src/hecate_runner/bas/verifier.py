@@ -364,6 +364,7 @@ class DetectionVerifier:
 
         # 4. Evaluate Detection Rule Triggering
         # Path A: In-memory AST evaluation against emulated events using SigmaEvaluator
+        evaluator_rejected = False
         if rule_yaml and events_to_evaluate:
             try:
                 from hecate_agent.core.sigma_evaluator import SigmaEvaluator
@@ -371,6 +372,7 @@ class DetectionVerifier:
                 eval_report = SigmaEvaluator.evaluate_rule(rule_yaml, events_to_evaluate, [])
                 eval_errors = list(getattr(eval_report, "errors", None) or [])
                 if eval_errors:
+                    evaluator_rejected = True
                     notes.append(
                         f"Sigma AST evaluation error: {'; '.join(str(err) for err in eval_errors)}"
                     )
@@ -389,6 +391,7 @@ class DetectionVerifier:
                         f"Sigma AST evaluator matched {matched_count} true positive event(s)."
                     )
             except Exception as eval_exc:
+                evaluator_rejected = True
                 notes.append(f"Sigma AST evaluation error: {eval_exc}")
 
         query_latency_sec: float | None = None
@@ -443,7 +446,11 @@ class DetectionVerifier:
                 notes.append(f"SIEM query failed: {last_err}")
 
         # 5. Determine Final Verification Status
-        if rule_triggered:
+        live_siem_path = (not simulation) and bool(self.query_provider and candidate_query)
+        if evaluator_rejected and not rule_triggered and not live_siem_path:
+            # Unsupported/broken Sigma is not a detection miss when Path A is authoritative.
+            status = VerificationStatus.ERROR
+        elif rule_triggered:
             status = (
                 VerificationStatus.SIMULATION_MATCH
                 if simulation
