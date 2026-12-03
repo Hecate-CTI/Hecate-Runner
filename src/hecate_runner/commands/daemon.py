@@ -8,7 +8,6 @@ import signal
 import sys
 import threading
 import time
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, cast
 
@@ -19,17 +18,11 @@ from rich.panel import Panel
 
 from hecate_runner.config import Settings
 from hecate_runner.orchestrator import RunResult
+from hecate_runner.state import seconds_until_next_utc_day as _seconds_until_next_utc_day
 from hecate_runner.work_locks import acquire_work_lock
 
 log = logging.getLogger(__name__)
 console = Console()
-
-
-def _seconds_until_next_utc_day(*, now: datetime | None = None) -> float:
-    """Seconds until the next UTC midnight (daily draft/research quota reset)."""
-    current = now.astimezone(UTC) if now is not None else datetime.now(UTC)
-    nxt = current.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-    return max(1.0, (nxt - current).total_seconds())
 
 
 def _get_settings() -> Settings:

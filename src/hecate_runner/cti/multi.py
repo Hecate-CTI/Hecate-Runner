@@ -282,6 +282,8 @@ class MultiProvider(CTIProvider):
             )
             return
         provider.acknowledge(item)
+        if self._deferred_until.pop(provider.name, None) is not None:
+            self._save_deferred()
         self._advance_rotation_past(provider.name)
 
     def defer(self, item: CTIItem, cooldown_sec: float = 300.0) -> None:

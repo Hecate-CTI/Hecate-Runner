@@ -7,12 +7,19 @@ import json
 import logging
 import os
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from hecate_agent.core.atomic_write import atomic_write_text
 
 log = logging.getLogger(__name__)
+
+
+def seconds_until_next_utc_day(*, now: datetime | None = None) -> float:
+    """Seconds until the next UTC midnight (daily quota reset)."""
+    current = now.astimezone(UTC) if now is not None else datetime.now(UTC)
+    nxt = current.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    return max(1.0, (nxt - current).total_seconds())
 
 
 def diagnose_state_file_access(path: Path) -> str | None:

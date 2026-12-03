@@ -31,6 +31,7 @@ import contextlib
 import re
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from hecate_runner.cti import CTIItem
 
@@ -116,6 +117,11 @@ _COMMENTARY_TITLE_PATTERNS = (
     ),
     re.compile(
         r"\b(?:best practices for|top \d+ (?:tips|ways|strategies)|security checklist)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:state of (?:cloud|application|ai|container|cyber) security|"
+        r"threat landscape report|year in review|predictions for 20\d\d|what we're reading)\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -257,6 +263,26 @@ def _uses_synthetic_fallback_technique(item: CTIItem) -> bool:
     )
 
 
+def _strip_same_host_urls(text: str, item: CTIItem) -> str:
+    """Remove self-referential blog/feed links without hiding third-party C2 URLs."""
+    source_hosts = {
+        urlsplit(str(raw)).netloc.lower()
+        for raw in (item.source_url, item.metadata.get("link"), item.metadata.get("feed_url"))
+        if raw
+    }
+    source_hosts.discard("")
+    if not source_hosts:
+        return text
+    return _URL_RE.sub(
+        lambda m: (
+            ""
+            if urlsplit(m.group(0).rstrip(").,;\"'")).netloc.lower() in source_hosts
+            else m.group(0)
+        ),
+        text,
+    )
+
+
 def _scannable_prose_body(item: CTIItem) -> str:
     """Strip feed wrapper headers (and synthetic fallback footer) before prose checks."""
     text = item.content or ""
@@ -264,6 +290,7 @@ def _scannable_prose_body(item: CTIItem) -> str:
     text = _EXEC_SUMMARY_PREFIX_RE.sub("", text)
     if _uses_synthetic_fallback_technique(item):
         text = _ATTACK_TECHNIQUES_LINE_RE.sub("", text)
+    text = _strip_same_host_urls(text, item)
     return text.strip()
 
 
@@ -294,7 +321,8 @@ def topic_without_intrusion(item: CTIItem) -> str:
     an essay that has nothing to detect.
     """
     words = re.findall(r"[A-Za-z0-9']+", _scannable_prose_body(item))
-    if len(words) < _MIN_TOPIC_WORDS or _has_specific_intrusion(item):
+    min_words = 20 if _uses_synthetic_fallback_technique(item) else _MIN_TOPIC_WORDS
+    if len(words) < min_words or _has_specific_intrusion(item):
         return ""
     return "topic prose names no intrusion, exploit procedure, or indicator"
 

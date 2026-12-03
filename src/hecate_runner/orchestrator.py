@@ -76,7 +76,7 @@ from hecate_runner.orchestrator_validation import (
     run_purple_team_validation,
 )
 from hecate_runner.parked_store import park, prune_parked
-from hecate_runner.state import OrchestratorState
+from hecate_runner.state import OrchestratorState, seconds_until_next_utc_day
 from hecate_runner.trail import CycleTrail, clip, listing
 
 log = logging.getLogger(__name__)
@@ -465,6 +465,16 @@ class Orchestrator(
         if not dry_run and quota_limit < 900000:
             spaced, elapsed = spacing_fn(effective_spacing)
             if not spaced:
+                remaining_sec = max(0.0, (effective_spacing - elapsed) * 3600.0)
+                if is_sweep:
+                    today = datetime.now(UTC).strftime("%Y-%m-%d")
+                    effective_drafts = (
+                        0 if (state.date and state.date != today) else state.drafts_today
+                    )
+                    if effective_drafts < self.settings.max_drafts_per_day:
+                        defer = getattr(self.cti, "defer", None)
+                        if callable(defer):
+                            defer(item, cooldown_sec=min(86400.0, max(60.0, remaining_sec)))
                 log.info(
                     "Spacing cooldown active for %s: last %s was %.1fh ago (min spacing: %.1fh). Leaving CTI in queue.",
                     track,
@@ -480,7 +490,6 @@ class Orchestrator(
                     elapsed,
                     effective_spacing,
                 )
-                remaining_sec = max(0.0, (effective_spacing - elapsed) * 3600.0)
                 return RunResult(
                     outcome="spacing_cooldown",
                     detail=f"{elapsed:.1f}h/{effective_spacing:.1f}h",
@@ -490,12 +499,15 @@ class Orchestrator(
 
         if not reserve_fn(quota_limit):
             if is_sweep:
-                # Defer sweep-only feeds when behavioral draft budget remains so
-                # raw hash queues do not starve narrative CTI behind them.
+                # Defer sweep-only feeds until UTC midnight when behavioral draft
+                # budget remains so raw hash queues do not starve narrative CTI.
                 if state.drafts_today < self.settings.max_drafts_per_day:
                     defer = getattr(self.cti, "defer", None)
                     if callable(defer):
-                        defer(item)
+                        defer(
+                            item,
+                            cooldown_sec=min(86400.0, max(300.0, seconds_until_next_utc_day())),
+                        )
                 log.warning(
                     "Daily indicator sweep quota reached (%d/%d). Deferring sweep item.",
                     state.sweeps_today,
@@ -1535,6 +1547,7 @@ class Orchestrator(
     def _run_body(self, state: OrchestratorState, *, dry_run: bool) -> RunResult:
         """Execute one orchestrator cycle through its modular pipeline stages."""
         self._reset_cycle_context()
+        self._reserved_quota_kind = "none"
         with self.metrics.measure("cti_intake"):
             item, skipped, parked_count = self._next_actionable_item()
         if item is None:
