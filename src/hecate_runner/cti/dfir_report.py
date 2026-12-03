@@ -199,9 +199,12 @@ class DfirReportProvider(CTIProvider):
         if not identifiers:
             log.warning("Cannot acknowledge DFIR Report item without entry identifiers (%r)", item)
             return
-        cursor = DfirReportCursorState.load(self.cursor_file)
-        cursor.advance(identifiers)
-        cursor.save(self.cursor_file)
+        from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+        with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+            cursor = DfirReportCursorState.load(self.cursor_file)
+            cursor.advance(identifiers)
+            cursor.save(self.cursor_file)
 
     def _fetch_entries(self) -> list[dict[str, Any]]:
         try:

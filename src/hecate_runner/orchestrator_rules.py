@@ -806,8 +806,16 @@ class OrchestratorRulesMixin:
             )
             return []
 
+        from hecate_runner.work_locks import siem_mutate_lock
+
+        workspace = getattr(self.settings, "hecate_workspace", None)
+        lock_ctx = (
+            siem_mutate_lock(workspace, dry_run=is_dry_run)
+            if workspace is not None
+            else siem_mutate_lock(out_dir.parent.parent, dry_run=True)
+        )
         skipped_unconfigured = 0
-        with get_query_deployer() as deployer:
+        with lock_ctx, get_query_deployer() as deployer:
             for rule in rules:
                 r_yaml = rule.get("rule_yaml")
                 title = str(rule.get("title") or req.hunt_id)

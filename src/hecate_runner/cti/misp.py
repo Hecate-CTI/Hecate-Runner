@@ -263,9 +263,12 @@ class MispProvider(CTIProvider):
         if not event_uuid or not event_timestamp:
             log.warning("Cannot advance MISP cursor: item missing event metadata (%r)", item)
             return
-        cursor = MispCursorState.load(self.cursor_file)
-        cursor.advance(event_timestamp, event_uuid)
-        cursor.save(self.cursor_file)
+        from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+        with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+            cursor = MispCursorState.load(self.cursor_file)
+            cursor.advance(event_timestamp, event_uuid)
+            cursor.save(self.cursor_file)
 
     # --- Internal --------------------------------------------------------------
 

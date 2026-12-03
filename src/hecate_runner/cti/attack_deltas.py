@@ -264,6 +264,9 @@ class AttackDeltaProvider(CTIProvider):
             raise
 
     def acknowledge(self, item: CTIItem) -> None:
-        state = json.loads(self.cursor_file.read_text(encoding="utf-8"))
-        state["pending"] = [v for v in state["pending"] if v != item.metadata["delta"]]
-        self.save(state)
+        from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+        with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+            state = json.loads(self.cursor_file.read_text(encoding="utf-8"))
+            state["pending"] = [v for v in state["pending"] if v != item.metadata["delta"]]
+            self.save(state)

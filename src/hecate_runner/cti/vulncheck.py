@@ -217,9 +217,12 @@ class VulnCheckProvider(CTIProvider):
         if not cve:
             log.warning("Cannot acknowledge VulnCheck item without CVE identifier (%r)", item)
             return
-        cursor = VulnCheckCursorState.load(self.cursor_file)
-        cursor.advance(str(cve), date_added)
-        cursor.save(self.cursor_file)
+        from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+        with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+            cursor = VulnCheckCursorState.load(self.cursor_file)
+            cursor.advance(str(cve), date_added)
+            cursor.save(self.cursor_file)
 
     def _fetch_kev_items(self) -> list[dict[str, Any]]:
         try:

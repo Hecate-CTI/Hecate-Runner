@@ -211,9 +211,12 @@ class FirstOrgProvider(CTIProvider):
         cve = str(item.metadata.get("cve") or "")
         date = str(item.metadata.get("date") or "")
         if cve:
-            cursor = FirstOrgCursorState.load(self.cursor_file)
-            cursor.advance(cve, date)
-            cursor.save(self.cursor_file)
+            from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+            with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+                cursor = FirstOrgCursorState.load(self.cursor_file)
+                cursor.advance(cve, date)
+                cursor.save(self.cursor_file)
 
     def _format_content(
         self,

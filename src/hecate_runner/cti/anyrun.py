@@ -250,11 +250,14 @@ class AnyRunProvider(CTIProvider):
             or item.identifier
         )
         if item_id:
-            cursor = AnyRunCursorState.load(self.cursor_file)
-            cursor.advance(item_id)
-            if url := item.metadata.get("url"):
-                cursor.advance(str(url))
-            cursor.save(self.cursor_file)
+            from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+            with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+                cursor = AnyRunCursorState.load(self.cursor_file)
+                cursor.advance(item_id)
+                if url := item.metadata.get("url"):
+                    cursor.advance(str(url))
+                cursor.save(self.cursor_file)
 
     def _format_task_content(self, task: dict[str, Any]) -> str:
         task_id = str(task.get("task_id") or task.get("id") or "")
