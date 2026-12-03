@@ -74,6 +74,7 @@ class TestStatusCommand:
         assert result.exit_code == 0
         assert "hecate-runner status" in result.stdout
         assert "Drafts today" in result.stdout
+        assert "Indicator sweeps today" in result.stdout
         assert "0 / 4" in result.stdout
         assert "(never)" in result.stdout
 
@@ -85,8 +86,33 @@ class TestStatusCommand:
         assert data["version"] == "0.1.0"
         assert data["drafts_today"] == 0
         assert data["max_drafts_per_day"] == 4
+        assert data["sweeps_today"] == 0
+        assert "max_indicator_sweeps_per_day" in data
+        assert data["total_sweeps_ever"] == 0
         assert "hecate_workspace" in data
         assert "cti_provider" in data
+
+    def test_status_reflects_sweep_counters(
+        self, cli_env: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import UTC, datetime
+
+        from hecate_runner.state import OrchestratorState
+
+        monkeypatch.setenv("HECATE_RUNNER_MAX_INDICATOR_SWEEPS_PER_DAY", "7")
+        state_path = workspace / ".orchestrator_state.json"
+        OrchestratorState(
+            date=datetime.now(UTC).strftime("%Y-%m-%d"),
+            sweeps_today=2,
+            total_sweeps_ever=11,
+        ).save(state_path)
+
+        result = runner.invoke(app, ["status", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.stdout)
+        assert data["sweeps_today"] == 2
+        assert data["max_indicator_sweeps_per_day"] == 7
+        assert data["total_sweeps_ever"] == 11
 
 
 class TestConfigCommand:
