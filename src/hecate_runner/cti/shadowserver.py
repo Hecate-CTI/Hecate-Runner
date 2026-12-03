@@ -114,9 +114,12 @@ class ShadowserverProvider(CTIProvider):
         if not event_id:
             log.warning("Cannot acknowledge Shadowserver item without event_id (%r)", item)
             return
-        cursor = ShadowserverCursorState.load(self.cursor_file)
-        cursor.advance(str(event_id))
-        cursor.save(self.cursor_file)
+        from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+        with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+            cursor = ShadowserverCursorState.load(self.cursor_file)
+            cursor.advance(str(event_id))
+            cursor.save(self.cursor_file)
 
     def _fetch_recent_events(self) -> list[dict[str, Any]]:
         url = f"{self.base_url}/reports/list"

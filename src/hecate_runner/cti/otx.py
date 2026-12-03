@@ -157,9 +157,12 @@ class OtxProvider(CTIProvider):
         if not pulse_id or not pulse_modified:
             log.warning("Cannot advance OTX cursor: item missing pulse metadata (%r)", item)
             return
-        cursor = OtxCursorState.load(self.cursor_file)
-        cursor.advance(pulse_modified, pulse_id)
-        cursor.save(self.cursor_file)
+        from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+        with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+            cursor = OtxCursorState.load(self.cursor_file)
+            cursor.advance(pulse_modified, pulse_id)
+            cursor.save(self.cursor_file)
 
     # --- Internal --------------------------------------------------------------
 

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
+from hecate_agent.core.atomic_write import atomic_write_text
 
 from hecate_runner.config import Settings
 from hecate_runner.slack_blocks import (
@@ -31,6 +32,7 @@ from hecate_runner.slack_blocks import (
     build_threat_intel_digest_card,
     defang_ioc,
 )
+from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
 
 if TYPE_CHECKING:
     from hecate_runner.cti.base import CTIItem
@@ -65,30 +67,34 @@ class SlackNotificationRouter:
         if not cache_file.exists():
             return False
         try:
-            data = json.loads(cache_file.read_text(encoding="utf-8"))
-            return item_key in data.get("notified_keys", [])
+            with exclusive_file_lock(lock_path_for(cache_file), blocking=True):
+                if not cache_file.exists():
+                    return False
+                data = json.loads(cache_file.read_text(encoding="utf-8"))
+                return item_key in data.get("notified_keys", [])
         except Exception:
             return False
 
     def record_notified(self, item_key: str) -> None:
-        """Record that item_key has been notified to Slack."""
+        """Record that item_key has been notified to Slack using locked atomic RMW."""
         cache_file = self._notified_cache_path
-        notified: list[str] = []
-        if cache_file.exists():
-            try:
-                data = json.loads(cache_file.read_text(encoding="utf-8"))
-                notified = data.get("notified_keys", [])
-            except Exception:
-                notified = []
-        if item_key not in notified:
-            notified.append(item_key)
-            if len(notified) > 1000:
-                notified = notified[-1000:]
-            try:
-                cache_file.parent.mkdir(parents=True, exist_ok=True)
-                cache_file.write_text(json.dumps({"notified_keys": notified}), encoding="utf-8")
-            except Exception as exc:
-                log.warning("Could not persist slack_notified_cti.json: %s", exc)
+        try:
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            with exclusive_file_lock(lock_path_for(cache_file), blocking=True):
+                notified: list[str] = []
+                if cache_file.exists():
+                    try:
+                        data = json.loads(cache_file.read_text(encoding="utf-8"))
+                        notified = list(data.get("notified_keys", []))
+                    except Exception:
+                        notified = []
+                if item_key not in notified:
+                    notified.append(item_key)
+                    if len(notified) > 1000:
+                        notified = notified[-1000:]
+                    atomic_write_text(cache_file, json.dumps({"notified_keys": notified}))
+        except Exception as exc:
+            log.warning("Could not persist slack_notified_cti.json: %s", exc)
 
     @property
     def is_configured(self) -> bool:

@@ -12,6 +12,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
+import time
+from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -198,8 +201,10 @@ def deploy_queries_for_hunt(
 
     from hecate_agent.api import deploy_transpiled_query, get_query_deployer
 
+    from hecate_runner.work_locks import siem_mutate_lock
+
     results: list[dict[str, Any]] = []
-    with get_query_deployer() as deployer:
+    with siem_mutate_lock(Path(workspace), dry_run=dry_run), get_query_deployer() as deployer:
         for q_file, tgt, title, q_text in entries:
             res = deploy_transpiled_query(
                 target=tgt,
@@ -239,38 +244,41 @@ def undeploy_queries_for_hunt(
 
     from hecate_agent.api import get_query_deployer, undeploy_transpiled_query
 
+    from hecate_runner.work_locks import siem_mutate_lock
+
     results: list[dict[str, Any]] = []
-    with get_query_deployer() as deployer:
-        for q_file, tgt, title, q_text in entries:
-            res = undeploy_transpiled_query(
-                target=tgt,
-                hunt_id=hunt_id,
-                title=title,
-                query=q_text,
-                dry_run=dry_run,
-                deployer=deployer,
-            )
-            results.append(
-                {
-                    "file": q_file.name,
-                    "target": tgt,
-                    "status": res.get("status"),
-                    "ok": res.get("ok", False),
-                    "remote_id": res.get("remote_id"),
-                    "detail": res.get("detail", ""),
-                    "request_summary": res.get("request_summary", {}),
-                }
-            )
+    with siem_mutate_lock(Path(workspace), dry_run=dry_run):
+        with get_query_deployer() as deployer:
+            for q_file, tgt, title, q_text in entries:
+                res = undeploy_transpiled_query(
+                    target=tgt,
+                    hunt_id=hunt_id,
+                    title=title,
+                    query=q_text,
+                    dry_run=dry_run,
+                    deployer=deployer,
+                )
+                results.append(
+                    {
+                        "file": q_file.name,
+                        "target": tgt,
+                        "status": res.get("status"),
+                        "ok": res.get("ok", False),
+                        "remote_id": res.get("remote_id"),
+                        "detail": res.get("detail", ""),
+                        "request_summary": res.get("request_summary", {}),
+                    }
+                )
 
-    # Live undeploy does not touch local query files; drop the hunt's watermark so
-    # audit-siem cannot reuse a stale in_sync cache for remotes that are now gone.
-    if not dry_run and any(r.get("ok") for r in results):
-        try:
-            from hecate_runner.siem_drift import invalidate_hunt_drift_watermark
+        # Live undeploy does not touch local query files; drop the hunt's watermark so
+        # audit-siem cannot reuse a stale in_sync cache for remotes that are now gone.
+        if not dry_run and any(r.get("ok") for r in results):
+            try:
+                from hecate_runner.siem_drift import invalidate_hunt_drift_watermark
 
-            invalidate_hunt_drift_watermark(workspace, hunt_id)
-        except Exception as exc:
-            log.warning("Could not invalidate drift watermark for %s: %s", hunt_id, exc)
+                invalidate_hunt_drift_watermark(workspace, hunt_id)
+            except Exception as exc:
+                log.warning("Could not invalidate drift watermark for %s: %s", hunt_id, exc)
 
     return results
 
@@ -713,12 +721,16 @@ def execute_adhoc_hunt(
 class SlackBotService:
     """Manages Slack Socket Mode event handlers, interactive actions, and commands."""
 
+    _THREAD_HUNT_TTL_SEC = 72.0 * 3600.0
+    _THREAD_HUNT_MAX_ENTRIES = 500
+
     def __init__(self, settings: Settings | None = None, app: Any = None):
         self.settings = settings or Settings()
         self.authorizer = SlackAuthorizer.from_settings(self.settings)
         self._app = app
         self._handler: Any = None
-        self._thread_hunt_map: dict[str, str] = {}
+        self._thread_map_lock = threading.Lock()
+        self._thread_hunt_map: OrderedDict[str, tuple[str, float]] = OrderedDict()
         self._hitl_executor = ThreadPoolExecutor(
             max_workers=2, thread_name_prefix="hecate-slack-hitl"
         )
@@ -729,9 +741,35 @@ class SlackBotService:
         if self._app is not None:
             self._register_handlers()
 
+    def _prune_thread_hunt_map_locked(self, now: float) -> None:
+        cutoff = now - self._THREAD_HUNT_TTL_SEC
+        expired = [ts for ts, (_hid, seen_at) in self._thread_hunt_map.items() if seen_at < cutoff]
+        for ts in expired:
+            self._thread_hunt_map.pop(ts, None)
+        while len(self._thread_hunt_map) > self._THREAD_HUNT_MAX_ENTRIES:
+            self._thread_hunt_map.popitem(last=False)
+
+    def _lookup_thread_hunt(self, thread_ts: str) -> str | None:
+        if not thread_ts:
+            return None
+        now = time.monotonic()
+        with self._thread_map_lock:
+            self._prune_thread_hunt_map_locked(now)
+            entry = self._thread_hunt_map.get(thread_ts)
+            if entry is None:
+                return None
+            self._thread_hunt_map.move_to_end(thread_ts)
+            return entry[0]
+
     def register_thread_hunt(self, thread_ts: str, hunt_id: str) -> None:
         """Register a notification thread timestamp to its associated hunt ID."""
-        self._thread_hunt_map[thread_ts] = hunt_id
+        if not thread_ts or not hunt_id:
+            return
+        now = time.monotonic()
+        with self._thread_map_lock:
+            self._prune_thread_hunt_map_locked(now)
+            self._thread_hunt_map[thread_ts] = (hunt_id, now)
+            self._thread_hunt_map.move_to_end(thread_ts)
 
     def _run_hitl(
         self,
@@ -2146,7 +2184,7 @@ class SlackBotService:
             )
 
             # Resolve hunt ID
-            hunt_id = self._thread_hunt_map.get(thread_ts)
+            hunt_id = self._lookup_thread_hunt(thread_ts)
             if not hunt_id:
                 h_match = re.search(r"(?i)\b((?:H|HNT)-[A-Z0-9_-]+)\b", text)
                 if h_match:
@@ -2162,7 +2200,7 @@ class SlackBotService:
                         h_match = re.search(r"(?i)\b((?:H|HNT)-[A-Z0-9_-]+)\b", parent_text)
                         if h_match:
                             hunt_id = h_match.group(1).upper()
-                            self._thread_hunt_map[thread_ts] = hunt_id
+                            self.register_thread_hunt(thread_ts, hunt_id)
                 except Exception as c_err:
                     log.debug("Thread parent lookup failed: %s", c_err)
 

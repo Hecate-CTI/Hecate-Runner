@@ -416,9 +416,12 @@ class OpenCTIProvider(CTIProvider):
     def acknowledge(self, item: CTIItem) -> None:
         rep_id = str(item.metadata.get("report_id") or item.identifier)
         if rep_id:
-            cursor = OpenCTICursorState.load(self.cursor_file)
-            cursor.advance(rep_id)
-            cursor.save(self.cursor_file)
+            from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+            with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+                cursor = OpenCTICursorState.load(self.cursor_file)
+                cursor.advance(rep_id)
+                cursor.save(self.cursor_file)
 
     def _format_report(
         self,

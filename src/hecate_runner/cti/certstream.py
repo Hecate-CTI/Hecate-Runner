@@ -67,16 +67,16 @@ class CertStreamCursorState:
             return cls()
 
     def record_domain(self, domain: str, path: Path) -> None:
-        clean = domain.strip().lower()
-        if clean and clean not in self.seen_domains:
-            self.seen_domains.append(clean)
-            if len(self.seen_domains) > self.max_history:
-                self.seen_domains = self.seen_domains[-self.max_history :]
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                atomic_write_text(path, self.to_json())
-            except Exception as e:
-                log.warning("Failed to save CertStream cursor state: %s", e)
+        from hecate_runner.work_locks import record_seen_token_locked
+
+        try:
+            seen = record_seen_token_locked(
+                path, "seen_domains", domain, max_history=self.max_history, lowercase=True
+            )
+            if seen:
+                self.seen_domains = seen
+        except Exception as e:
+            log.warning("Failed to save CertStream cursor state: %s", e)
 
 
 class CertStreamProvider(CTIProvider):

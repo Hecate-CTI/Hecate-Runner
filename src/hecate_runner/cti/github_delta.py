@@ -165,7 +165,10 @@ class GitHubDeltaProvider(CTIProvider):
         self.save(state)
 
     def acknowledge(self, item: CTIItem) -> None:
-        self.consume(self.load(), item.metadata["delta_path"], item.metadata["delta_blob"])
+        from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+        with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+            self.consume(self.load(), item.metadata["delta_path"], item.metadata["delta_blob"])
 
     def reject(self, path: str, revision: str, reason: str) -> None:
         """Retain bounded intake decisions so intentional filters are explainable."""

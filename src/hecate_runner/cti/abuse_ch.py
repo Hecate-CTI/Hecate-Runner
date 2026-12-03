@@ -200,10 +200,13 @@ class AbuseChProvider(CTIProvider):
         if not self._items or self._items[0].identifier != item.identifier:
             return
 
-        self._items.pop(0)
-        cursor = AbuseChCursorState.from_file(self.cursor_file)
-        item_id = int(item.identifier)
-        if item_id > cursor.last_id:
-            cursor.last_id = item_id
+        from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
 
-        cursor.save(self.cursor_file)
+        self._items.pop(0)
+        with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+            cursor = AbuseChCursorState.from_file(self.cursor_file)
+            item_id = int(item.identifier)
+            if item_id > cursor.last_id:
+                cursor.last_id = item_id
+
+            cursor.save(self.cursor_file)

@@ -139,9 +139,12 @@ class CensysC2Provider(CTIProvider):
         if not endpoint:
             log.warning("Cannot acknowledge Censys item without endpoint identifier (%r)", item)
             return
-        cursor = CensysCursorState.load(self.cursor_file)
-        cursor.advance(str(endpoint))
-        cursor.save(self.cursor_file)
+        from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+        with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+            cursor = CensysCursorState.load(self.cursor_file)
+            cursor.advance(str(endpoint))
+            cursor.save(self.cursor_file)
 
     def _search_c2_hosts(self) -> list[dict[str, Any]]:
         is_v3_platform = "platform.censys.io" in self.base_url or "/query" in self.base_url

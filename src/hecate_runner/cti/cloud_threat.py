@@ -174,9 +174,12 @@ class CloudThreatProvider(CTIProvider):
         if not link:
             log.warning("Cannot acknowledge cloud threat item without link (%r)", item)
             return
-        cursor = CloudThreatCursorState.load(self.cursor_file)
-        cursor.advance(str(link))
-        cursor.save(self.cursor_file)
+        from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+        with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+            cursor = CloudThreatCursorState.load(self.cursor_file)
+            cursor.advance(str(link))
+            cursor.save(self.cursor_file)
 
     def _fetch_feed(self, url: str) -> str:
         try:

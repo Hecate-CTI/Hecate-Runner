@@ -56,16 +56,27 @@ class CisaAdvisoryProvider(GitHubDeltaProvider):
                         + ":"
                         + str(entry.get("updated") or entry.get("published") or "")
                     )
-                baseline = "seen" not in state
-                seen = state.get("seen", [])
-                state.update(
-                    checked=time.time(),
-                    seen=seen,
-                    pending=[] if baseline else [e for e in entries if e["_hecate_id"] not in seen],
-                )
-                if baseline:
-                    state["seen"] = [e["_hecate_id"] for e in entries]
-                atomic_write_text(feed_cursor, json.dumps(state))
+                from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+                with exclusive_file_lock(lock_path_for(feed_cursor), blocking=True):
+                    latest = (
+                        json.loads(feed_cursor.read_text(encoding="utf-8"))
+                        if feed_cursor.exists()
+                        else {}
+                    )
+                    baseline = "seen" not in latest
+                    seen = latest.get("seen", [])
+                    latest.update(
+                        checked=time.time(),
+                        seen=seen,
+                        pending=[]
+                        if baseline
+                        else [e for e in entries if e["_hecate_id"] not in seen],
+                    )
+                    if baseline:
+                        latest["seen"] = [e["_hecate_id"] for e in entries]
+                    state = latest
+                    atomic_write_text(feed_cursor, json.dumps(latest))
                 record_health(
                     self.workspace,
                     "cisa_narrative",
@@ -108,13 +119,16 @@ class CisaAdvisoryProvider(GitHubDeltaProvider):
     def acknowledge(self, item: CTIItem) -> None:
         if not item.metadata.get("cisa_feed"):
             return super().acknowledge(item)
+        from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
         cursor = self.workspace / ".cursors" / "cisa_narrative_feed.json"
-        state = json.loads(cursor.read_text(encoding="utf-8"))
-        state["seen"] = list(dict.fromkeys([*state.get("seen", []), item.identifier]))[-1000:]
-        state["pending"] = [
-            e for e in state.get("pending", []) if e["_hecate_id"] != item.identifier
-        ]
-        atomic_write_text(cursor, json.dumps(state))
+        with exclusive_file_lock(lock_path_for(cursor), blocking=True):
+            state = json.loads(cursor.read_text(encoding="utf-8"))
+            state["seen"] = list(dict.fromkeys([*state.get("seen", []), item.identifier]))[-1000:]
+            state["pending"] = [
+                e for e in state.get("pending", []) if e["_hecate_id"] != item.identifier
+            ]
+            atomic_write_text(cursor, json.dumps(state))
 
     def build_item(self, data: dict[str, Any], raw: str, path: str, revision: str) -> CTIItem:
         doc = data["document"]

@@ -349,88 +349,91 @@ def reconcile_hunt_queries(
 
         assert_live_deploy_allowed(workspace, hunt_id)
 
-    # First discover current sync status unless forcing complete re-deploy
-    current_sync = sync_queries_for_hunt(workspace, hunt_id, dry_run=dry_run, target=target)
-    sync_map = {f"{item['file']}:{item['target']}": item for item in current_sync}
+    from hecate_runner.work_locks import siem_mutate_lock
 
-    reconciliation_results: list[dict[str, Any]] = []
-    filter_configured = (
-        not dry_run and target is None and should_filter_wildcard_targets(role="write")
-    )
+    with siem_mutate_lock(workspace, dry_run=dry_run):
+        # Discover current sync status under lock before deciding which queries need push.
+        current_sync = sync_queries_for_hunt(workspace, hunt_id, dry_run=dry_run, target=target)
+        sync_map = {f"{item['file']}:{item['target']}": item for item in current_sync}
 
-    with get_query_deployer() as deployer:
-        for q_file in sorted(query_dir.iterdir()):
-            tgt = QUERY_TARGET_BY_SUFFIX.get(q_file.suffix.lower())
-            if not tgt:
-                continue
-            if target and target.lower() != tgt.lower():
-                continue
-            if filter_configured and not target_has_credentials(tgt, role="write"):
-                continue
+        reconciliation_results: list[dict[str, Any]] = []
+        filter_configured = (
+            not dry_run and target is None and should_filter_wildcard_targets(role="write")
+        )
 
-            key = f"{q_file.name}:{tgt}"
-            current = sync_map.get(key)
-            prev_status = current.get("status") if current else "unknown"
+        with get_query_deployer() as deployer:
+            for q_file in sorted(query_dir.iterdir()):
+                tgt = QUERY_TARGET_BY_SUFFIX.get(q_file.suffix.lower())
+                if not tgt:
+                    continue
+                if target and target.lower() != tgt.lower():
+                    continue
+                if filter_configured and not target_has_credentials(tgt, role="write"):
+                    continue
 
-            # Only reconcile if drifted, missing, or force is requested
-            if not force and prev_status in {"in_sync", "dry_run", "decommissioned"}:
-                continue
+                key = f"{q_file.name}:{tgt}"
+                current = sync_map.get(key)
+                prev_status = current.get("status") if current else "unknown"
 
-            q_text = read_artifact(q_file, workspace).strip()
-            title = q_file.stem.replace("__", " - ").replace("_", " ").title()
+                # Only reconcile if drifted, missing, or force is requested
+                if not force and prev_status in {"in_sync", "dry_run", "decommissioned"}:
+                    continue
 
-            # Deploy git-authoritative query
-            deploy_res = deploy_transpiled_query(
-                target=tgt,
-                query=q_text,
-                hunt_id=hunt_id,
-                title=title,
-                dry_run=dry_run,
-                deployer=deployer,
-            )
+                q_text = read_artifact(q_file, workspace).strip()
+                title = q_file.stem.replace("__", " - ").replace("_", " ").title()
 
-            remote_id = deploy_res.get("remote_id")
-            post_status = "in_sync" if dry_run else "reconciled"
-            detail = deploy_res.get("detail", "")
-            ok = deploy_res.get("ok", False)
-
-            if not dry_run and ok:
-                # Re-verify sync status live
-                sync_check = sync_transpiled_query(
+                # Deploy git-authoritative query
+                deploy_res = deploy_transpiled_query(
                     target=tgt,
                     query=q_text,
                     hunt_id=hunt_id,
                     title=title,
-                    dry_run=False,
+                    dry_run=dry_run,
                     deployer=deployer,
                 )
-                post_status = sync_check.get("status", "in_sync")
-                if sync_check.get("ok"):
-                    detail = f"Successfully reconciled and verified in sync with {tgt}"
 
-            rec_outcome = {
-                "file": q_file.name,
-                "target": tgt,
-                "remote_id": remote_id,
-                "previous_status": prev_status,
-                "status": post_status,
-                "ok": ok and (post_status in {"in_sync", "dry_run", "reconciled"}),
-                "detail": detail,
-                "request_summary": deploy_res.get("request_summary", {}),
-            }
-            reconciliation_results.append(rec_outcome)
+                remote_id = deploy_res.get("remote_id")
+                post_status = "in_sync" if dry_run else "reconciled"
+                detail = deploy_res.get("detail", "")
+                ok = deploy_res.get("ok", False)
 
-            if not dry_run:
-                try:
-                    record_reconciliation_event(
-                        workspace=workspace,
+                if not dry_run and ok:
+                    # Re-verify sync status live
+                    sync_check = sync_transpiled_query(
+                        target=tgt,
+                        query=q_text,
                         hunt_id=hunt_id,
-                        rec_result=rec_outcome,
-                        query_content=q_text,
-                        actor=actor,
+                        title=title,
+                        dry_run=False,
+                        deployer=deployer,
                     )
-                except Exception as exc:
-                    log.warning("Could not record reconciliation event in SQLite: %s", exc)
+                    post_status = sync_check.get("status", "in_sync")
+                    if sync_check.get("ok"):
+                        detail = f"Successfully reconciled and verified in sync with {tgt}"
+
+                rec_outcome = {
+                    "file": q_file.name,
+                    "target": tgt,
+                    "remote_id": remote_id,
+                    "previous_status": prev_status,
+                    "status": post_status,
+                    "ok": ok and (post_status in {"in_sync", "dry_run", "reconciled"}),
+                    "detail": detail,
+                    "request_summary": deploy_res.get("request_summary", {}),
+                }
+                reconciliation_results.append(rec_outcome)
+
+                if not dry_run:
+                    try:
+                        record_reconciliation_event(
+                            workspace=workspace,
+                            hunt_id=hunt_id,
+                            rec_result=rec_outcome,
+                            query_content=q_text,
+                            actor=actor,
+                        )
+                    except Exception as exc:
+                        log.warning("Could not record reconciliation event in SQLite: %s", exc)
 
     return reconciliation_results
 
@@ -547,106 +550,109 @@ def decommission_hunt_queries(
     total_decommissioned = 0
     now_iso = datetime.now(UTC).isoformat()
 
+    from hecate_runner.work_locks import siem_mutate_lock
+
     conn = init_drift_db(workspace)
     try:
-        for h_id in hunts:
-            if not dry_run and retire_hunt:
-                try:
-                    set_hunt_lifecycle(
-                        workspace=workspace,
-                        hunt_id=h_id,
-                        new_status="retired",
-                        reason=reason,
-                        actor=actor,
-                    )
-                except Exception as exc:
-                    log.warning("Could not update lifecycle to retired for %s: %s", h_id, exc)
-
-            undeployments = undeploy_queries_for_hunt(
-                workspace=workspace,
-                hunt_id=h_id,
-                dry_run=dry_run,
-                target=target,
-            )
-
-            for res in undeployments:
-                total_queries += 1
-                f_name = str(res.get("file", ""))
-                tgt = str(res.get("target", "unknown")).lower()
-                rem_id = str(res.get("remote_id") or "")
-                ok = res.get("ok", False)
-
-                if ok:
-                    total_decommissioned += 1
-
-                res_record = {
-                    "hunt_id": h_id,
-                    "file": f_name,
-                    "target": tgt,
-                    "remote_id": rem_id,
-                    "status": res.get("status"),
-                    "ok": ok,
-                    "detail": res.get("detail", ""),
-                    "reason": reason,
-                    "actor": actor,
-                    "retired_hunt": retire_hunt,
-                }
-                all_results.append(res_record)
-
-                if not dry_run and ok:
-                    with conn:
-                        # Only permanent retirement should mark query_versions
-                        # decommissioned. Plain undeploy (retire_hunt=False) must
-                        # leave versions active so audit-siem reports missing_remote
-                        # and auto-reconcile / Slack drift alerts can heal them.
-                        if retire_hunt:
-                            cur = conn.execute(
-                                """
-                                UPDATE query_versions
-                                SET status = 'decommissioned'
-                                WHERE hunt_id = ? AND LOWER(target) = ? AND file_name = ?
-                                """,
-                                (h_id, tgt, f_name),
-                            )
-                            if cur.rowcount == 0:
-                                # Record baseline row if not tracked before
-                                conn.execute(
-                                    """
-                                    INSERT INTO query_versions (
-                                        hunt_id, target, file_name, remote_id, version,
-                                        query_hash, query_content, deployed_at, deployed_by, status
-                                    ) VALUES (?, ?, ?, ?, 1, '', '', ?, ?, 'decommissioned')
-                                    """,
-                                    (h_id, tgt, f_name, rem_id, now_iso, actor),
-                                )
-
-                        # Insert decommission/undeploy event into drift_events
-                        event_status = "decommissioned" if retire_hunt else "undeployed"
-                        conn.execute(
-                            """
-                            INSERT INTO drift_events (
-                                sweep_id, timestamp, hunt_id, target, file_name,
-                                remote_id, event_type, previous_status, new_status,
-                                local_query, remote_query, drift_diff, detail, actor
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                None,
-                                now_iso,
-                                h_id,
-                                tgt,
-                                f_name,
-                                rem_id,
-                                event_status,
-                                "active",
-                                event_status,
-                                None,
-                                None,
-                                None,
-                                f"{'Decommissioned' if retire_hunt else 'Undeployed'}: {reason}",
-                                actor,
-                            ),
+        with siem_mutate_lock(workspace, dry_run=dry_run):
+            for h_id in hunts:
+                if not dry_run and retire_hunt:
+                    try:
+                        set_hunt_lifecycle(
+                            workspace=workspace,
+                            hunt_id=h_id,
+                            new_status="retired",
+                            reason=reason,
+                            actor=actor,
                         )
+                    except Exception as exc:
+                        log.warning("Could not update lifecycle to retired for %s: %s", h_id, exc)
+
+                undeployments = undeploy_queries_for_hunt(
+                    workspace=workspace,
+                    hunt_id=h_id,
+                    dry_run=dry_run,
+                    target=target,
+                )
+
+                for res in undeployments:
+                    total_queries += 1
+                    f_name = str(res.get("file", ""))
+                    tgt = str(res.get("target", "unknown")).lower()
+                    rem_id = str(res.get("remote_id") or "")
+                    ok = res.get("ok", False)
+
+                    if ok:
+                        total_decommissioned += 1
+
+                    res_record = {
+                        "hunt_id": h_id,
+                        "file": f_name,
+                        "target": tgt,
+                        "remote_id": rem_id,
+                        "status": res.get("status"),
+                        "ok": ok,
+                        "detail": res.get("detail", ""),
+                        "reason": reason,
+                        "actor": actor,
+                        "retired_hunt": retire_hunt,
+                    }
+                    all_results.append(res_record)
+
+                    if not dry_run and ok:
+                        with conn:
+                            # Only permanent retirement should mark query_versions
+                            # decommissioned. Plain undeploy (retire_hunt=False) must
+                            # leave versions active so audit-siem reports missing_remote
+                            # and auto-reconcile / Slack drift alerts can heal them.
+                            if retire_hunt:
+                                cur = conn.execute(
+                                    """
+                                    UPDATE query_versions
+                                    SET status = 'decommissioned'
+                                    WHERE hunt_id = ? AND LOWER(target) = ? AND file_name = ?
+                                    """,
+                                    (h_id, tgt, f_name),
+                                )
+                                if cur.rowcount == 0:
+                                    # Record baseline row if not tracked before
+                                    conn.execute(
+                                        """
+                                        INSERT INTO query_versions (
+                                            hunt_id, target, file_name, remote_id, version,
+                                            query_hash, query_content, deployed_at, deployed_by, status
+                                        ) VALUES (?, ?, ?, ?, 1, '', '', ?, ?, 'decommissioned')
+                                        """,
+                                        (h_id, tgt, f_name, rem_id, now_iso, actor),
+                                    )
+
+                            # Insert decommission/undeploy event into drift_events
+                            event_status = "decommissioned" if retire_hunt else "undeployed"
+                            conn.execute(
+                                """
+                                INSERT INTO drift_events (
+                                    sweep_id, timestamp, hunt_id, target, file_name,
+                                    remote_id, event_type, previous_status, new_status,
+                                    local_query, remote_query, drift_diff, detail, actor
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                (
+                                    None,
+                                    now_iso,
+                                    h_id,
+                                    tgt,
+                                    f_name,
+                                    rem_id,
+                                    event_status,
+                                    "active",
+                                    event_status,
+                                    None,
+                                    None,
+                                    None,
+                                    f"{'Decommissioned' if retire_hunt else 'Undeployed'}: {reason}",
+                                    actor,
+                                ),
+                            )
     finally:
         conn.close()
 

@@ -22,8 +22,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from hecate_agent.core.atomic_write import atomic_write_text
-
 from hecate_runner.cti.base import CTIItem, CTIProvider
 
 log = logging.getLogger(__name__)
@@ -69,16 +67,16 @@ class VxUndergroundCursorState:
             return cls()
 
     def record_commit(self, commit_sha: str, path: Path) -> None:
-        clean = commit_sha.strip().lower()
-        if clean and clean not in self.seen_commits:
-            self.seen_commits.append(clean)
-            if len(self.seen_commits) > self.max_history:
-                self.seen_commits = self.seen_commits[-self.max_history :]
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                atomic_write_text(path, self.to_json())
-            except Exception as e:
-                log.warning("Failed to save VX-Underground cursor state: %s", e)
+        from hecate_runner.work_locks import record_seen_token_locked
+
+        try:
+            seen = record_seen_token_locked(
+                path, "seen_commits", commit_sha, max_history=self.max_history, lowercase=True
+            )
+            if seen:
+                self.seen_commits = seen
+        except Exception as e:
+            log.warning("Failed to save VX-Underground cursor state: %s", e)
 
 
 class VxUndergroundProvider(CTIProvider):

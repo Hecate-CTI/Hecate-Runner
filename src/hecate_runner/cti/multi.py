@@ -21,12 +21,14 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from hecate_agent.core.atomic_write import atomic_write_text
 
 from hecate_runner.cti.base import CTIItem, CTIProvider
+from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +58,8 @@ class MultiCursorState:
             return cls()
 
     def save(self, path: Path) -> None:
-        atomic_write_text(path, json.dumps({"next_index": self.next_index}))
+        with exclusive_file_lock(lock_path_for(path), blocking=True):
+            atomic_write_text(path, json.dumps({"next_index": self.next_index}))
 
 
 #: KEV / verified vuln intel only. ``github_poc`` is intentionally excluded:
@@ -155,13 +158,37 @@ class MultiProvider(CTIProvider):
         cutoff = time.time() if now is None else now
         return {name: until for name, until in deadlines.items() if until > cutoff}
 
-    def _save_deferred(self) -> None:
+    def _mutate_deadline_map(
+        self,
+        path: Path,
+        target_cache: dict[str, float],
+        fn: Callable[[dict[str, float]], bool | None],
+        *,
+        label: str,
+    ) -> None:
+        """Load, update, prune, and save a cooldown/deferred map under flock."""
         try:
-            self._deferred_until = self._prune_deadline_map(self._deferred_until)
-            self._deferred_file.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_text(self._deferred_file, json.dumps(self._deferred_until, indent=2))
+            with exclusive_file_lock(lock_path_for(path), blocking=True):
+                merged = self._load_deadline_map(path)
+                # Preserve any unpersisted in-memory entries (e.g. if earlier save failed).
+                for k, v in target_cache.items():
+                    if k not in merged and v > time.time():
+                        merged[k] = v
+                changed = fn(merged)
+                pruned = self._prune_deadline_map(merged)
+                target_cache.clear()
+                target_cache.update(pruned)
+                if changed is False and not path.exists():
+                    return
+                path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_text(path, json.dumps(pruned, indent=2))
         except Exception as exc:
-            log.warning("Failed to save Multi CTI deferred file %s: %s", self._deferred_file, exc)
+            log.warning("Failed to save Multi CTI %s file %s: %s", label, path, exc)
+
+    def _save_deferred(self) -> None:
+        self._mutate_deadline_map(
+            self._deferred_file, self._deferred_until, lambda _m: True, label="deferred"
+        )
 
     def _is_deferred(self, name: str, *, now: float) -> bool:
         until = self._deferred_until.get(name)
@@ -173,12 +200,9 @@ class MultiProvider(CTIProvider):
         return True
 
     def _save_cooldowns(self) -> None:
-        try:
-            self._empty_until = self._prune_deadline_map(self._empty_until)
-            self.cooldown_file.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_text(self.cooldown_file, json.dumps(self._empty_until, indent=2))
-        except Exception as exc:
-            log.warning("Failed to save Multi CTI cooldown file %s: %s", self.cooldown_file, exc)
+        self._mutate_deadline_map(
+            self.cooldown_file, self._empty_until, lambda _m: True, label="cooldown"
+        )
 
     def _is_cooling_down(self, name: str, *, now: float) -> bool:
         until = self._empty_until.get(name)
@@ -187,16 +211,34 @@ class MultiProvider(CTIProvider):
     def _mark_empty(self, name: str, *, now: float) -> None:
         if self.empty_ttl_sec <= 0:
             if name in self._empty_until:
-                self._empty_until.pop(name, None)
-                self._save_cooldowns()
+                self._mutate_deadline_map(
+                    self.cooldown_file,
+                    self._empty_until,
+                    lambda m: m.pop(name, None) is not None,
+                    label="cooldown",
+                )
             return
-        self._empty_until[name] = now + self.empty_ttl_sec
-        self._save_cooldowns()
+        deadline = now + self.empty_ttl_sec
+
+        def _set_empty_deadline(m: dict[str, float]) -> bool:
+            m[name] = max(m.get(name, 0.0), deadline)
+            return True
+
+        self._mutate_deadline_map(
+            self.cooldown_file,
+            self._empty_until,
+            _set_empty_deadline,
+            label="cooldown",
+        )
 
     def _clear_empty(self, name: str) -> None:
         if name in self._empty_until:
-            self._empty_until.pop(name, None)
-            self._save_cooldowns()
+            self._mutate_deadline_map(
+                self.cooldown_file,
+                self._empty_until,
+                lambda m: m.pop(name, None) is not None,
+                label="cooldown",
+            )
 
     def next_item(self) -> CTIItem | None:
         cursor = MultiCursorState.load(self.cursor_file)
@@ -281,9 +323,19 @@ class MultiProvider(CTIProvider):
                 list(self._by_name),
             )
             return
-        provider.acknowledge(item)
-        if self._deferred_until.pop(provider.name, None) is not None:
-            self._save_deferred()
+        sub_cursor = getattr(provider, "cursor_file", None)
+        if isinstance(sub_cursor, Path):
+            with exclusive_file_lock(lock_path_for(sub_cursor), blocking=True):
+                provider.acknowledge(item)
+        else:
+            provider.acknowledge(item)
+        if provider.name in self._deferred_until or self._deferred_file.exists():
+            self._mutate_deadline_map(
+                self._deferred_file,
+                self._deferred_until,
+                lambda m: m.pop(provider.name, None) is not None,
+                label="deferred",
+            )
         self._advance_rotation_past(provider.name)
 
     def defer(self, item: CTIItem, cooldown_sec: float = 300.0) -> None:
@@ -299,8 +351,18 @@ class MultiProvider(CTIProvider):
             return
         ttl = max(self.empty_ttl_sec, float(cooldown_sec))
         if ttl > 0:
-            self._deferred_until[provider.name] = time.time() + ttl
-            self._save_deferred()
+            deadline = time.time() + ttl
+
+            def _set_defer_deadline(m: dict[str, float]) -> bool:
+                m[provider.name] = max(m.get(provider.name, 0.0), deadline)
+                return True
+
+            self._mutate_deadline_map(
+                self._deferred_file,
+                self._deferred_until,
+                _set_defer_deadline,
+                label="deferred",
+            )
         self._advance_rotation_past(provider.name)
 
     def _advance_rotation_past(self, name: str) -> None:
@@ -314,9 +376,10 @@ class MultiProvider(CTIProvider):
             idx = [p.name for p in self.providers].index(name)
         except ValueError:  # pragma: no cover - guarded by the caller
             return
-        cursor = MultiCursorState.load(self.cursor_file)
-        cursor.next_index = (idx + 1) % len(self.providers)
-        cursor.save(self.cursor_file)
+        with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+            cursor = MultiCursorState.load(self.cursor_file)
+            cursor.next_index = (idx + 1) % len(self.providers)
+            cursor.save(self.cursor_file)
         log.debug(
             "Multi CTI: rotation now starts at %s",
             self.providers[cursor.next_index].name,

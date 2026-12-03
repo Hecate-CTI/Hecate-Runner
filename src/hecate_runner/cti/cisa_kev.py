@@ -57,13 +57,23 @@ class CisaKevProvider(CTIProvider):
         return fallback
 
     def _write_cursor(self, date_added: datetime) -> None:
-        """Advance the cursor to the given date."""
+        """Advance the cursor to the given date monotonically under flock."""
         try:
             from hecate_agent.core.atomic_write import atomic_write_text
 
-            atomic_write_text(
-                self.cursor_file, json.dumps({"last_date_added": date_added.isoformat()})
-            )
+            from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+            with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+                if self.cursor_file.exists():
+                    try:
+                        existing = self._read_cursor()
+                        if date_added <= existing:
+                            return
+                    except Exception:
+                        pass
+                atomic_write_text(
+                    self.cursor_file, json.dumps({"last_date_added": date_added.isoformat()})
+                )
         except Exception as e:
             log.warning("Failed to write cisa_kev cursor: %s", e)
 
