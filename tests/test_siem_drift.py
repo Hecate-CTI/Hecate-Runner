@@ -1134,3 +1134,82 @@ def test_reconcile_hunt_queries_deployer_reuse(
     assert sync_calls[0].get("deployer") is fake_deployer
     assert fake_deployer.entered == 1
     assert fake_deployer.exited == 1
+
+
+def test_audit_workspace_splits_planning_hunts_from_missing_remote(
+    mock_workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Planning/blocked hunts not deployed to SIEM should not count as missing_remote."""
+    from hecate_runner.siem_drift import (
+        build_siem_markdown_report,
+        init_drift_db,
+    )
+
+    plan_q = mock_workspace / "queries" / "H-0008"
+    plan_q.mkdir(parents=True)
+    (plan_q / "process__who.spl").write_text('Image="*/whoami"', encoding="utf-8")
+    (mock_workspace / "hunts" / "2026" / "Q4" / "H-0008.md").write_text(
+        "---\n"
+        "hunt_id: H-0008\n"
+        "title: 'Planning Hunt'\n"
+        "status: planning\n"
+        "readiness: unvalidated\n"
+        "publish_check: pass\n"
+        "---\n",
+        encoding="utf-8",
+    )
+
+    def _fake_sync(_ws: Path, hunt_id: str, **_kwargs: object) -> list[dict[str, object]]:
+        if hunt_id == "H-0007":
+            return [
+                {
+                    "file": "process__chmod.spl",
+                    "target": "splunk_spl",
+                    "status": "in_sync",
+                    "ok": True,
+                }
+            ]
+        return [
+            {
+                "file": "process__who.spl",
+                "target": "splunk_spl",
+                "status": "missing_remote",
+                "ok": False,
+            }
+        ]
+
+    monkeypatch.setattr("hecate_runner.siem_drift.sync_queries_for_hunt", _fake_sync)
+
+    report = audit_workspace_queries(mock_workspace, target="splunk_spl", dry_run=False)
+    assert report["in_sync_count"] == 1
+    assert report["not_deployed_count"] == 1
+    assert report["missing_count"] == 0
+    assert "H-0008" in report["not_deployed_by_hunt"]
+    assert report["hunts"]["H-0008"][0]["status"] == "not_deployed"
+
+    md = build_siem_markdown_report(report)
+    assert "IN SYNC (100%)" in md
+    assert "Not Deployed (Planning/Blocked)" in md
+
+    conn = init_drift_db(mock_workspace)
+    row = conn.execute(
+        "SELECT not_deployed_count, missing_count FROM audit_sweeps ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    conn.close()
+    assert tuple(row) == (1, 0)
+
+    # Promoting H-0008 without modifying queries/H-0008 must immediately flag missing_remote.
+    (mock_workspace / "hunts" / "2026" / "Q4" / "H-0008.md").write_text(
+        "---\n"
+        "hunt_id: H-0008\n"
+        "title: 'Promoted Hunt'\n"
+        "status: active\n"
+        "readiness: lab_validated\n"
+        "publish_check: pass\n"
+        "---\n",
+        encoding="utf-8",
+    )
+    promoted_report = audit_workspace_queries(mock_workspace, target="splunk_spl", dry_run=False)
+    assert promoted_report["not_deployed_count"] == 0
+    assert promoted_report["missing_count"] == 1
+    assert "H-0008" in promoted_report["missing_by_hunt"]

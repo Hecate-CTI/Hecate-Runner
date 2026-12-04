@@ -18,6 +18,7 @@ from typing import Any
 from hecate_agent.core.atomic_write import atomic_write_text
 from hecate_agent.core.sqlite_utils import connect_sqlite, connect_sqlite_ro
 
+from hecate_runner.deploy_safety import live_deploy_blockers
 from hecate_runner.lifecycle import get_hunt_lifecycle, set_hunt_lifecycle
 from hecate_runner.siem_targets import (
     QUERY_TARGET_BY_SUFFIX,
@@ -128,6 +129,7 @@ def audit_workspace_queries(
             "in_sync_count": 0,
             "decommissioned_count": 0,
             "pending_decommission_count": 0,
+            "not_deployed_count": 0,
             "drifted_count": 0,
             "missing_count": 0,
             "error_count": 0,
@@ -137,6 +139,7 @@ def audit_workspace_queries(
             "missing_by_hunt": {},
             "decommissioned_by_hunt": {},
             "pending_decommission_by_hunt": {},
+            "not_deployed_by_hunt": {},
             "hunt_lifecycles": {},
             "hunt_watermarks": {},
             "audited_at": datetime.now(UTC).isoformat(),
@@ -151,6 +154,7 @@ def audit_workspace_queries(
     in_sync_count = 0
     decommissioned_count = 0
     pending_decommission_count = 0
+    not_deployed_count = 0
     drifted_count = 0
     missing_count = 0
     error_count = 0
@@ -161,6 +165,7 @@ def audit_workspace_queries(
     missing_by_hunt: dict[str, list[dict[str, Any]]] = {}
     decommissioned_by_hunt: dict[str, list[dict[str, Any]]] = {}
     pending_decommission_by_hunt: dict[str, list[dict[str, Any]]] = {}
+    not_deployed_by_hunt: dict[str, list[dict[str, Any]]] = {}
     hunt_lifecycles: dict[str, dict[str, Any]] = {}
     hunt_watermarks: dict[str, dict[str, Any]] = {}
 
@@ -215,6 +220,8 @@ def audit_workspace_queries(
         hunt_missing: list[dict[str, Any]] = []
         hunt_decommissioned: list[dict[str, Any]] = []
         hunt_pending: list[dict[str, Any]] = []
+        hunt_not_deployed: list[dict[str, Any]] = []
+        deploy_blockers = live_deploy_blockers(workspace, hunt_id) if lifecycle.get("found") else []
 
         for r in results:
             status = r.get("status")
@@ -231,6 +238,13 @@ def audit_workspace_queries(
                     r["detail"] = f"Decommissioned (hunt_status={lifecycle.get('status')})"
                     decommissioned_count += 1
                     hunt_decommissioned.append(r)
+                elif deploy_blockers:
+                    # Live push is intentionally gated (e.g. planning/unvalidated); do not
+                    # alarm as an actionable remote deletion.
+                    r["status"] = "not_deployed"
+                    r["detail"] = f"Not deployed ({'; '.join(deploy_blockers)})"
+                    not_deployed_count += 1
+                    hunt_not_deployed.append(r)
                 else:
                     missing_count += 1
                     hunt_missing.append(r)
@@ -263,6 +277,8 @@ def audit_workspace_queries(
             decommissioned_by_hunt[hunt_id] = hunt_decommissioned
         if hunt_pending:
             pending_decommission_by_hunt[hunt_id] = hunt_pending
+        if hunt_not_deployed:
+            not_deployed_by_hunt[hunt_id] = hunt_not_deployed
 
         hunt_watermarks[hunt_id] = {
             "mtime_ns": mtime_ns,
@@ -276,6 +292,7 @@ def audit_workspace_queries(
         "in_sync_count": in_sync_count,
         "decommissioned_count": decommissioned_count,
         "pending_decommission_count": pending_decommission_count,
+        "not_deployed_count": not_deployed_count,
         "drifted_count": drifted_count,
         "missing_count": missing_count,
         "error_count": error_count,
@@ -285,6 +302,7 @@ def audit_workspace_queries(
         "missing_by_hunt": missing_by_hunt,
         "decommissioned_by_hunt": decommissioned_by_hunt,
         "pending_decommission_by_hunt": pending_decommission_by_hunt,
+        "not_deployed_by_hunt": not_deployed_by_hunt,
         "hunt_lifecycles": hunt_lifecycles,
         "hunt_watermarks": hunt_watermarks,
         "audited_at": datetime.now(UTC).isoformat(),
@@ -774,6 +792,7 @@ def init_drift_db(workspace: Path) -> sqlite3.Connection:
                 total_queries INTEGER NOT NULL,
                 in_sync_count INTEGER NOT NULL,
                 decommissioned_count INTEGER NOT NULL DEFAULT 0,
+                not_deployed_count INTEGER NOT NULL DEFAULT 0,
                 drifted_count INTEGER NOT NULL,
                 missing_count INTEGER NOT NULL,
                 error_count INTEGER NOT NULL,
@@ -848,13 +867,15 @@ def init_drift_db(workspace: Path) -> sqlite3.Connection:
             )
 
         # Backwards-compatible schema migration
-        try:
-            with conn:
-                conn.execute(
-                    "ALTER TABLE audit_sweeps ADD COLUMN decommissioned_count INTEGER NOT NULL DEFAULT 0"
-                )
-        except sqlite3.OperationalError:
-            pass
+        for sweep_col in (
+            "decommissioned_count INTEGER NOT NULL DEFAULT 0",
+            "not_deployed_count INTEGER NOT NULL DEFAULT 0",
+        ):
+            try:
+                with conn:
+                    conn.execute(f"ALTER TABLE audit_sweeps ADD COLUMN {sweep_col}")
+            except sqlite3.OperationalError:
+                pass
 
         # Existing rows have no authoritative alert proof. Preserve their
         # history without counting them as verified alert firings.
@@ -893,8 +914,8 @@ def record_audit_sweep(
                 """
                 INSERT INTO audit_sweeps (
                     timestamp, total_hunts, total_queries, in_sync_count,
-                    decommissioned_count, drifted_count, missing_count, error_count, dry_run, target, trigger
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    decommissioned_count, not_deployed_count, drifted_count, missing_count, error_count, dry_run, target, trigger
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     now_iso,
@@ -902,6 +923,7 @@ def record_audit_sweep(
                     report.get("total_queries", 0),
                     report.get("in_sync_count", 0),
                     report.get("decommissioned_count", 0),
+                    report.get("not_deployed_count", 0),
                     report.get("drifted_count", 0),
                     report.get("missing_count", 0),
                     report.get("error_count", 0),
@@ -1458,13 +1480,14 @@ def build_siem_markdown_report(
     in_sync = report.get("in_sync_count", 0)
     decommissioned = report.get("decommissioned_count", 0)
     pending_decom = report.get("pending_decommission_count", 0)
+    not_deployed = report.get("not_deployed_count", 0)
     drifted = report.get("drifted_count", 0)
     missing = report.get("missing_count", 0)
     errors = report.get("error_count", 0)
     dry_run = report.get("dry_run", True)
     audited_at = str(report.get("audited_at") or datetime.now(UTC).isoformat())
 
-    active_q = max(1, total_q - decommissioned)
+    active_q = max(1, total_q - decommissioned - not_deployed)
     sync_pct = round((in_sync / active_q) * 100.0, 1) if total_q > 0 else 100.0
     if sync_pct > 100.0:
         sync_pct = 100.0
@@ -1498,6 +1521,13 @@ def build_siem_markdown_report(
         f"| **Total Queries** | `{total_q}` | Transpiled query files |",
         f"| **In Sync** | `{in_sync}` | `{sync_pct}%` matching git HEAD |",
         f"| **Decommissioned** | `{decommissioned}` | Cleanly decommissioned/archived |",
+        *(
+            [
+                f"| **Not Deployed (Planning/Blocked)** | `{not_deployed}` | Excluded from live SIEM deploy |"
+            ]
+            if not_deployed > 0
+            else []
+        ),
         f"| **Pending Decommission** | `{pending_decom}` | {'⚠️ Active query on remote for retired hunt' if pending_decom > 0 else '🟢 None'} |",
         f"| **Drifted** | `{drifted}` | {'⚠️ Needs reconciliation' if drifted > 0 else '🟢 Zero drift'} |",
         f"| **Missing on Remote** | `{missing}` | {'⚠️ Unindexed on target SIEM' if missing > 0 else '🟢 All deployed'} |",
@@ -1515,6 +1545,7 @@ def build_siem_markdown_report(
                     "total": 0,
                     "in_sync": 0,
                     "decommissioned": 0,
+                    "not_deployed": 0,
                     "drifted": 0,
                     "missing": 0,
                     "error": 0,
@@ -1524,6 +1555,8 @@ def build_siem_markdown_report(
                 target_counts[tgt]["in_sync"] += 1
             elif st == "decommissioned":
                 target_counts[tgt]["decommissioned"] += 1
+            elif st == "not_deployed":
+                target_counts[tgt]["not_deployed"] += 1
             elif st == "drift_detected":
                 target_counts[tgt]["drifted"] += 1
             elif st == "missing_remote":
@@ -1541,7 +1574,7 @@ def build_siem_markdown_report(
             ]
         )
         for tgt, counts in sorted(target_counts.items()):
-            active_tgt = max(1, counts["total"] - counts["decommissioned"])
+            active_tgt = max(1, counts["total"] - counts["decommissioned"] - counts["not_deployed"])
             h_pct = round((counts["in_sync"] / active_tgt) * 100, 1) if active_tgt > 0 else 100.0
             if counts["drifted"] > 0:
                 h_badge = "🔴 Drifted"
