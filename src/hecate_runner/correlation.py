@@ -116,6 +116,35 @@ _BENIGN_DOMAINS = {
     "npmjs.com",
     "pkg.go.dev",
     "crates.io",
+    # Security blogs, vendors, and editorial/generic domains that cause false C2 clustering
+    "huntress.com",
+    "wiz.io",
+    "connectwise.com",
+    "target.com",
+    "calif.io",
+    "sysdig.com",
+    "sophos.com",
+    "trendmicro.com",
+    "kaspersky.com",
+    "crowdsec.net",
+    "bitdefender.com",
+    "datadoghq.com",
+    "splunk.com",
+    "cloudflare.com",
+    "ipify.org",
+    "alinto.com",
+    "sogo.nu",
+    "drupal.org",
+    "juniper.net",
+    "hpe.com",
+    "volexity.com",
+    "welivesecurity.com",
+    "krebsonsecurity.com",
+    "group-ib.com",
+    "cybereason.com",
+    "talosintelligence.com",
+    "proofpoint.com",
+    "localhost",
 }
 
 #: Known file extensions mistaken for domains
@@ -898,10 +927,20 @@ class ThreatEntityCorrelator:
                 matched_items.extend(sorted(shared_actors))
 
             # 3. Network IOC overlap (shared C2)
+            from urllib.parse import urlsplit
+
+            editorial_hosts: set[str] = set()
+            for ref in [url, *prof.source_refs]:
+                if not ref:
+                    continue
+                host = (urlsplit(ref).hostname or ref.split("/", 1)[0]).strip().lower()
+                if host:
+                    editorial_hosts.add(host)
+
             shared_net = {
                 ioc
                 for ioc in (item_network_iocs & prof.network_iocs)
-                if _is_c2_correlation_candidate(ioc)
+                if _is_c2_correlation_candidate(ioc) and ioc.lower() not in editorial_hosts
             }
             if shared_net and not (
                 has_temporal_disparity and not shared_cves and not shared_actors
