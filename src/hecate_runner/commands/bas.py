@@ -42,6 +42,7 @@ def bas_check_cmd() -> None:
             "[red]Configure HECATE_BAS_AUTO_TECHNIQUES with reviewed procedures first.[/red]"
         )
         raise typer.Exit(code=1)
+    quarantine_file = settings.hecate_workspace / ".hecate" / "bas" / "lab.quarantine"
     failed = False
     for procedure in procedures:
         import shlex
@@ -68,6 +69,13 @@ def bas_check_cmd() -> None:
         if result.get("reason"):
             console.print(result["reason"])
         failed |= result["status"] not in {"verified_true_positive", "smoke_check_match"}
+        reason = str(result.get("reason") or "").lower()
+        if quarantine_file.exists() or "quarantined" in reason:
+            console.print(
+                "[red]BAS lab entered quarantine; stopping remaining checks. "
+                "Run 'hecate-runner bas-reset' to audit and clear.[/red]"
+            )
+            break
     console.print(
         "Scope: independent local process sensor + Sigma evaluation; no SIEM alert claimed."
     )
