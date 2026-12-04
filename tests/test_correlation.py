@@ -119,6 +119,36 @@ Vulnerability in edge appliances.
     assert match.confidence >= 0.85
 
 
+def test_correlator_ignores_defanged_source_references(tmp_path: Path) -> None:
+    """A defanged reference in an existing hunt must not stop correlation."""
+    hunts_dir = tmp_path / "hunts"
+    hunts_dir.mkdir()
+    (hunts_dir / "H-0001.md").write_text(
+        """---
+hunt_id: H-0001
+title: "VPN Gateway Exploitation"
+techniques: ["T1190"]
+---
+# H-0001: VPN Gateway Exploitation
+Reference: https://www[.]example[.]org/advisory
+CVE-2026-4444 is actively exploited.
+""",
+        encoding="utf-8",
+    )
+
+    match = ThreatEntityCorrelator(hunts_dir).correlate(
+        CTIItem(
+            source="cloud_threat",
+            title="CVE-2026-4444 exploitation",
+            content="Active exploitation of CVE-2026-4444.",
+            source_url="https://feed.example.test/advisory",
+        )
+    )
+
+    assert match is not None
+    assert match.hunt_id == "H-0001"
+
+
 def test_correlator_matches_existing_hunt_actor_alias(tmp_path: Path) -> None:
     hunts_dir = tmp_path / "hunts" / "2026"
     hunts_dir.mkdir(parents=True)

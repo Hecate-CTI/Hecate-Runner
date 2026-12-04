@@ -471,3 +471,33 @@ def test_smoke_check_never_hides_execution_or_cleanup_failure(smoke_lab, failure
     assert result.status in {VerificationStatus.DETONATION_FAILED, VerificationStatus.ERROR}
     assert not result.rule_triggered
     assert not confirms_technique(result.to_dict())
+
+
+def test_bas_check_stops_when_lab_enters_quarantine(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from hecate_runner.cli import app
+    from hecate_runner.config import Settings
+
+    settings = Settings(
+        hecate_workspace=tmp_path,
+        bas_auto_techniques=["T1033", "T1057", "T1083"],
+    )
+    called: list[str] = []
+
+    def _fake_run(s, hunt_id, procedure, rule):
+        called.append(procedure.technique_id)
+        if len(called) == 1:
+            return {"status": "verified_true_positive"}
+        qdir = tmp_path / ".hecate" / "bas"
+        qdir.mkdir(parents=True, exist_ok=True)
+        (qdir / "lab.quarantine").write_text('{"reason": "uncleaned files"}')
+        return {"status": "error", "reason": "Ephemeral state violation"}
+
+    monkeypatch.setattr("hecate_runner.cli.Settings", lambda: settings)
+    monkeypatch.setattr("hecate_runner.bas.runtime.run_approved_validation", _fake_run)
+
+    result = CliRunner().invoke(app, ["bas-check"])
+    assert result.exit_code == 1
+    assert called == ["T1033", "T1057"]
+    assert "stopping remaining checks" in result.output
