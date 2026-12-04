@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 
 from hecate_runner.cti import CTIItem
-from hecate_runner.cti_triage import source_quality_verdict, triage
+from hecate_runner.cti_triage import _strip_same_host_urls, source_quality_verdict, triage
 
 
 def _item(title: str = "", tags: list[str] | None = None) -> CTIItem:
@@ -121,6 +121,18 @@ def test_non_rss_items_pass_through() -> None:
     the absence of them."""
     item = CTIItem(content="MISP Event: X\nSummary: prose", source="misp", title="", metadata={})
     assert triage(item).park is False
+
+
+def test_defanged_url_does_not_abort_same_host_url_stripping() -> None:
+    """Bracketed defanging is CTI text, not an invalid IPv6 address."""
+    text = "Analyst report: https://www[.]example[.]org/campaign"
+    item = CTIItem(
+        content=text,
+        source="otx",
+        source_url="https://otx.example.test/pulse/1",
+    )
+
+    assert _strip_same_host_urls(text, item) == text
 
 
 def test_sample_metadata_with_hash_is_routed_to_indicator_sweep() -> None:

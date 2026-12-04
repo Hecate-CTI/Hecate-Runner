@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from hecate_agent.core.atomic_write import atomic_write_text
 
@@ -37,6 +38,22 @@ _DOMAIN_RE = re.compile(
 _MD5_RE = re.compile(r"\b[a-fA-F0-9]{32}\b")
 _SHA1_RE = re.compile(r"\b[a-fA-F0-9]{40}\b")
 _SHA256_RE = re.compile(r"\b[a-fA-F0-9]{64}\b")
+
+
+def _url_host(raw: str) -> str:
+    """Return a normalized URL host, ignoring unparseable CTI text.
+
+    CTI and hunt reports frequently defang links as ``example[.]com``.
+    ``urlsplit`` interprets those brackets as an invalid IPv6 literal; such a
+    reference cannot be used for editorial-host suppression and must not stop
+    campaign correlation.
+    """
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return ""
+    return (parsed.hostname or raw.split("/", 1)[0]).strip().lower()
+
 
 #: Benign / vendor domains to ignore in C2 clustering
 _BENIGN_DOMAINS = {
@@ -927,13 +944,11 @@ class ThreatEntityCorrelator:
                 matched_items.extend(sorted(shared_actors))
 
             # 3. Network IOC overlap (shared C2)
-            from urllib.parse import urlsplit
-
             editorial_hosts: set[str] = set()
             for ref in [url, *prof.source_refs]:
                 if not ref:
                     continue
-                host = (urlsplit(ref).hostname or ref.split("/", 1)[0]).strip().lower()
+                host = _url_host(ref)
                 if host:
                     editorial_hosts.add(host)
 

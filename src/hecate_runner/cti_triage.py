@@ -263,10 +263,23 @@ def _uses_synthetic_fallback_technique(item: CTIItem) -> bool:
     )
 
 
+def _url_netloc(raw: object) -> str:
+    """Return a URL host for comparison, or empty for unparseable input.
+
+    CTI commonly defangs links as ``example[.]com``.  Those strings contain
+    brackets which :func:`urllib.parse.urlsplit` treats as an invalid IPv6
+    literal, so they must remain ordinary text rather than aborting triage.
+    """
+    try:
+        return urlsplit(str(raw)).netloc.lower()
+    except ValueError:
+        return ""
+
+
 def _strip_same_host_urls(text: str, item: CTIItem) -> str:
     """Remove self-referential blog/feed links without hiding third-party C2 URLs."""
     source_hosts = {
-        urlsplit(str(raw)).netloc.lower()
+        _url_netloc(raw)
         for raw in (item.source_url, item.metadata.get("link"), item.metadata.get("feed_url"))
         if raw
     }
@@ -274,11 +287,7 @@ def _strip_same_host_urls(text: str, item: CTIItem) -> str:
     if not source_hosts:
         return text
     return _URL_RE.sub(
-        lambda m: (
-            ""
-            if urlsplit(m.group(0).rstrip(").,;\"'")).netloc.lower() in source_hosts
-            else m.group(0)
-        ),
+        lambda m: "" if _url_netloc(m.group(0).rstrip(").,;\"'")) in source_hosts else m.group(0),
         text,
     )
 
