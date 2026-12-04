@@ -443,10 +443,11 @@ def test_attack_sequence_sweeps_under_interleaved_noise() -> None:
         max_window_sec=120,
     )
 
-    # Verified multi-stage sequence correlated for host-victim-01
+    # The multi-stage candidate remains visible without asserting malicious intent.
     victim_seqs = [s for s in sequences if s.entity_value == "host-victim-01"]
     assert len(victim_seqs) == 1
-    assert victim_seqs[0].is_confirmed_sequence
+    assert not victim_seqs[0].is_confirmed_sequence
+    assert victim_seqs[0].confidence_boost == 0.0
     assert victim_seqs[0].distinct_stages_count == 3
 
 

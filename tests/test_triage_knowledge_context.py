@@ -145,6 +145,31 @@ def test_nonfinite_model_scores_fall_back_safely(tmp_path, monkeypatch, score):
     assert math.isfinite(report.confidence)
 
 
+@pytest.mark.parametrize("action", ["ignore", "escalate_to_soc"])
+def test_model_cannot_confirm_true_positive_from_correlated_labels(tmp_path, monkeypatch, action):
+    captured = fake_model(
+        monkeypatch,
+        {
+            "verdict": "true_positive",
+            "confidence": 0.99,
+            "summary": "Confirmed attack",
+            "rationale": "Three stage labels prove an attack.",
+            "recommended_action": action,
+        },
+    )
+    events = [
+        event(0, query_file="process_creation__normal.spl"),
+        event(1, query_file="file_event__normal.spl"),
+    ]
+    report = triage(agent_for(tmp_path), events)
+    assert report.verdict == "suspicious"
+    assert report.confidence <= 0.70
+    assert report.recommended_action == "pivot"
+    assert "true positive unconfirmed" in report.summary
+    assert "unverified assessment" in report.rationale
+    assert "not evidence of causality or malicious intent" in captured[-1]["content"]
+
+
 def test_disabling_guidance_preserves_mandatory_evidence_rules(tmp_path, monkeypatch):
     monkeypatch.setenv("HECATE_HUNTING_KNOWLEDGE", "false")
     captured = fake_model(monkeypatch, {"verdict": "inconclusive", "confidence": 0.0})

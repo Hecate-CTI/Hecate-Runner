@@ -81,6 +81,24 @@ Replay holdouts are synthetic and cannot estimate production false-positive
 rates. Local BAS and replay scorecards stay separate. See [BAS automation](BAS_AUTOMATION.md)
 for procedure fidelity, shared execution locks, quarantine and fired-alert proof.
 
+### Hunt finding correlation
+
+Composite sweep stages are query metadata and may be inferred from filenames.
+Events sharing a host, account or IP within a time window form an investigation
+candidate; this does not establish a causal chain, malicious intent or a true
+positive. Correlation produces a `suspicious` finding with a pivot recommendation
+and an uncalibrated routing score, without the former stage-count confidence boost.
+The legacy sequence confirmation and boost fields remain false and zero.
+
+Correlation searches sliding windows independently per hunt, backend and entity.
+Invalid or absent event timestamps are excluded from temporal correlation;
+normalization preserves missing event time instead of substituting processing
+time. Duplicate event IDs or source observations cannot provide a second stage.
+The strongest window per entity is retained for triage. Optional model triage
+also proposes findings for verification: a model-generated `true_positive` is
+held as `suspicious`, with a pivot recommendation and an explicit qualification.
+These changes do not retroactively rewrite historical findings.
+
 ## Publication and operations
 
 GitHub publishing needs an explicit destination and approved policy. A public PR

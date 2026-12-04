@@ -290,32 +290,36 @@ class FindingTriageAgent:
 
         max_window_sec = getattr(self.settings, "auto_hunt_correlation_window_sec", 3600)
         sequences = correlate_events_into_sequences(events, max_window_sec=max_window_sec)
-        confirmed_seq = next((s for s in sequences if s.is_confirmed_sequence), None)
+        candidate_seq = max(
+            sequences, key=lambda s: (s.distinct_stages_count, len(s.steps)), default=None
+        )
 
-        if confirmed_seq is not None:
-            stage_cnt = confirmed_seq.distinct_stages_count
-            conf = confirmed_seq.confidence_boost or (0.95 if stage_cnt >= 3 else 0.88)
-            timeline_str = format_sequence_timeline(confirmed_seq)
+        if candidate_seq is not None:
+            stage_cnt = candidate_seq.distinct_stages_count
+            timeline_str = format_sequence_timeline(candidate_seq)
             return FindingTriageReport(
                 hunt_id=hunt_id,
                 sweep_id=sweep_id,
                 target_siem=target_siem,
-                verdict="true_positive",
-                confidence=conf,
+                verdict="suspicious",
+                confidence=0.70,
                 summary=(
-                    f"Confirmed multi-stage attack sequence on {confirmed_seq.entity_type} '{confirmed_seq.entity_value}': "
-                    f"{stage_cnt} distinct kill-chain stages observed within {confirmed_seq.total_span_seconds:.0f}s."
+                    f"Candidate event correlation on {candidate_seq.entity_type} '{candidate_seq.entity_value}': "
+                    f"{stage_cnt} distinct stage labels within {candidate_seq.total_span_seconds:.0f}s; "
+                    "investigation required."
                 ),
                 rationale=(
-                    f"Correlated attack progression verified across {stage_cnt} stages:\n{timeline_str}\n\n"
-                    f"Telemetry confirms coherent adversary tradecraft aligned with hypothesis: '{hypothesis[:120]}'."
+                    f"Events share an entity and time window:\n{timeline_str}\n\n"
+                    "Stage labels may be inferred from query filenames. Co-occurrence does not establish "
+                    "a causal process chain, malicious intent, or the hunt hypothesis. "
+                    "Verify supporting evidence and benign alternatives before confirming a true positive."
                 ),
                 technique_matches=sorted(matched_techniques),
                 extracted_entities=entities,
-                recommended_action="escalate_to_soc",
+                recommended_action="pivot",
                 event_count=total_ev,
                 reviewed_event_count=total_ev,
-                assessment_source="correlated_attack_sequence",
+                assessment_source="correlated_event_candidate",
             )
 
         # A same-event server/command association is a lead, not proof of exploit
@@ -485,9 +489,11 @@ Only cite supplied event IDs and observed facts. Describe missing context and co
 Do not infer malicious success from a command, or benignness from missing heuristic matches.
 Do not generalize a benign sample to unreviewed events. Confidence is an uncalibrated
 assessment score, not a probability. Any observed technique matches are candidate mappings.
+Stage and query labels are metadata, not evidence of causality or malicious intent.
+Automated triage proposes suspicious findings for investigation; it cannot confirm a true positive.
 Respond ONLY with a valid JSON object matching this schema:
 {{
-  "verdict": "true_positive" | "suspicious" | "benign_noise" | "inconclusive",
+  "verdict": "suspicious" | "benign_noise" | "inconclusive",
   "confidence": 0.0 to 1.0,
   "summary": "1-2 sentence executive characterization of the finding",
   "rationale": "Detailed forensic explanation of why this is malicious or benign",
@@ -520,6 +526,16 @@ Respond ONLY with a valid JSON object matching this schema:
                 } or not math.isfinite(score):
                     return None
                 rationale = str(data.get("rationale", ""))
+                summary = str(data.get("summary", ""))
+                if verdict == "true_positive":
+                    verdict = "suspicious"
+                    action = "pivot"
+                    score = min(score, 0.70)
+                    summary = "Model-proposed threat finding requires verification; true positive unconfirmed."
+                    rationale = (
+                        "The model proposed a true positive, but automated triage cannot confirm malicious intent. "
+                        "The model's explanation is an unverified assessment: " + rationale
+                    )
                 rationale += (
                     f" Reviewed {len(sample)} of {len(events)} returned events; "
                     "upstream population completeness is unverified. The assessment score is uncalibrated."
@@ -534,7 +550,7 @@ Respond ONLY with a valid JSON object matching this schema:
                     target_siem=target_siem,
                     verdict=verdict,
                     confidence=max(0.0, min(score, 1.0)),
-                    summary=str(data.get("summary", "")),
+                    summary=summary,
                     rationale=rationale,
                     technique_matches=list(data.get("technique_matches", known_techniques)),
                     extracted_entities=entities,
