@@ -194,7 +194,7 @@ def test_render_draft_includes_lab_probe(sample_hypothesis: HypothesisResult) ->
     assert "### Lab query probe" in md
     assert "`process.kql`" in md
     assert "| 0 | 1d | `miss` |" in md
-    assert "readiness: lab_validated" in md
+    assert "readiness: lab_probed" in md
     assert "**Events Analyzed:** 0 (lab probe: `miss`)" in md
     assert "UNVALIDATED" not in md.split("## KEEP:")[0]
     assert "UNEXECUTED" in md
@@ -1080,3 +1080,59 @@ def test_render_draft_filters_reference_urls_from_indicator_table(
     assert "first.org" not in md
     # Threat observable must be present in the Indicators by role table
     assert "198.51.100.7" in md or "198[.]51[.]100[.]7" in md
+
+
+def test_short_title_strips_claim_audit_annotations() -> None:
+    from hecate_runner.hunt_writer import _short_title
+
+    annotated = (
+        "Adversaries use wslc.exe (or its container.exe "
+        "[the source places it on the actor's own side, not on a victim]) to escape."
+    )
+    short = _short_title(annotated)
+    assert "[the source places it on" not in short
+    assert "container.exe" in short
+
+
+def test_network_device_playbook_and_prerequisites_avoid_windows_boilerplate() -> None:
+    hyp = HypothesisResult(
+        hypothesis="Adversaries exploit NetScaler Gateway",
+        behavior="HTTP/S management exploitation",
+        techniques=["T1190"],
+    )
+    req = DraftHuntRequest(
+        hunt_id="H-0199",
+        threat_intel="NetScaler Gateway RCE",
+        hypothesis=hyp,
+        generated_at=datetime(2026, 7, 4, tzinfo=UTC),
+        platforms=["Network Devices"],
+    )
+    md = render_draft(req)
+    assert "Perimeter / Network Appliance Logging" in md
+    assert "Windows Event ID 4688" not in md
+    assert "Event ID 4624" not in md
+    assert "LSASS" not in md
+    assert "SAM hive" not in md
+    assert "Registry Persistence Key" not in md
+    assert "`host, User`" in md
+
+
+def test_readiness_is_lab_validated_only_with_verified_rules(
+    sample_hypothesis: HypothesisResult,
+) -> None:
+    req = DraftHuntRequest(
+        hunt_id="H-0998",
+        threat_intel="APT actor X observed dumping LSASS.",
+        hypothesis=sample_hypothesis,
+        generated_at=datetime(2026, 7, 4, tzinfo=UTC),
+        bas_verification={
+            "status": "verified_true_positive",
+            "provider": "caldera",
+            "backend": "caldera",
+            "fidelity_scope": "behavioral",
+            "rule_triggered": True,
+            "telemetry_arrived": True,
+        },
+    )
+    md = render_draft(req)
+    assert "readiness: lab_validated" in md

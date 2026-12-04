@@ -371,8 +371,12 @@ def anti_noise_verdict(
             ips.append(raw_ip)
 
     if not ips and item.content:
-        raw_ips = re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", item.content)
-        for rip in raw_ips:
+        from hecate_runner.correlation import _is_version_context
+
+        for m in re.finditer(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", item.content):
+            rip = m.group(0)
+            if _is_version_context(item.content, m.start(), m.end()):
+                continue
             if is_valid_ipv4(rip) and rip not in ips:
                 ips.append(rip)
             if len(ips) >= 3:

@@ -330,8 +330,15 @@ _TITLE_MIN_CLAUSE = 60
 _TITLE_CLAUSE_RE = re.compile(r",\s|;\s|\s(?:to|by|via|which|that|in order to|resulting in)\s")
 
 
+_CLAIM_AUDIT_TAG_RE = re.compile(
+    r"\s*\[(?:the source places it on|is a Windows artifact|not observable)[^\]]*(?:\]|$)",
+    re.IGNORECASE,
+)
+
+
 def _short_title(hypothesis: str) -> str:
-    text = (hypothesis or "Untitled draft").strip()
+    cleaned = _CLAIM_AUDIT_TAG_RE.sub("", hypothesis or "")
+    text = cleaned.strip() or "Untitled draft"
     if len(text) <= _TITLE_MAX_LEN:
         return text
     cuts = [
@@ -340,11 +347,11 @@ def _short_title(hypothesis: str) -> str:
         if _TITLE_MIN_CLAUSE <= m.start() <= _TITLE_MAX_LEN
     ]
     if cuts:
-        return text[: cuts[-1]].rstrip(" ,;:.")
+        return text[: cuts[-1]].rstrip(" ,;:.([")
     truncated = text[:_TITLE_MAX_LEN]
     if " " in truncated:
         truncated = truncated.rsplit(" ", 1)[0]
-    return truncated + "..."
+    return truncated.rstrip(" ,;:.([") + "..."
 
 
 def _title_scalar(hypothesis: str) -> str:
@@ -1039,6 +1046,14 @@ def _render_pivot_matrix(req: DraftHuntRequest) -> str:
         for p in platforms_lower
     )
 
+    is_windows = any("win" in p for p in platforms_lower) or "registry_events" in set(
+        req.hypothesis.data_sources or []
+    )
+    is_network = any(
+        p in ("network devices", "network device", "appliance", "firewall", "adc")
+        for p in platforms_lower
+    )
+
     if is_cloud:
         rows = [
             (
@@ -1103,7 +1118,7 @@ def _render_pivot_matrix(req: DraftHuntRequest) -> str:
                 "Review /etc/cron* and /etc/systemd/system/ for unauthorized modifications.",
             ),
         ]
-    else:  # Windows & Generic
+    elif is_windows:
         rows = [
             (
                 "Suspicious Command Line Argument",
@@ -1126,6 +1141,42 @@ def _render_pivot_matrix(req: DraftHuntRequest) -> str:
                 "Inspect autoruns and scheduled tasks registered by the same security identifier (SID).",
             ),
         ]
+    elif is_network:
+        rows = [
+            (
+                "Anomalous Edge HTTP / Management Request",
+                "Client IP & Appliance Access Logs",
+                "Correlate source IP across reverse-proxy, WAF, and perimeter firewall logs within ±15 min.",
+            ),
+            (
+                "Unexpected Daemon Subprocess / Egress",
+                "Appliance Syslog & Egress Flows",
+                "Inspect appliance syslog (`ns.log`/`syslog`) and outbound firewall flows for C2 or file fetch.",
+            ),
+            (
+                "Cron / Webroot / Config Artifact Change",
+                "System Integrity & Active Sessions",
+                "Verify integrity of appliance configuration, cron entries, and web directories; rotate gateway secrets.",
+            ),
+        ]
+    else:  # OS-agnostic endpoint / web / general fallback
+        rows = [
+            (
+                "Suspicious Process / Child Execution",
+                "Parent Process Lineage",
+                "Query parent executable, command line, user context, and process tree within ±5 min.",
+            ),
+            (
+                "External C2 Network Connection",
+                "Host Socket & DNS History",
+                "Extract all outbound connections from the host within ±15 min; correlate with DNS/proxy logs.",
+            ),
+            (
+                "Web / Staging Artifact Creation",
+                "File Metadata & Application Logs",
+                "Compute artifact SHA256 and correlate file writes against web access or service error logs.",
+            ),
+        ]
 
     lines = [
         "#### 4. Investigative Pivot Matrix",
@@ -1141,6 +1192,8 @@ def _render_pivot_matrix(req: DraftHuntRequest) -> str:
 def _render_alerting_profile(req: DraftHuntRequest) -> str:
     """Render operational deployment mode, alerting tier, and rate-limiting guidance."""
     is_ioc = req.hypothesis.is_indicator_only
+    platforms_lower = {p.strip().lower() for p in req.platforms if p.strip()}
+    entity_key = "`Computer, User`" if any("win" in p for p in platforms_lower) else "`host, User`"
     tier = (
         "Tier-3 Retrospective Sweep / Scheduled Hunt"
         if is_ioc
@@ -1149,7 +1202,7 @@ def _render_alerting_profile(req: DraftHuntRequest) -> str:
     throttle = (
         "Aggregate by IOC, run weekly across 30-day historical telemetry."
         if is_ioc
-        else "Aggregate by `Computer, User` (1-hour window); alert immediately on first occurrence."
+        else f"Aggregate by {entity_key} (1-hour window); alert immediately on first occurrence."
     )
     return (
         "#### 5. Operational Alerting Profile\n\n"
@@ -1173,7 +1226,9 @@ def _render_telemetry_prerequisites(req: DraftHuntRequest) -> str:
     sources = set(req.hypothesis.data_sources or [])
     lines: list[str] = []
 
-    if any(p in ("windows", "endpoint") for p in platforms_lower) or not platforms_lower:
+    if any(p in ("windows", "endpoint") for p in platforms_lower) or (
+        not platforms_lower and "registry_events" in sources
+    ):
         lines.append("- **Windows Audit Policies & Telemetry:**")
         lines.append(
             "  - Process Creation: Windows Event ID 4688 (with CLI auditing enabled) or Sysmon Event ID 1."
@@ -1204,6 +1259,18 @@ def _render_telemetry_prerequisites(req: DraftHuntRequest) -> str:
         )
         lines.append(
             "  - File Monitoring: Inotify / auditd watches on sensitive directories (`/tmp`, `/etc/cron*`, `/etc/systemd`)."
+        )
+
+    if any(
+        p in ("network devices", "network device", "appliance", "firewall", "adc")
+        for p in platforms_lower
+    ):
+        lines.append("- **Perimeter / Network Appliance Logging:**")
+        lines.append(
+            "  - HTTP Access & Management Logs: Reverse-proxy / gateway HTTP logs capturing URI stem, query string, method, status, and client IP."
+        )
+        lines.append(
+            "  - Appliance Syslog & Egress Flows: Centralized syslog forwarding and perimeter egress flow telemetry."
         )
 
     if any(
@@ -1428,7 +1495,65 @@ def _render_soc_triage_playbook(req: DraftHuntRequest) -> str:
             + _render_alerting_profile(req)
         )
 
-    # Windows & Generic Endpoint Triage Playbook
+    # Network / Perimeter Appliance Triage Playbook
+    if any(
+        p in ("network devices", "network device", "appliance", "firewall", "adc")
+        for p in platforms_lower
+    ):
+        return (
+            "\n### SOC Responder Triage Playbook (ADS-Lite)\n\n"
+            f"**Target Technique:** `{techniques}`  \n"
+            f"**Strategy Abstract:** Detects `{_cell(behavior, 120)}` on perimeter/network appliances by identifying "
+            "anomalous management or VPN HTTP requests, unauthorized daemon subprocesses, or unexpected egress.\n\n"
+            "#### 1. Triage & Initial Scoping (First 3 Steps)\n"
+            "1. **Lineage Verification:** Inspect HTTP request URI/headers/status alongside appliance daemon subprocess logs.\n"
+            "2. **Identity & Host Scoping:** Correlate client source IPs (`c-ip`) across WAF, VPN/AAA, and perimeter gateway syslog within +/- 2 hours.\n"
+            "3. **Telemetry Correlation:** Inspect appliance syslog, cron/config integrity, and outbound egress firewall flows for payload retrieval or C2.\n\n"
+            "#### 2. Containment & IR Escalation\n"
+            "- **Immediate Isolation Threshold:** Block offending client IPs at the perimeter, capture forensic volatile logs, and audit gateway filesystems for webshells.\n"
+            "- **Credential Invalidation:** Rotate active gateway session keys, API tokens, and appliance management credentials.\n"
+            "- **Incident Escalation:** Escalate to Tier-2 / IR Incident Commander if webshell writes, root shell spawns, or persistence are confirmed.\n\n"
+            "#### 3. Detection Robustness & Evasion Cost\n"
+            "- **Observable Robustness:** Behavioral / TTP-centric (Pyramid of Pain: TTPs). Focused on exploitation invariants rather than single IPs.\n"
+            "- **Event Robustness:** Perimeter reverse-proxy/gateway HTTP logs, syslog, and egress flow telemetry.\n"
+            "- **Adversary Evasion Cost:** High — requires modifying core exploit transport and evading appliance syslog.\n\n"
+            + _render_pivot_matrix(req)
+            + "\n\n"
+            + _render_alerting_profile(req)
+        )
+
+    # Windows Triage Playbook (strictly gated on explicit Windows / Registry scope)
+    if any("win" in p for p in platforms_lower) or "registry_events" in set(
+        req.hypothesis.data_sources or []
+    ):
+        return (
+            "\n### SOC Responder Triage Playbook (ADS-Lite)\n\n"
+            f"**Target Technique:** `{techniques}`  \n"
+            f"**Strategy Abstract:** Detects `{_cell(behavior, 120)}` on Windows endpoints by identifying anomalous "
+            "execution patterns and telemetry signatures contrasting with the established benign baseline.\n\n"
+            "#### 1. Triage & Initial Scoping (First 3 Steps)\n"
+            "1. **Lineage Verification:** Inspect process tree, command-line arguments, and parent-child relationships "
+            "to confirm if the execution originated from an authorized administrative workflow or interactive session.\n"
+            "2. **Identity & Host Scoping:** Identify the executing user principal and assess authentication logs "
+            "(e.g., Event ID 4624 / IdP audit) within +/- 2 hours of alert trigger for anomalous source IPs or MFA fatigue.\n"
+            "3. **Telemetry Correlation:** Correlate with network connection logs (Sysmon Event ID 3 / proxy logs) and file "
+            "creations in `%TEMP%` or `%APPDATA%` to identify staging or C2 communication.\n\n"
+            "#### 2. Containment & IR Escalation\n"
+            "- **Immediate Isolation Threshold:** Host network isolation is recommended if unrecognized binaries execute "
+            "from non-standard paths or direct credential access (e.g. LSASS access, SAM hive export) is observed.\n"
+            "- **Credential Invalidation:** Revoke active user sessions and rotate credentials for affected accounts.\n"
+            "- **Incident Escalation:** Escalate to Tier-2 / IR Incident Commander if persistence mechanisms or secondary host "
+            "compromise attempts are identified.\n\n"
+            "#### 3. Detection Robustness & Evasion Cost\n"
+            "- **Observable Robustness:** Behavioral / TTP-centric (Pyramid of Pain: TTPs). Resistant to simple file hash or IP changes.\n"
+            "- **Event Robustness:** Kernel / EDR sensor-level telemetry (e.g., Sysmon / EDR process creation & memory access).\n"
+            "- **Adversary Evasion Cost:** High — adversary must redesign execution vehicle or bypass telemetry hooks.\n\n"
+            + _render_pivot_matrix(req)
+            + "\n\n"
+            + _render_alerting_profile(req)
+        )
+
+    # OS-Agnostic Endpoint / Application Triage Playbook
     return (
         "\n### SOC Responder Triage Playbook (ADS-Lite)\n\n"
         f"**Target Technique:** `{techniques}`  \n"
@@ -1436,20 +1561,20 @@ def _render_soc_triage_playbook(req: DraftHuntRequest) -> str:
         "and telemetry signatures contrasting with the established benign baseline.\n\n"
         "#### 1. Triage & Initial Scoping (First 3 Steps)\n"
         "1. **Lineage Verification:** Inspect process tree, command-line arguments, and parent-child relationships "
-        "to confirm if the execution originated from an authorized administrative workflow or interactive session.\n"
-        "2. **Identity & Host Scoping:** Identify the executing user principal and assess authentication logs "
-        "(e.g., Event ID 4624 / IdP audit) within +/- 2 hours of alert trigger for anomalous source IPs or MFA fatigue.\n"
-        "3. **Telemetry Correlation:** Correlate with network connection logs (Sysmon Event ID 3 / proxy logs) and file "
-        "creations in `%TEMP%` or `%APPDATA%` to identify staging or C2 communication.\n\n"
+        "to confirm if the execution originated from an authorized administrative workflow or service worker.\n"
+        "2. **Identity & Host Scoping:** Identify the executing service account or user principal and inspect host "
+        "authentication/session logs within +/- 2 hours of the alert trigger.\n"
+        "3. **Telemetry Correlation:** Correlate with outbound network connections, DNS queries, and recently written "
+        "staging or configuration artifacts on the host.\n\n"
         "#### 2. Containment & IR Escalation\n"
-        "- **Immediate Isolation Threshold:** Host network isolation is recommended if unrecognized binaries execute "
-        "from non-standard paths or direct credential access (e.g. LSASS access, SAM hive export) is observed.\n"
-        "- **Credential Invalidation:** Revoke active user sessions and rotate credentials for affected accounts.\n"
+        "- **Immediate Isolation Threshold:** Isolate the host or container if unrecognized binaries execute from "
+        "writable staging directories or unexpected child shells spawn under service accounts.\n"
+        "- **Credential Invalidation:** Revoke active user/service sessions and rotate compromised credentials or tokens.\n"
         "- **Incident Escalation:** Escalate to Tier-2 / IR Incident Commander if persistence mechanisms or secondary host "
         "compromise attempts are identified.\n\n"
         "#### 3. Detection Robustness & Evasion Cost\n"
         "- **Observable Robustness:** Behavioral / TTP-centric (Pyramid of Pain: TTPs). Resistant to simple file hash or IP changes.\n"
-        "- **Event Robustness:** Kernel / EDR sensor-level telemetry (e.g., Sysmon / EDR process creation & memory access).\n"
+        "- **Event Robustness:** Host EDR/audit process creation, file, network, and application access logs.\n"
         "- **Adversary Evasion Cost:** High — adversary must redesign execution vehicle or bypass telemetry hooks.\n\n"
         + _render_pivot_matrix(req)
         + "\n\n"
@@ -1612,10 +1737,18 @@ def render_draft(req: DraftHuntRequest) -> str:
         return "\n".join(f"- {i}" for i in items) if items else "- [TBD]"
 
     is_parked_draft = bool(req.activation_gate_reason)
+    has_validated_rules = confirms_technique(req.bas_verification or {}) or (
+        req.purple_team_rules_evaluated > 0
+        and req.purple_team_rules_validated == req.purple_team_rules_evaluated
+    )
     readiness = (
         "unvalidated"
         if is_parked_draft
-        else ("lab_validated" if _lab_probe_is_real(req.lab_probe) else "unvalidated")
+        else (
+            "lab_validated"
+            if has_validated_rules
+            else ("lab_probed" if _lab_probe_is_real(req.lab_probe) else "unvalidated")
+        )
     )
     activation_gate_banner = (
         (
