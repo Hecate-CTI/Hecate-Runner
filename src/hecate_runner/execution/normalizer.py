@@ -690,7 +690,6 @@ def normalize_event(
     hunt_id: str,
 ) -> NormalizedEvent:
     """Normalize a raw SIEM row, JSON object, or event dict into an OCSF-aligned NormalizedEvent."""
-    now_iso = datetime.now(UTC).isoformat()
     raw_dict: dict[str, Any] = {}
 
     if isinstance(raw, dict):
@@ -707,12 +706,14 @@ def normalize_event(
         raw_dict = {"raw_value": str(raw)}
 
     event_id = str(raw_dict.get("event_id") or raw_dict.get("id") or f"evt-{uuid.uuid4().hex[:8]}")
+    # Missing event time stays unknown; processing time cannot establish a
+    # temporal relationship between independent observations.
     ts = str(
         raw_dict.get("timestamp")
         or raw_dict.get("@timestamp")
         or raw_dict.get("TimeGenerated")
         or raw_dict.get("_time")
-        or now_iso
+        or ""
     )
     # Splunk-style epoch _time → ISO so OCSF export and correlation share one clock.
     if re.fullmatch(r"\d+(\.\d+)?", ts.strip()):

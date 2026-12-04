@@ -7,8 +7,10 @@ telemetry events into coherent attack chains across temporal windows.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -180,7 +182,12 @@ class CorrelatedSequenceStep:
 
 @dataclass
 class CorrelatedSequence:
-    """A verified multi-stage attack sequence correlating telemetry across stages."""
+    """A candidate grouping of stage-labelled events for investigation.
+
+    Shared entities and query-derived stages do not establish causality or
+    malicious intent. The legacy confirmation/boost fields remain for callers,
+    but this correlator never grants confirmation or a confidence boost.
+    """
 
     hunt_id: str
     entity_type: str  # "host", "user", "ip"
@@ -188,7 +195,7 @@ class CorrelatedSequence:
     stages: list[str]
     steps: list[CorrelatedSequenceStep]
     total_span_seconds: float
-    is_confirmed_sequence: bool
+    is_confirmed_sequence: bool = False
     confidence_boost: float = 0.0
 
     @property
@@ -216,6 +223,11 @@ def _is_non_correlatable_user(value: str) -> bool:
         "dwm-1",
         "umfd-0",
         "umfd-1",
+        "unknown",
+        "n/a",
+        "none",
+        "null",
+        "-",
     }
     return account in skipped or account.startswith(("dwm-", "umfd-"))
 
@@ -253,7 +265,7 @@ def _parse_event_dt(ts_str: str) -> datetime | None:
         dt = datetime.fromisoformat(clean)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=UTC)
-        return dt
+        return dt.astimezone(UTC)
     except Exception:
         return None
 
@@ -263,61 +275,89 @@ def correlate_events_into_sequences(
     *,
     max_window_sec: int = 3600,
 ) -> list[CorrelatedSequence]:
-    """Group normalized events by shared entity and evaluate multi-stage correlation.
+    """Find candidate multi-stage co-occurrences within a sliding time window.
 
-    An attack sequence is confirmed when an entity exhibits events across
-    two or more distinct kill-chain stages within ``max_window_sec``.
+    Return the window with the most distinct stages (then most events) per
+    hunt/backend/entity. Invalid timestamps and duplicate observations cannot
+    supply additional stage evidence. Stage labels are investigative hints;
+    these candidates neither confirm an attack nor raise confidence.
     """
-    if not events:
+    if not events or max_window_sec <= 0:
         return []
 
-    # 1. Group events by primary entity (host preferred, user/ip fallback)
-    entity_groups: dict[tuple[str, str], list[NormalizedEvent]] = {}
+    entity_groups: dict[
+        tuple[str, str, str, str], list[tuple[datetime, NormalizedEvent, AttackStage]]
+    ] = {}
     for ev in events:
+        dt = _parse_event_dt(ev.timestamp)
+        if dt is None:
+            continue
+        stage_val = str(ev.stage).lower()
+        if not stage_val and ev.query_file:
+            stage_val = classify_query_stage(ev.query_file).value
+        if stage_val not in AttackStage._value2member_map_:
+            continue
+
         group_key: tuple[str, str] | None = None
-        if ev.host:
-            group_key = ("host", ev.host)
+        host = ev.host.strip()
+        if host and host.lower() not in {"unknown", "n/a", "none", "null", "-"}:
+            group_key = ("host", host)
         elif ev.user and not _is_non_correlatable_user(ev.user):
             group_key = ("user", ev.user)
         elif ev.ip and not _is_non_correlatable_ip(ev.ip):
             group_key = ("ip", ev.ip)
 
         if group_key is not None:
-            entity_groups.setdefault(group_key, []).append(ev)
+            scope_key = (ev.hunt_id, ev.target_siem, *group_key)
+            entity_groups.setdefault(scope_key, []).append((dt, ev, AttackStage(stage_val)))
 
-    confirmed_sequences: list[CorrelatedSequence] = []
+    candidates: list[CorrelatedSequence] = []
 
-    for (ent_type, ent_val), ev_list in entity_groups.items():
-        # Sort chronologically
-        parsed_events: list[tuple[datetime, NormalizedEvent]] = []
-        epoch_floor = datetime.min.replace(tzinfo=UTC)
-        for e in ev_list:
-            dt = _parse_event_dt(e.timestamp) or epoch_floor
-            parsed_events.append((dt, e))
+    for (hunt_id, _target, ent_type, ent_val), ev_list in entity_groups.items():
+        parsed_events: list[tuple[datetime, NormalizedEvent, AttackStage]] = []
+        seen_ids: set[str] = set()
+        seen_raw: set[str] = set()
+        for item in sorted(ev_list, key=lambda item: item[0]):
+            e = item[1]
+            # Composite queries can return the same source event with different
+            # generated IDs/stage tags. Count the original observation once.
+            raw = {k: v for k, v in e.raw_data.items() if not k.startswith("_hecate_")}
+            raw_key = json.dumps(raw, sort_keys=True, default=str) if raw else ""
+            if (e.event_id and e.event_id in seen_ids) or (raw_key and raw_key in seen_raw):
+                continue
+            if e.event_id:
+                seen_ids.add(e.event_id)
+            if raw_key:
+                seen_raw.add(raw_key)
+            parsed_events.append(item)
 
-        parsed_events.sort(key=lambda t: t[0])
+        # Keep a sliding window so an old event cannot mask a later cluster.
+        left = 0
+        stage_counts: Counter[AttackStage] = Counter()
+        best_bounds: tuple[int, int] | None = None
+        best_score = (0, 0)
+        for right, (dt, _event, stage) in enumerate(parsed_events):
+            stage_counts[stage] += 1
+            while (dt - parsed_events[left][0]).total_seconds() > max_window_sec:
+                expired = parsed_events[left][2]
+                stage_counts[expired] -= 1
+                if stage_counts[expired] == 0:
+                    del stage_counts[expired]
+                left += 1
+            score = (len(stage_counts), right - left + 1)
+            if score[0] >= 2 and score > best_score:
+                best_bounds = (left, right + 1)
+                best_score = score
+
+        if best_bounds is None:
+            continue
+        window = parsed_events[best_bounds[0] : best_bounds[1]]
+        first_dt = window[0][0]
 
         steps: list[CorrelatedSequenceStep] = []
         stages_seen: list[str] = []
-        first_dt: datetime | None = None
-
-        for dt, e in parsed_events:
-            stage_val = ""
-            if e.stage:
-                stage_val = (
-                    e.stage.value if isinstance(e.stage, AttackStage) else str(e.stage).lower()
-                )
-            elif e.query_file:
-                stage_val = classify_query_stage(e.query_file).value
-
-            if not stage_val or stage_val not in AttackStage._value2member_map_:
-                continue
-
-            stage_enum = AttackStage(stage_val)
-
-            if first_dt is None and dt != epoch_floor:
-                first_dt = dt
-            delta_sec = (dt - first_dt).total_seconds() if (first_dt and dt != epoch_floor) else 0.0
+        for dt, e, stage_enum in window:
+            delta_sec = (dt - first_dt).total_seconds()
 
             # Construct step summary
             detail_desc = ""
@@ -343,36 +383,26 @@ def correlate_events_into_sequences(
             )
             stages_seen.append(stage_enum.value)
 
-        distinct_stages = set(stages_seen)
-        total_span = steps[-1].delta_seconds if steps else 0.0
-
-        # Sequence criteria: >= 2 distinct attack stages within window
-        is_seq = len(distinct_stages) >= 2 and total_span <= max_window_sec
-
-        if is_seq:
-            # 3+ stages gives highest confidence boost (0.95), 2 stages gives (0.88)
-            boost = 0.95 if len(distinct_stages) >= 3 else 0.88
-            confirmed_sequences.append(
-                CorrelatedSequence(
-                    hunt_id=ev_list[0].hunt_id,
-                    entity_type=ent_type,
-                    entity_value=ent_val,
-                    stages=stages_seen,
-                    steps=steps,
-                    total_span_seconds=total_span,
-                    is_confirmed_sequence=True,
-                    confidence_boost=boost,
-                )
+        candidates.append(
+            CorrelatedSequence(
+                hunt_id=hunt_id,
+                entity_type=ent_type,
+                entity_value=ent_val,
+                stages=stages_seen,
+                steps=steps,
+                total_span_seconds=steps[-1].delta_seconds,
             )
+        )
 
-    return confirmed_sequences
+    return candidates
 
 
 def format_sequence_timeline(seq: CorrelatedSequence) -> str:
-    """Format an ASCII attack sequence timeline for markdown & forensic reports."""
+    """Format a candidate timeline without asserting an attack occurred."""
     lines = [
-        f"Correlated Attack Sequence on {seq.entity_type} '{seq.entity_value}' "
-        f"({seq.distinct_stages_count} stages across {seq.total_span_seconds:.1f}s):"
+        f"Candidate event correlation on {seq.entity_type} '{seq.entity_value}' "
+        f"({seq.distinct_stages_count} stage labels across {seq.total_span_seconds:.1f}s; "
+        "causality and malicious intent unverified):"
     ]
     step_num = 1
 

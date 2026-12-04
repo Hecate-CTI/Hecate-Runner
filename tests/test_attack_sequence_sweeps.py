@@ -4,7 +4,7 @@ Verifies:
 - Query stage classification and kill-chain ordering
 - Deduplication of identical rule stems across dialect extensions
 - Multi-stage entity and temporal correlation across time windows
-- Triage confidence elevation from inconclusive to true_positive
+- Correlations remain investigation candidates without confirming true positives
 - End-to-end composite sweep execution via COUNT-FIRST safe gate
 """
 
@@ -13,6 +13,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from hecate_runner.execution.attack_sequence import (
     AttackStage,
     classify_query_stage,
@@ -20,7 +22,7 @@ from hecate_runner.execution.attack_sequence import (
     format_sequence_timeline,
     sort_and_group_queries,
 )
-from hecate_runner.execution.normalizer import NormalizedEvent
+from hecate_runner.execution.normalizer import NormalizedEvent, normalize_events
 from hecate_runner.execution.safe_gate import SafeExecutionGate
 from hecate_runner.execution.triage_agent import FindingTriageAgent
 from hecate_runner.query_execution import MockQueryProvider
@@ -89,7 +91,7 @@ def test_sort_and_group_queries_progression(tmp_path: Path) -> None:
 # --- 2. Temporal and Entity Correlation ---------------------------------------
 
 
-def test_correlate_attack_sequence_confirmed() -> None:
+def test_correlate_attack_sequence_remains_candidate() -> None:
     """Events spanning 3 distinct attack stages on the same host within 120s."""
     t0 = datetime(2026, 11, 15, 23, 0, 0, tzinfo=UTC)
     t1 = t0 + timedelta(seconds=15)
@@ -136,16 +138,17 @@ def test_correlate_attack_sequence_confirmed() -> None:
     assert len(sequences) == 1
 
     seq = sequences[0]
-    assert seq.is_confirmed_sequence
+    assert not seq.is_confirmed_sequence
     assert seq.entity_type == "host"
     assert seq.entity_value == "victim-macbook-pro"
     assert seq.distinct_stages_count == 3
     assert seq.total_span_seconds == 45.0
-    assert seq.confidence_boost == 0.95
+    assert seq.confidence_boost == 0.0
 
     # Check ASCII timeline formatting
     timeline = format_sequence_timeline(seq)
-    assert "Correlated Attack Sequence on host 'victim-macbook-pro'" in timeline
+    assert "Candidate event correlation on host 'victim-macbook-pro'" in timeline
+    assert "causality and malicious intent unverified" in timeline
     assert "Recon & Delivery" in timeline
     assert "Process Execution & Tool Transfer" in timeline
     assert "Persistence & Defense Evasion" in timeline
@@ -248,7 +251,8 @@ def test_correlate_mixed_parseable_and_bad_timestamps_does_not_crash() -> None:
     ]
     sequences = correlate_events_into_sequences(events, max_window_sec=10**9)
     assert sequences
-    assert sequences[0].is_confirmed_sequence is True
+    assert not sequences[0].is_confirmed_sequence
+    assert {step.event_id for step in sequences[0].steps} == {"evt-1", "evt-3"}
 
 
 def test_correlate_attack_sequence_isolated_single_stage() -> None:
@@ -307,11 +311,11 @@ def test_correlate_attack_sequence_different_hosts_not_mixed() -> None:
     assert len(sequences) == 0
 
 
-# --- 3. Triage Agent Verdict Elevation ----------------------------------------
+# --- 3. Triage Agent Candidate Assessment ------------------------------------
 
 
-def test_triage_agent_elevates_to_true_positive() -> None:
-    """Triage agent upgrades inconclusive/suspicious single hits to true_positive when correlated."""
+def test_triage_agent_does_not_confirm_correlated_stage_labels() -> None:
+    """Even a plausible three-stage story requires independent verification."""
     t0 = datetime(2026, 11, 15, 23, 0, 0, tzinfo=UTC)
     events = [
         NormalizedEvent(
@@ -371,13 +375,135 @@ def test_triage_agent_elevates_to_true_positive() -> None:
         known_techniques=["T1071.004", "T1059.004", "T1543.001"],
     )
 
-    # Must be elevated to true_positive with confidence 0.95 and escalate_to_soc
-    assert report.verdict == "true_positive"
-    assert report.confidence == 0.95
-    assert report.recommended_action == "escalate_to_soc"
-    assert "Confirmed multi-stage attack sequence on host 'victim-macbook-pro'" in report.summary
-    assert "Correlated attack progression verified across 3 stages" in report.rationale
-    assert report.assessment_source == "correlated_attack_sequence"
+    assert report.verdict == "suspicious"
+    assert report.confidence == 0.70
+    assert report.recommended_action == "pivot"
+    assert "Candidate event correlation on host 'victim-macbook-pro'" in report.summary
+    assert "Co-occurrence does not establish" in report.rationale
+    assert report.assessment_source == "correlated_event_candidate"
+
+
+def _correlation_event(number: int, seconds: int, **changes: str) -> NormalizedEvent:
+    fields = {
+        "event_id": f"event-{number}",
+        "hunt_id": "H-0001",
+        "target_siem": "splunk",
+        "host": "shared-host",
+        "timestamp": (datetime(2026, 12, 1, tzinfo=UTC) + timedelta(seconds=seconds)).isoformat(),
+        "query_file": "process_creation__normal.spl",
+    }
+    fields.update(changes)
+    return NormalizedEvent(**fields)
+
+
+@pytest.mark.parametrize("stage_count", [2, 3])
+def test_unrelated_events_never_become_true_positives(stage_count: int) -> None:
+    """Filename categories and a shared host cannot establish an attack."""
+    files = ["process_creation__normal.spl", "file_event__normal.spl", "dns_query__normal.spl"]
+    events = [
+        _correlation_event(i, i * 10, query_file=files[i], user=f"unrelated-user-{i}")
+        for i in range(stage_count)
+    ]
+    report = FindingTriageAgent()._evaluate_heuristics(
+        hunt_id="H-0001",
+        sweep_id="test-sweep",
+        target_siem="splunk",
+        events=events,
+        entities={},
+        hypothesis="Unverified hypothesis",
+        known_techniques=[],
+    )
+    assert report.verdict == "suspicious"
+    assert report.confidence == 0.70
+    assert report.recommended_action == "pivot"
+    assert "Stage labels may be inferred from query filenames" in report.rationale
+    assert report.technique_matches == []
+
+
+@pytest.mark.parametrize("timestamp", ["", "not-a-date", "nan", "999999999999999999999"])
+def test_invalid_timestamps_cannot_supply_a_second_stage(timestamp: str) -> None:
+    events = [
+        _correlation_event(1, 0),
+        _correlation_event(2, 10, timestamp=timestamp, query_file="file_event__normal.spl"),
+    ]
+    assert correlate_events_into_sequences(events) == []
+
+
+def test_missing_source_times_are_not_replaced_with_processing_time() -> None:
+    events = normalize_events(
+        [
+            {"host": "shared-host", "_hecate_query_file": "process_creation__normal.spl"},
+            {"host": "shared-host", "_hecate_query_file": "file_event__normal.spl"},
+        ],
+        target_siem="splunk",
+        hunt_id="H-0001",
+    )
+    assert all(event.timestamp == "" for event in events)
+    assert correlate_events_into_sequences(events) == []
+
+
+def test_old_event_does_not_mask_a_later_valid_window() -> None:
+    events = [
+        _correlation_event(0, 0),
+        _correlation_event(1, 7200),
+        _correlation_event(2, 7230, query_file="file_event__normal.spl"),
+    ]
+    candidates = correlate_events_into_sequences(list(reversed(events)), max_window_sec=60)
+    assert len(candidates) == 1
+    assert [step.event_id for step in candidates[0].steps] == ["event-1", "event-2"]
+    assert candidates[0].total_span_seconds == 30
+    assert not candidates[0].is_confirmed_sequence
+
+
+@pytest.mark.parametrize("gap, expected", [(60, 1), (61, 0)])
+def test_correlation_window_boundary(gap: int, expected: int) -> None:
+    events = [
+        _correlation_event(1, 0),
+        _correlation_event(2, gap, query_file="file_event__normal.spl"),
+    ]
+    assert len(correlate_events_into_sequences(events, max_window_sec=60)) == expected
+
+
+@pytest.mark.parametrize("scope", [{"hunt_id": "H-0002"}, {"target_siem": "elastic"}])
+def test_same_host_in_different_hunts_or_backends_is_not_correlated(scope: dict[str, str]) -> None:
+    events = [
+        _correlation_event(1, 0),
+        _correlation_event(2, 10, query_file="file_event__normal.spl", **scope),
+    ]
+    assert correlate_events_into_sequences(events) == []
+
+
+def test_duplicate_event_cannot_supply_a_second_stage() -> None:
+    events = [
+        _correlation_event(1, 0),
+        _correlation_event(1, 0, query_file="file_event__normal.spl"),
+    ]
+    assert correlate_events_into_sequences(events) == []
+
+
+def test_duplicate_raw_observation_with_generated_ids_cannot_supply_a_second_stage() -> None:
+    events = [
+        _correlation_event(1, 0),
+        _correlation_event(2, 0, query_file="file_event__normal.spl"),
+    ]
+    for event in events:
+        event.raw_data = {
+            "_time": event.timestamp,
+            "host": event.host,
+            "Image": "/usr/bin/true",
+            "_hecate_query_file": event.query_file,
+        }
+    assert correlate_events_into_sequences(events) == []
+
+
+def test_timezone_offsets_and_epoch_seconds_share_a_real_window() -> None:
+    events = [
+        _correlation_event(1, 0, timestamp="2026-12-01T01:00:00+01:00"),
+        _correlation_event(2, 0, timestamp="1796083230", query_file="file_event__normal.spl"),
+    ]
+    candidates = correlate_events_into_sequences(events, max_window_sec=60)
+    assert len(candidates) == 1
+    assert candidates[0].total_span_seconds == 30
 
 
 # --- 4. Composite Sweep SafeExecutionGate --------------------------------------
