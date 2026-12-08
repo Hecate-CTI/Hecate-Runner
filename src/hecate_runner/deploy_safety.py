@@ -10,6 +10,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import yaml
+from hecate_agent.core.telemetry_mapping import _verified_contract_rows, environment_fields
+
 from hecate_runner.lifecycle import find_hunt_path, parse_hunt_frontmatter
 from hecate_runner.workspace_paths import normalize_hunt_id, read_artifact
 
@@ -25,6 +28,64 @@ class DeployBlockedError(ValueError):
 
 
 _BLOCKING_TAGS = frozenset({"parked", "activation-gate", "activation_gate"})
+
+
+def _hash_telemetry_blockers(workspace: Path, hunt_id: str) -> list[str]:
+    """Require verified image-hash fields before deploying image-hash rules.
+
+    A synthetic match or a zero-result probe cannot establish sensor coverage.
+    Only the relevant verified contract row counts; a similarly named field in
+    a different event family does not prove process/image-load coverage.
+    """
+    query_dir = workspace / "queries" / hunt_id
+    requirements: set[tuple[str, str]] = set()
+    for path in sorted([*query_dir.glob("*.yml"), *query_dir.glob("*.yaml")]):
+        try:
+            rule = yaml.safe_load(read_artifact(path, workspace))
+        except (OSError, ValueError, yaml.YAMLError):
+            return [f"cannot verify telemetry for rule {path.name}"]
+        if not isinstance(rule, dict):
+            continue
+        category = str((rule.get("logsource") or {}).get("category") or "").lower()
+        if category not in {"process_creation", "image_load"}:
+            continue
+        detection = rule.get("detection") or {}
+        if not isinstance(detection, dict):
+            continue
+        def hash_fields(value: Any) -> set[str]:
+            if isinstance(value, dict):
+                result: set[str] = set()
+                for key, child in value.items():
+                    field = str(key).split("|", 1)[0].lower()
+                    if field in {"hashes", "sha256", "sha1", "md5"}:
+                        result.add(field)
+                    result.update(hash_fields(child))
+                return result
+            if isinstance(value, list):
+                return set().union(*(hash_fields(child) for child in value))
+            return set()
+
+        requirements.update((category, field) for field in hash_fields(detection))
+    if not requirements:
+        return []
+    profile = workspace / "knowledge" / "environment.md"
+    try:
+        environment = read_artifact(profile, workspace)
+        documented = environment_fields(environment) if _verified_contract_rows(environment) is not None else {}
+    except (OSError, ValueError):
+        documented = {}
+    reasons = []
+    for category, required_field in sorted(requirements):
+        family = ("process",) if category == "process_creation" else ("image", "module")
+        fields = {
+            field.lower()
+            for label, names in documented.items()
+            if any(word in label.lower() for word in family)
+            for field in names
+        }
+        if required_field not in fields:
+            reasons.append(f"{category} image-hash field {required_field} is not verified in environment profile")
+    return reasons
 
 
 def _tag_set(frontmatter: dict[str, Any]) -> set[str]:
@@ -59,6 +120,11 @@ def live_deploy_blockers(workspace: Path, hunt_id: str) -> list[str]:
     if publish_check == "block":
         reasons.append("publish_check=block")
 
+    from hecate_runner.source_review import source_review_blocker
+
+    if blocker := source_review_blocker(content, fm):
+        reasons.append(blocker)
+
     tags = _tag_set(fm)
     blocked_tags = sorted(tags & _BLOCKING_TAGS)
     if blocked_tags:
@@ -72,6 +138,7 @@ def live_deploy_blockers(workspace: Path, hunt_id: str) -> list[str]:
     if status in {"planning", "suppressed", "retired", "deprecated"}:
         reasons.append(f"status={status}")
 
+    reasons.extend(_hash_telemetry_blockers(Path(workspace), norm_id))
     return reasons
 
 

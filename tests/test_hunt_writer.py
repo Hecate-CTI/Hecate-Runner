@@ -154,6 +154,7 @@ def test_render_draft_includes_hypothesis(sample_hypothesis: HypothesisResult) -
     md = render_draft(req)
     assert "H-0999" in md
     assert "status: planning" in md
+    assert "source_claims_reviewed: false" in md
     assert "requires-human-review" in md
     assert "T1003.001" in md
     assert sample_hypothesis.hypothesis in md

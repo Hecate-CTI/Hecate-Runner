@@ -238,7 +238,9 @@ class CloudThreatProvider(CTIProvider):
 
         used_fallback_technique = False
         if not techniques:
-            techniques.add("T1078.004")
+            # An empty classification is not evidence of cloud-account abuse.
+            # Preserve the flag for consumers that inspect low-signal items,
+            # but never inject a made-up ATT&CK ID into CTI or model prompts.
             used_fallback_technique = True
 
         # Procedural artifact lines
@@ -253,12 +255,13 @@ class CloudThreatProvider(CTIProvider):
         if cves:
             lines.append(f"Associated CVEs: {', '.join(cves)}")
         if iam_actions:
-            lines.append(f"Observed Cloud IAM Operations: {', '.join(iam_actions)}")
+            lines.append(f"Cloud IAM terms mentioned: {', '.join(iam_actions)}")
         if k8s_terms:
-            lines.append(f"Container & Control Plane Telemetry: {', '.join(k8s_terms)}")
+            lines.append(f"Container and control-plane terms mentioned: {', '.join(k8s_terms)}")
 
         lines.append(f"Executive Summary: {clean_text[:600]}")
-        lines.append(f"{ATTACK_TECHNIQUE_LINE}: {', '.join(sorted(techniques))}")
+        if explicit_techniques:
+            lines.append(f"{ATTACK_TECHNIQUE_LINE}: {', '.join(sorted(set(explicit_techniques)))}")
 
         slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40]
         identifier = f"cloud-{slug or 'threat'}-{pub_dt.strftime('%Y%m%d')}"
@@ -271,7 +274,8 @@ class CloudThreatProvider(CTIProvider):
             "iam_actions": iam_actions,
             "k8s_terms": k8s_terms,
             "link": link,
-            "techniques": sorted(techniques),
+            "techniques": sorted(set(explicit_techniques)),
+            "candidate_techniques": sorted(techniques - set(explicit_techniques)),
             "synthetic_fallback_technique": used_fallback_technique,
             "evidence_profile": "cloud_telemetry",
             "indicators": {"cve": cves} if cves else {},

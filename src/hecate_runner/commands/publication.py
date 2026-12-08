@@ -15,6 +15,28 @@ from hecate_runner.public_review import approve_public_review, prepare_public_re
 console = Console()
 
 
+def source_review(
+    hunt_id: Annotated[str, typer.Argument(help="Hunt whose source claims will be reviewed.")],
+    approve: Annotated[bool, typer.Option(help="Attest that source claims were reviewed.")] = False,
+    digest: Annotated[str, typer.Option(help="Exact digest from the inspection step.")] = "",
+    reviewer: Annotated[str, typer.Option(help="Analyst who reviewed the source claims.")] = "",
+) -> None:
+    """Inspect or attest source-claim review for an exact hunt revision."""
+    from hecate_runner.source_review import approve_source_review, inspect_source_review
+
+    workspace = Settings().hecate_workspace
+    try:
+        if approve:
+            reviewed = approve_source_review(workspace, hunt_id, digest=digest, reviewer=reviewer)
+            console.print(f"Recorded source-claim review for {hunt_id}: {reviewed}")
+        else:
+            console.print(f"Hunt digest: {inspect_source_review(workspace, hunt_id)}")
+            console.print("Review the hunt and its cited sources before attesting; no approval was recorded.")
+    except (OSError, ValueError) as exc:
+        console.print(f"[red]Source review refused:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+
 def publish_review(
     hunt_id: Annotated[str, typer.Argument(help="Hunt to inspect for public release.")],
     approve: Annotated[bool, typer.Option(help="Approve the exact inspected snapshot.")] = False,

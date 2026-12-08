@@ -161,6 +161,10 @@ def evaluate_promotion(
     sigma_files = list(query_dir.glob("*.yml")) + list(query_dir.glob("*.yaml"))
     if not sigma_files:
         apply(str(risk["missing_sigma"]), "no Sigma rule was generated for this hunt")
+    from hecate_runner.deploy_safety import _hash_telemetry_blockers
+
+    if blockers := _hash_telemetry_blockers(workspace, hunt_id):
+        raise ValueError("; ".join(blockers))
     if (
         not metadata.get("techniques")
         or not metadata.get("platform")
@@ -225,6 +229,10 @@ def evaluate_promotion(
             str(risk["unsupported_claims"]),
             f"grounding audit found {unsupported} unsupported claim(s)",
         )
+    from hecate_runner.source_review import source_review_blocker
+
+    if blocker := source_review_blocker(text, metadata):
+        raise ValueError(blocker)
     # BAS is optional for publish. Only a *live* attempt that failed is a risk.
     # Skipped / mock / synthetic results must not block or look like validation.
     if "bas_failed" in risk:

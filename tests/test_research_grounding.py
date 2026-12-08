@@ -71,9 +71,9 @@ def test_independent_research_reports_its_search_count(
     caplog.set_level(logging.INFO)
     result = _run(settings, independent)
     trail = _trail(caplog)
-    assert any("context quality: background research context, 3 web search(es)" in m for m in trail)
+    assert any("context quality: unverified web-search context, 3 web search(es)" in m for m in trail)
     assert not any("SOURCE-ONLY" in m for m in trail)
-    assert "(background research context, 3 web search(es))" in result.draft_path.read_text()
+    assert "(unverified web-search context, 3 web search(es))" in result.draft_path.read_text()
 
 
 def _research_only_technique(
@@ -115,7 +115,7 @@ def test_independent_research_cannot_support_a_technique_without_primary_source_
 
 
 def test_research_result_grounding_labels() -> None:
-    assert ResearchResult(web_searches=2).grounding == "independent"
+    assert ResearchResult(web_searches=2).grounding == "web-search-unverified"
     assert (
         ResearchResult(web_searches=0).grounding_label() == "background synthesis, 0 web searches"
     )
