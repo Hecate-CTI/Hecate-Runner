@@ -52,6 +52,7 @@ def _hash_telemetry_blockers(workspace: Path, hunt_id: str) -> list[str]:
         detection = rule.get("detection") or {}
         if not isinstance(detection, dict):
             continue
+
         def hash_fields(value: Any) -> set[str]:
             if isinstance(value, dict):
                 result: set[str] = set()
@@ -71,7 +72,11 @@ def _hash_telemetry_blockers(workspace: Path, hunt_id: str) -> list[str]:
     profile = workspace / "knowledge" / "environment.md"
     try:
         environment = read_artifact(profile, workspace)
-        documented = environment_fields(environment) if _verified_contract_rows(environment) is not None else {}
+        documented = (
+            environment_fields(environment)
+            if _verified_contract_rows(environment) is not None
+            else {}
+        )
     except (OSError, ValueError):
         documented = {}
     reasons = []
@@ -84,7 +89,9 @@ def _hash_telemetry_blockers(workspace: Path, hunt_id: str) -> list[str]:
             for field in names
         }
         if required_field not in fields:
-            reasons.append(f"{category} image-hash field {required_field} is not verified in environment profile")
+            reasons.append(
+                f"{category} image-hash field {required_field} is not verified in environment profile"
+            )
     return reasons
 
 

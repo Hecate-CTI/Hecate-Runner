@@ -31,7 +31,9 @@ def source_review(
             console.print(f"Recorded source-claim review for {hunt_id}: {reviewed}")
         else:
             console.print(f"Hunt digest: {inspect_source_review(workspace, hunt_id)}")
-            console.print("Review the hunt and its cited sources before attesting; no approval was recorded.")
+            console.print(
+                "Review the hunt and its cited sources before attesting; no approval was recorded."
+            )
     except (OSError, ValueError) as exc:
         console.print(f"[red]Source review refused:[/red] {exc}")
         raise typer.Exit(code=1) from exc

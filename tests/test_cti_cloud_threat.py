@@ -110,7 +110,11 @@ def test_reference_iam_mentions_do_not_become_observed_techniques(tmp_path: Path
 
     provider = CloudThreatProvider(cursor_file=tmp_path / "cursor.json")
     item = provider._entry_to_cti_item(
-        {"title": "Identity guidance", "summary": "Use sts:AssumeRole to configure your deployment.", "link": "https://example.org/guidance"},
+        {
+            "title": "Identity guidance",
+            "summary": "Use sts:AssumeRole to configure your deployment.",
+            "link": "https://example.org/guidance",
+        },
         "https://example.org/feed",
         datetime.now(UTC),
     )

@@ -60,7 +60,9 @@ def test_new_draft_source_claim_review_cannot_be_bypassed_by_readiness(tmp_path:
 
     ws = tmp_path / "ws"
     path = _write_hunt(ws, status="active")
-    path.write_text(path.read_text().replace("status: active", "status: active\nsource_claims_reviewed: false"))
+    path.write_text(
+        path.read_text().replace("status: active", "status: active\nsource_claims_reviewed: false")
+    )
     assert any("source claims" in reason for reason in live_deploy_blockers(ws, "H-0200"))
     digest = inspect_source_review(ws, "H-0200")
     with pytest.raises(ValueError, match="digest did not match"):
@@ -82,11 +84,19 @@ def test_live_hash_rule_requires_verified_process_hash_field(tmp_path: Path) -> 
     profile = ws / "knowledge" / "environment.md"
     profile.parent.mkdir()
     header = "## Telemetry availability contract\n| Source | Status | Index | Fields | Coverage | Retention | Evidence |\n"
-    profile.write_text(header + "| Endpoint process and lineage | verified | main | `Image`, `CommandLine` | linux | 30d | checked |\n")
+    profile.write_text(
+        header
+        + "| Endpoint process and lineage | verified | main | `Image`, `CommandLine` | linux | 30d | checked |\n"
+    )
     assert any("hashes" in reason for reason in live_deploy_blockers(ws, "H-0200"))
-    profile.write_text(header + "| Endpoint process and lineage | verified | main | `Image`, `Hashes` | linux | 30d | checked |\n")
+    profile.write_text(
+        header
+        + "| Endpoint process and lineage | verified | main | `Image`, `Hashes` | linux | 30d | checked |\n"
+    )
     assert live_deploy_blockers(ws, "H-0200") == []
-    profile.write_text(header + "| File events | verified | main | `Hashes` | linux | 30d | checked |\n")
+    profile.write_text(
+        header + "| File events | verified | main | `Hashes` | linux | 30d | checked |\n"
+    )
     assert any("hashes" in reason for reason in live_deploy_blockers(ws, "H-0200"))
 
 

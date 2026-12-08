@@ -483,7 +483,9 @@ def triage(
         and not _OBSERVED_ATTACK_RE.search(f"{stripped_title}\n{item.content or ''}")
         and not _has_indicators(item)
     ):
-        return TriageVerdict(True, "reference announcement or resilience guidance without an observed intrusion")
+        return TriageVerdict(
+            True, "reference announcement or resilience guidance without an observed intrusion"
+        )
     for pattern in _COMMENTARY_TITLE_PATTERNS:
         if any(pattern.search(candidate) for candidate in title_candidates):
             return TriageVerdict(

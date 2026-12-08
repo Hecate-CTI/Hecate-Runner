@@ -128,15 +128,23 @@ def test_promotion_policy_passes_on_bas_success(tmp_path: Path) -> None:
 
 
 def test_promotion_requires_review_of_new_generated_source_claims(tmp_path: Path) -> None:
-    workspace = _setup_test_workspace(tmp_path, bas_verified=True, bas_status="verified_true_positive")
+    workspace = _setup_test_workspace(
+        tmp_path, bas_verified=True, bas_status="verified_true_positive"
+    )
     hunt = workspace / "hunts" / "2026" / "Q4" / "H-0010.md"
-    hunt.write_text(hunt.read_text().replace("hunt_id: H-0010", "hunt_id: H-0010\nsource_claims_reviewed: false"))
+    hunt.write_text(
+        hunt.read_text().replace(
+            "hunt_id: H-0010", "hunt_id: H-0010\nsource_claims_reviewed: false"
+        )
+    )
     with pytest.raises(ValueError, match="source claims have not been reviewed"):
         evaluate_promotion(workspace, "H-0010")
 
 
 def test_promotion_refuses_hash_rule_without_documented_field(tmp_path: Path) -> None:
-    workspace = _setup_test_workspace(tmp_path, bas_verified=True, bas_status="verified_true_positive")
+    workspace = _setup_test_workspace(
+        tmp_path, bas_verified=True, bas_status="verified_true_positive"
+    )
     (workspace / "queries" / "H-0010" / "rule.yml").write_text(
         "logsource:\n  category: process_creation\ndetection:\n"
         "  selection:\n    Hashes|contains: SHA256=abc\n  condition: selection\n"

@@ -71,7 +71,9 @@ def test_independent_research_reports_its_search_count(
     caplog.set_level(logging.INFO)
     result = _run(settings, independent)
     trail = _trail(caplog)
-    assert any("context quality: unverified web-search context, 3 web search(es)" in m for m in trail)
+    assert any(
+        "context quality: unverified web-search context, 3 web search(es)" in m for m in trail
+    )
     assert not any("SOURCE-ONLY" in m for m in trail)
     assert "(unverified web-search context, 3 web search(es))" in result.draft_path.read_text()
 

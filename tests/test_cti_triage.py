@@ -112,8 +112,12 @@ def test_a_conference_word_alone_does_not_park() -> None:
     otherwise a genuine advisory mentioning a conference would be held back."""
     assert triage(_item("What We Learned Hunting APT29 in Azure")).park is False
     assert triage(_item("Threat actors exploit a flaw disclosed at Black Hat")).park is False
-    assert triage(_item("Attackers exploit AWS re:Invent announcement phishing lures")).park is False
-    assert triage(_item("Cloud Next announcements: attackers exploited CVE-2026-12345")).park is False
+    assert (
+        triage(_item("Attackers exploit AWS re:Invent announcement phishing lures")).park is False
+    )
+    assert (
+        triage(_item("Cloud Next announcements: attackers exploited CVE-2026-12345")).park is False
+    )
 
 
 def test_an_item_with_no_title_and_no_tags_is_not_parked() -> None:
