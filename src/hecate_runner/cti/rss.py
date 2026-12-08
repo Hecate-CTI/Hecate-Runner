@@ -327,9 +327,12 @@ class RssProvider(CTIProvider):
         if not feed_url or not identifiers:
             log.warning("Cannot advance RSS cursor: item missing feed metadata (%r)", item)
             return
-        cursor = RssCursorState.load(self.cursor_file)
-        cursor.advance_all(feed_url, identifiers)
-        cursor.save(self.cursor_file)
+        from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+        with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+            cursor = RssCursorState.load(self.cursor_file)
+            cursor.advance_all(feed_url, identifiers)
+            cursor.save(self.cursor_file)
 
     # --- Internal --------------------------------------------------------------
 

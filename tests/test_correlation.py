@@ -119,6 +119,36 @@ Vulnerability in edge appliances.
     assert match.confidence >= 0.85
 
 
+def test_correlator_ignores_defanged_source_references(tmp_path: Path) -> None:
+    """A defanged reference in an existing hunt must not stop correlation."""
+    hunts_dir = tmp_path / "hunts"
+    hunts_dir.mkdir()
+    (hunts_dir / "H-0001.md").write_text(
+        """---
+hunt_id: H-0001
+title: "VPN Gateway Exploitation"
+techniques: ["T1190"]
+---
+# H-0001: VPN Gateway Exploitation
+Reference: https://www[.]example[.]org/advisory
+CVE-2026-4444 is actively exploited.
+""",
+        encoding="utf-8",
+    )
+
+    match = ThreatEntityCorrelator(hunts_dir).correlate(
+        CTIItem(
+            source="cloud_threat",
+            title="CVE-2026-4444 exploitation",
+            content="Active exploitation of CVE-2026-4444.",
+            source_url="https://feed.example.test/advisory",
+        )
+    )
+
+    assert match is not None
+    assert match.hunt_id == "H-0001"
+
+
 def test_correlator_matches_existing_hunt_actor_alias(tmp_path: Path) -> None:
     hunts_dir = tmp_path / "hunts" / "2026"
     hunts_dir.mkdir(parents=True)
@@ -582,3 +612,28 @@ Active campaign using CVE-2026-2222 and C2 domain evil-c2-domain.com.
     # clear_cache clears the profile cache
     ThreatEntityCorrelator.clear_cache()
     assert len(_HUNT_PROFILE_CACHE) == 0
+
+
+def test_correlator_ignores_editorial_publisher_domains(tmp_path: Path) -> None:
+    hunts_dir = tmp_path / "hunts"
+    hunts_dir.mkdir(parents=True)
+    (hunts_dir / "H-0038.md").write_text(
+        """---
+hunt_id: H-0038
+title: "macOS ClickFix"
+---
+- **CTI Sources & References:** https://www.huntress.com/blog/mac-crypto-draining-malware
+- Malware report from https://www.wiz.io/blog/cloud-case and target.com
+""",
+        encoding="utf-8",
+    )
+    correlator = ThreatEntityCorrelator(hunts_dir)
+    for host in ("www.huntress.com", "www.wiz.io", "target.com"):
+        item = CTIItem(
+            source="otx",
+            identifier=f"id-{host}",
+            title="Completely unrelated campaign",
+            content=f"Reference blog https://{host}/blog/other-report with no overlapping C2.",
+            metadata={"indicators": {"domain": [host]}},
+        )
+        assert correlator.correlate(item) is None

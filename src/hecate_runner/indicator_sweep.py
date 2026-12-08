@@ -363,8 +363,10 @@ def vt_behavior_pivot(
     from hecate_agent.core.grounding import TechniqueFact
 
     technique_names: dict[str, str] = {}
+    canonical_techniques: list[str] = []
     if lookup_fn is not None:
         for tid in techniques:
+            canonical_tid = tid
             try:
                 meta = lookup_fn(tid)
             except Exception:
@@ -377,18 +379,27 @@ def vt_behavior_pivot(
                     or getattr(meta, "name", None)
                 )
             ):
+                _add_unique(canonical_techniques, canonical_tid, 12)
                 continue
+            resolved_id = str(getattr(meta, "technique_id", "") or "").strip().upper()
+            if (
+                getattr(meta, "superseded_from", "")
+                and resolved_id
+                and _ATTACK_ID_RE.match(resolved_id)
+            ):
+                canonical_tid = resolved_id
+            _add_unique(canonical_techniques, canonical_tid, 12)
             names = tuple(
                 n for n in (getattr(meta, "name", ""), getattr(meta, "parent_name", "")) if n
             )
             if names:
-                technique_names[tid] = names[0]
+                technique_names[canonical_tid] = names[0]
             canon_platforms = tuple(
                 _CANONICAL_OS[str(plat).strip().lower()]
                 for plat in (getattr(meta, "platforms", ()) or ())
                 if str(plat).strip().lower() in _CANONICAL_OS
             )
-            technique_facts[tid] = TechniqueFact(
+            technique_facts[canonical_tid] = TechniqueFact(
                 valid=bool(getattr(meta, "found", True)),
                 superseded_by=(
                     getattr(meta, "superseded_from", "") and getattr(meta, "technique_id", "")
@@ -402,10 +413,13 @@ def vt_behavior_pivot(
                     tactics.append(tactic)
             for canon in canon_platforms:
                 attack_os_counts[canon] += 1
+        techniques = canonical_techniques
 
-    if not platforms and attack_os_counts:
-        top_os, top_count = attack_os_counts.most_common(1)[0]
-        if len(attack_os_counts) == 1 or top_count == len(techniques):
+    if not platforms and attack_os_counts and technique_facts:
+        top_two = attack_os_counts.most_common(2)
+        top_os, top_count = top_two[0]
+        resolved_count = len(technique_facts)
+        if top_count == resolved_count and (len(top_two) == 1 or top_two[1][1] < top_count):
             platforms = [top_os]
 
     from hecate_runner.orchestrator_derivations import (

@@ -2,17 +2,28 @@
 
 from __future__ import annotations
 
+import contextlib
 import grp
 import json
 import logging
 import os
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from hecate_agent.core.atomic_write import atomic_write_text
 
+from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
 log = logging.getLogger(__name__)
+
+
+def seconds_until_next_utc_day(*, now: datetime | None = None) -> float:
+    """Seconds until the next UTC midnight (daily quota reset)."""
+    current = now.astimezone(UTC) if now is not None else datetime.now(UTC)
+    nxt = current.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    return max(1.0, (nxt - current).total_seconds())
 
 
 def diagnose_state_file_access(path: Path) -> str | None:
@@ -85,7 +96,25 @@ class OrchestratorState:
             )
 
     def save(self, path: Path) -> None:
-        atomic_write_text(path, json.dumps(asdict(self), indent=2))
+        with exclusive_file_lock(lock_path_for(path), blocking=True):
+            atomic_write_text(path, json.dumps(asdict(self), indent=2))
+
+    def sync_from(self, other: OrchestratorState) -> None:
+        """Copy persisted fields from another instance in place."""
+        for attr in self.__dataclass_fields__:
+            val = getattr(other, attr)
+            setattr(self, attr, dict(val) if isinstance(val, dict) else val)
+
+    @classmethod
+    @contextlib.contextmanager
+    def mutate(cls, path: Path) -> Iterator[OrchestratorState]:
+        """Atomically load, yield for modification, and persist quota state under flock."""
+        with exclusive_file_lock(lock_path_for(path), blocking=True):
+            state = cls.load(path)
+            try:
+                yield state
+            finally:
+                atomic_write_text(path, json.dumps(asdict(state), indent=2))
 
     # --- Behaviors ---------------------------------------------------------
 

@@ -76,7 +76,7 @@ from hecate_runner.orchestrator_validation import (
     run_purple_team_validation,
 )
 from hecate_runner.parked_store import park, prune_parked
-from hecate_runner.state import OrchestratorState
+from hecate_runner.state import OrchestratorState, seconds_until_next_utc_day
 from hecate_runner.trail import CycleTrail, clip, listing
 
 log = logging.getLogger(__name__)
@@ -205,6 +205,7 @@ class Orchestrator(
         self._enriched_context: str = ""
         self._enrichment_citations: list[dict[str, str]] = []
         self._reserved_quota_kind: str = ""
+        self._state_file_backed: bool = False
         self._vt_pivot_techniques: list[str] = []
         self._vt_pivot_observables: list[str] = []
         self._vt_pivot_context: str = ""
@@ -237,15 +238,21 @@ class Orchestrator(
 
         if self.settings.parked_max_age_days > 0:
             prune_parked(self.settings.cti_queue_dir_resolved, self.settings.parked_max_age_days)
+        self._state_file_backed = True
         try:
             result = self._run_body(state, dry_run=dry_run)
-            state.mark_run(success=result.ok)
+
+            def _record_completion(s: OrchestratorState) -> None:
+                s.mark_run(success=result.ok)
+                if result.outcome == "draft_created":
+                    now_iso = datetime.now(UTC).isoformat()
+                    if self._reserved_quota_kind == "sweep":
+                        s.last_sweep_iso = now_iso
+                    else:
+                        s.last_draft_iso = now_iso
+
+            self._mutate_state(state, _record_completion)
             if result.outcome == "draft_created":
-                now_iso = datetime.now(UTC).isoformat()
-                if self._reserved_quota_kind == "sweep":
-                    state.last_sweep_iso = now_iso
-                else:
-                    state.last_draft_iso = now_iso
                 self._reserved_quota_kind = "settled"
             self.trail.step(
                 "done",
@@ -258,25 +265,28 @@ class Orchestrator(
             return result
         except Exception as exc:  # top-level guard
             log.exception("Cycle failed unexpectedly: %s", exc)
-            self._refund_reserved_slot(state)
-            state.mark_run(success=False)
+            if self._reserved_quota_kind in ("draft", "sweep"):
+                self._refund_reserved_slot(state)
+            elif self._reserved_quota_kind == "":
+                # Mocked _run_body stage tests may mutate memory state directly.
+                state.refund_draft()
+                self._reserved_quota_kind = ""
+            self._mutate_state(state, lambda s: s.mark_run(success=False))
             self.trail.step("done", "error after %.0fs: %s", self.trail.elapsed, clip(str(exc)))
             result = RunResult(outcome="error", detail=str(exc))
             return result
         finally:
+            self._state_file_backed = False
             try:
-                state.save(self.settings.state_file)
-            finally:
-                try:
-                    MetricsStore(self.settings.metrics_file).append(
-                        self.metrics.to_record(
-                            outcome=result.outcome,
-                            hunt_id=result.hunt_id,
-                            research_id=result.research_id,
-                        )
+                MetricsStore(self.settings.metrics_file).append(
+                    self.metrics.to_record(
+                        outcome=result.outcome,
+                        hunt_id=result.hunt_id,
+                        research_id=result.research_id,
                     )
-                except Exception as exc:  # telemetry must not change a cycle result
-                    log.warning("Could not persist stage metrics (%s)", exc)
+                )
+            except Exception as exc:  # telemetry must not change a cycle result
+                log.warning("Could not persist stage metrics (%s)", exc)
             log.info("=== Orchestrator cycle complete ===")
 
     def _reset_llm_call_log(self) -> None:
@@ -355,11 +365,24 @@ class Orchestrator(
             else False
         )
 
+    def _mutate_state(self, state: OrchestratorState, fn: Any) -> Any:
+        """Apply *fn* under the workspace state lock when backed by a persistent state file."""
+        if not self._state_file_backed:
+            return fn(state)
+        with OrchestratorState.mutate(self.settings.state_file) as fresh:
+            outcome = fn(fresh)
+        state.sync_from(fresh)
+        return outcome
+
     def _refund_reserved_slot(self, state: OrchestratorState) -> None:
         """Refund whichever quota slot (draft or indicator sweep) was reserved."""
-        if self._reserved_quota_kind == "sweep":
-            state.refund_sweep()
-        elif self._reserved_quota_kind in ("draft", ""):
+        kind = self._reserved_quota_kind
+        if kind == "sweep":
+            self._mutate_state(state, lambda s: s.refund_sweep())
+        elif kind == "draft":
+            self._mutate_state(state, lambda s: s.refund_draft())
+        elif kind == "":
+            # Direct stage calls bypass _run_body and mutate *state* in memory only.
             state.refund_draft()
         self._reserved_quota_kind = ""
 
@@ -445,71 +468,105 @@ class Orchestrator(
         parked_count: int,
         dry_run: bool,
     ) -> RunResult | None:
-        """Enforce spacing cooldown between hunts and reserve a draft or sweep quota slot."""
+        """Enforce spacing cooldown between hunts and atomically reserve a draft or sweep slot."""
         is_sweep = self._is_indicator_sweep_item(item)
         if is_sweep:
             effective_spacing = self.settings.min_hours_between_sweeps
             quota_limit = self.settings.max_indicator_sweeps_per_day
-            spacing_fn = state.check_sweep_spacing
-            reserve_fn = state.check_and_reserve_sweep
             quota_kind = "sweep"
             track = "indicator sweep"
         else:
             effective_spacing = self.settings.min_hours_between_drafts
             quota_limit = self.settings.max_drafts_per_day
-            spacing_fn = state.check_spacing
-            reserve_fn = state.check_and_reserve_draft
             quota_kind = "draft"
             track = "narrative research"
 
-        if not dry_run and quota_limit < 900000:
-            spaced, elapsed = spacing_fn(effective_spacing)
-            if not spaced:
-                log.info(
-                    "Spacing cooldown active for %s: last %s was %.1fh ago (min spacing: %.1fh). Leaving CTI in queue.",
-                    track,
-                    quota_kind,
-                    elapsed,
-                    effective_spacing,
+        def _try_reserve(s: OrchestratorState) -> tuple[str, float, float, int]:
+            if not dry_run and quota_limit < 900000:
+                spaced, elapsed = (
+                    s.check_sweep_spacing(effective_spacing)
+                    if is_sweep
+                    else s.check_spacing(effective_spacing)
                 )
-                self.trail.step(
-                    "quota",
-                    "spacing cooldown (%s): last %s was %.1fh ago (needs %.1fh); item stays queued",
-                    track,
-                    quota_kind,
-                    elapsed,
-                    effective_spacing,
-                )
-                remaining_sec = max(0.0, (effective_spacing - elapsed) * 3600.0)
-                return RunResult(
-                    outcome="spacing_cooldown",
-                    detail=f"{elapsed:.1f}h/{effective_spacing:.1f}h",
-                    cooldown_remaining_sec=remaining_sec,
-                    parked_count=parked_count,
-                )
+                if not spaced:
+                    rem = max(0.0, (effective_spacing - elapsed) * 3600.0)
+                    return "spacing", elapsed, rem, s.drafts_today
+            reserved = (
+                s.check_and_reserve_sweep(quota_limit)
+                if is_sweep
+                else s.check_and_reserve_draft(quota_limit)
+            )
+            if not reserved:
+                used = s.sweeps_today if is_sweep else s.drafts_today
+                return "quota", float(used), 0.0, s.drafts_today
+            if dry_run:
+                if is_sweep:
+                    s.refund_sweep()
+                else:
+                    s.refund_draft()
+                return "dry_run", 0.0, 0.0, s.drafts_today
+            used = s.sweeps_today if is_sweep else s.drafts_today
+            return "reserved", float(used), 0.0, s.drafts_today
 
-        if not reserve_fn(quota_limit):
+        status, metric_val, remaining_sec, drafts_snapshot = self._mutate_state(state, _try_reserve)
+
+        if status == "spacing":
+            elapsed = metric_val
             if is_sweep:
-                # Defer sweep-only feeds when behavioral draft budget remains so
-                # raw hash queues do not starve narrative CTI behind them.
-                if state.drafts_today < self.settings.max_drafts_per_day:
+                today = datetime.now(UTC).strftime("%Y-%m-%d")
+                effective_drafts = 0 if (state.date and state.date != today) else drafts_snapshot
+                if effective_drafts < self.settings.max_drafts_per_day:
                     defer = getattr(self.cti, "defer", None)
                     if callable(defer):
-                        defer(item)
+                        defer(item, cooldown_sec=min(86400.0, max(60.0, remaining_sec)))
+            log.info(
+                "Spacing cooldown active for %s: last %s was %.1fh ago (min spacing: %.1fh). Leaving CTI in queue.",
+                track,
+                quota_kind,
+                elapsed,
+                effective_spacing,
+            )
+            self.trail.step(
+                "quota",
+                "spacing cooldown (%s): last %s was %.1fh ago (needs %.1fh); item stays queued",
+                track,
+                quota_kind,
+                elapsed,
+                effective_spacing,
+            )
+            return RunResult(
+                outcome="spacing_cooldown",
+                detail=f"{elapsed:.1f}h/{effective_spacing:.1f}h",
+                cooldown_remaining_sec=remaining_sec,
+                parked_count=parked_count,
+            )
+
+        if status == "quota":
+            used = int(metric_val)
+            if is_sweep:
+                # Defer sweep-only feeds until UTC midnight when behavioral draft
+                # budget remains so raw hash queues do not starve narrative CTI.
+                if drafts_snapshot < self.settings.max_drafts_per_day:
+                    defer = getattr(self.cti, "defer", None)
+                    if callable(defer):
+                        defer(
+                            item,
+                            cooldown_sec=min(86400.0, max(300.0, seconds_until_next_utc_day())),
+                        )
                 log.warning(
                     "Daily indicator sweep quota reached (%d/%d). Deferring sweep item.",
-                    state.sweeps_today,
+                    used,
                     quota_limit,
                 )
                 self.trail.step(
                     "quota",
                     "daily indicator sweep quota full (%d/%d); sweep deferred",
-                    state.sweeps_today,
+                    used,
                     quota_limit,
                 )
                 return RunResult(
                     outcome="sweep_quota_reached",
-                    detail=f"{state.sweeps_today}/{quota_limit}",
+                    detail=f"{used}/{quota_limit}",
                     parked_count=parked_count,
                 )
             log.warning(
@@ -519,11 +576,17 @@ class Orchestrator(
             self.trail.step("quota", "daily draft quota full; item stays queued")
             return RunResult(
                 outcome="quota_reached",
-                detail=f"{state.drafts_today}/{quota_limit}",
+                detail=f"{used}/{quota_limit}",
+            )
+
+        if status == "dry_run":
+            log.info("[dry-run] Would call hecate and write a draft; leaving CTI in queue.")
+            return RunResult(
+                outcome="dry_run", detail=item.content[:100], parked_count=parked_count
             )
 
         self._reserved_quota_kind = quota_kind
-        used_count = state.sweeps_today if is_sweep else state.drafts_today
+        used_count = int(metric_val)
         self.trail.step(
             "quota",
             "%s slot %d/%d reserved",
@@ -531,13 +594,6 @@ class Orchestrator(
             used_count,
             quota_limit,
         )
-
-        if dry_run:
-            log.info("[dry-run] Would call hecate and write a draft; leaving CTI in queue.")
-            self._refund_reserved_slot(state)  # reverse the reservation in dry-run
-            return RunResult(
-                outcome="dry_run", detail=item.content[:100], parked_count=parked_count
-            )
         return None
 
     def _execute_enrichment_phase(
@@ -586,9 +642,12 @@ class Orchestrator(
             and self.settings.research_enabled
             and intel_has_narrative
             and not skip_research_quota
-            and not state.check_and_reserve_research(
-                self.settings.max_research_runs_per_day,
-                max_attempts=self.settings.max_research_attempts_per_day,
+            and not self._mutate_state(
+                state,
+                lambda s: s.check_and_reserve_research(
+                    self.settings.max_research_runs_per_day,
+                    max_attempts=self.settings.max_research_attempts_per_day,
+                ),
             )
         ):
             log.warning(
@@ -1040,7 +1099,7 @@ class Orchestrator(
                     reason,
                 )
                 self._refund_reserved_slot(state)
-                state.refund_research()
+                self._mutate_state(state, lambda s: s.refund_research())
                 self._advance_past(item)
                 return (
                     None,
@@ -1495,7 +1554,8 @@ class Orchestrator(
 
         try:
             self.cti.acknowledge(item)
-            state.save(self.settings.state_file)
+            if not self._state_file_backed:
+                state.save(self.settings.state_file)
         except Exception as exc:  # isolate from the top-level guard
             log.warning(
                 "Failed to acknowledge CTI item or save state after successfully drafting %s (%s); "
@@ -1535,6 +1595,7 @@ class Orchestrator(
     def _run_body(self, state: OrchestratorState, *, dry_run: bool) -> RunResult:
         """Execute one orchestrator cycle through its modular pipeline stages."""
         self._reset_cycle_context()
+        self._reserved_quota_kind = "none"
         with self.metrics.measure("cti_intake"):
             item, skipped, parked_count = self._next_actionable_item()
         if item is None:

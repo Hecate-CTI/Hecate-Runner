@@ -154,9 +154,12 @@ class MsrcProvider(CTIProvider):
         if not cve:
             log.warning("Cannot acknowledge MSRC item without CVE identifier (%r)", item)
             return
-        cursor = MsrcCursorState.load(self.cursor_file)
-        cursor.advance(str(cve))
-        cursor.save(self.cursor_file)
+        from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+        with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+            cursor = MsrcCursorState.load(self.cursor_file)
+            cursor.advance(str(cve))
+            cursor.save(self.cursor_file)
 
     def _fetch_updates_index(self) -> list[dict[str, Any]]:
         try:

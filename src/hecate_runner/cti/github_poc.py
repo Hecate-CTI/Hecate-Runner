@@ -23,8 +23,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from hecate_agent.core.atomic_write import atomic_write_text
-
 from hecate_runner.cti.base import ATTACK_TECHNIQUE_LINE, CTIItem, CTIProvider
 
 log = logging.getLogger(__name__)
@@ -296,16 +294,16 @@ class GitHubPocCursorState:
             return cls()
 
     def record_repo(self, repo_full_name: str, path: Path) -> None:
-        clean = repo_full_name.strip().lower()
-        if clean and clean not in self.seen_repos:
-            self.seen_repos.append(clean)
-            if len(self.seen_repos) > self.max_history:
-                self.seen_repos = self.seen_repos[-self.max_history :]
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                atomic_write_text(path, self.to_json())
-            except Exception as e:
-                log.warning("Failed to save GitHub PoC cursor state: %s", e)
+        from hecate_runner.work_locks import record_seen_token_locked
+
+        try:
+            seen = record_seen_token_locked(
+                path, "seen_repos", repo_full_name, max_history=self.max_history, lowercase=True
+            )
+            if seen:
+                self.seen_repos = seen
+        except Exception as e:
+            log.warning("Failed to save GitHub PoC cursor state: %s", e)
 
 
 class GitHubPocProvider(CTIProvider):

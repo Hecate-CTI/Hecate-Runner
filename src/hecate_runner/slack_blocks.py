@@ -1359,6 +1359,14 @@ def build_runner_status_card(settings: Settings) -> list[dict[str, Any]]:
         {
             "type": "mrkdwn",
             "text": (
+                "*Sweep Quota (24h):*\n⚠️ unavailable"
+                if quota_issue
+                else f"*Sweep Quota (24h):*\n`{state.sweeps_today} / {settings.max_indicator_sweeps_per_day}`"
+            ),
+        },
+        {
+            "type": "mrkdwn",
+            "text": (
                 "*Research Quota:*\n⚠️ unavailable"
                 if quota_issue
                 else f"*Research Quota:*\n`{state.research_runs_today} / {settings.max_research_runs_per_day}`"

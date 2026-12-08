@@ -130,9 +130,12 @@ class TriageProvider(CTIProvider):
         if not sample_id:
             log.warning("Cannot acknowledge Tria.ge item without sample_id (%r)", item)
             return
-        cursor = TriageCursorState.load(self.cursor_file)
-        cursor.advance(str(sample_id))
-        cursor.save(self.cursor_file)
+        from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+        with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+            cursor = TriageCursorState.load(self.cursor_file)
+            cursor.advance(str(sample_id))
+            cursor.save(self.cursor_file)
 
     def _fetch_recent_samples(self) -> list[dict[str, Any]]:
         url = f"{self.base_url}/search?query={self.search_query}&limit=20"

@@ -53,6 +53,18 @@ _CONTAINER_K8S_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+_CLOUD_RECON_PATTERNS = re.compile(
+    r"\b(?:list-users|get-caller-identity|describe-[a-z0-9-]+|"
+    r"cloud\s+infrastructure\s+discovery|account\s+discovery|aws\s+reconnaissance)\b",
+    re.IGNORECASE,
+)
+
+_CLOUD_STORAGE_EXFIL_PATTERNS = re.compile(
+    r"\b(?:s3:|bucket\s+(?:exposure|exfiltration|compromise|hijacking)|"
+    r"data\s+exfiltration|cloud\s+storage\s+(?:exfiltration|breach|compromise))\b",
+    re.IGNORECASE,
+)
+
 
 class CloudThreatError(RuntimeError):
     """Raised when an operation on the Cloud Threat provider fails."""
@@ -162,9 +174,12 @@ class CloudThreatProvider(CTIProvider):
         if not link:
             log.warning("Cannot acknowledge cloud threat item without link (%r)", item)
             return
-        cursor = CloudThreatCursorState.load(self.cursor_file)
-        cursor.advance(str(link))
-        cursor.save(self.cursor_file)
+        from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
+
+        with exclusive_file_lock(lock_path_for(self.cursor_file), blocking=True):
+            cursor = CloudThreatCursorState.load(self.cursor_file)
+            cursor.advance(str(link))
+            cursor.save(self.cursor_file)
 
     def _fetch_feed(self, url: str) -> str:
         try:
@@ -202,7 +217,6 @@ class CloudThreatProvider(CTIProvider):
         clean_text = html.unescape(re.sub(r"\s+", " ", clean_text)).strip()
 
         combined_text = f"{title}\n{clean_text}"
-        lowered = combined_text.lower()
 
         # Extract MITRE ATT&CK techniques
         explicit_techniques = _TECHNIQUE_RE.findall(combined_text)
@@ -215,18 +229,9 @@ class CloudThreatProvider(CTIProvider):
         if _CONTAINER_K8S_PATTERNS.search(combined_text):
             techniques.add("T1610")
             techniques.add("T1611")
-        if any(k in lowered for k in ("s3", "blob", "bucket", "exfiltration", "cloud storage")):
+        if _CLOUD_STORAGE_EXFIL_PATTERNS.search(combined_text):
             techniques.add("T1530")
-        if any(
-            k in lowered
-            for k in (
-                "discovery",
-                "reconnaissance",
-                "list-users",
-                "get-caller-identity",
-                "describe",
-            )
-        ):
+        if _CLOUD_RECON_PATTERNS.search(combined_text):
             techniques.add("T1580")
         if _CVE_RE.search(combined_text):
             techniques.add("T1190")
