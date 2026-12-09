@@ -64,6 +64,22 @@ def test_confirms_technique_rejects_simulation_and_fallback() -> None:
     )
 
 
+def test_confirms_technique_rejects_synthesized_probe_and_explicit_non_live() -> None:
+    for result in (
+        {"provider": "synthesized_probe"},
+        {"backend": "synthesized_probe"},
+        {"bas_type": "synthesized_probe"},
+        {"live": False},
+    ):
+        candidate = {
+            "status": "verified_true_positive",
+            "fidelity_scope": "behavioral",
+            **result,
+        }
+        assert confirms_technique(candidate) is False
+        assert result_status(candidate) == "simulation_match"
+
+
 def test_confirms_technique_accepts_live_behavioral() -> None:
     assert (
         confirms_technique(

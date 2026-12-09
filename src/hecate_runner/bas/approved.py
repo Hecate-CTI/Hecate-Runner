@@ -416,10 +416,16 @@ def _is_mock_or_synthetic(result: Mapping[str, Any]) -> bool:
     """True when the result is mock/synthesis — never live lab credit."""
     provider = str(result.get("provider") or "").strip().lower()
     backend = str(result.get("backend") or "").strip().lower()
+    bas_type = str(result.get("bas_type") or "").strip().lower()
     status = str(result.get("status") or "").strip().lower()
     if result.get("mock_fallback") is True:
         return True
-    if provider == "mock" or backend == "mock":
+    synthetic_providers = {"mock", "synthesized_probe", "synthetic", "simulation"}
+    if provider in synthetic_providers or backend in synthetic_providers:
+        return True
+    if bas_type in {"synthesized_probe", "synthetic", "simulation"}:
+        return True
+    if result.get("live") is False:
         return True
     return status in {"simulation_match", "simulation_no_match"}
 
