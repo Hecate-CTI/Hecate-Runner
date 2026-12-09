@@ -256,6 +256,25 @@ def test_watermark_store_persistence(tmp_path: Path) -> None:
 # --- HuntExecutionScheduler tests --------------------------------------------
 
 
+def test_repeated_clean_sweeps_keep_history_without_rewriting_hunt(mock_workspace: Path) -> None:
+    settings = Settings(hecate_workspace=mock_workspace, query_provider="mock")
+    scheduler = HuntExecutionScheduler(
+        settings=settings, provider=MockQueryProvider(responses=[0, 0])
+    )
+    hunt = mock_workspace / "hunts" / "2026" / "Q4" / "H-0021.md"
+
+    first = scheduler.stage_sweeps(hunt_id="H-0021", force=True)[0]
+    assert scheduler.execute_sweep(first.sweep_id, approver="test").outcome == "clean"
+    first_content = hunt.read_text()
+    second = scheduler.stage_sweeps(hunt_id="H-0021", force=True)[0]
+    assert scheduler.execute_sweep(second.sweep_id, approver="test").outcome == "clean"
+
+    assert hunt.read_text() == first_content
+    watermark = scheduler.store.get_watermark("H-0021")
+    assert watermark is not None and watermark.run_count == 2
+    assert scheduler.store.get_staged_sweep(second.sweep_id).status == "executed"
+
+
 def test_scheduler_stage_and_execute(mock_workspace: Path, monkeypatch) -> None:
     def no_model(*args, **kwargs):
         raise RuntimeError("No model configured for this offline scheduler test")

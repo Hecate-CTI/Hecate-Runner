@@ -22,6 +22,9 @@ hecate-runner sweep approve <SWEEP-ID>
 
 Use `sweep reject <SWEEP-ID>` to cancel. Continuous scheduling uses `sweep daemon`
 and the `HECATE_AUTO_HUNT_*` settings. Count-first gates and fetch ceilings apply.
+Consecutive zero-hit clean sweeps for the same hunt, target, and query file are
+recorded in the sweep store and watermark without repeatedly rewriting the hunt
+document. The first clean result, hits, and errors still update the document.
 This workflow does not run CTI-to-hunt generation. Optional finding analysis,
 pivots and tuning may call models.
 
