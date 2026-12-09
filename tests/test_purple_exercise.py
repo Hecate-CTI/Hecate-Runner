@@ -268,6 +268,7 @@ def test_bas_verified_rules_scoping_and_permission_error_resilience(tmp_path: Pa
     assert rules_10["verified_rule.yml"]["bucket"] == "verified_alert"
     assert rules_10["sibling_untested.yml"]["bucket"] != "verified_alert"
     assert by_hunt["H-0011"]["bucket"] == "unreadable_or_error"
+    assert report["summary"]["permission_denied_hunts"] == 1
 
 
 def test_navigator_layer_markdown_slack_and_cli(tmp_path: Path) -> None:
@@ -342,3 +343,113 @@ def test_navigator_layer_markdown_slack_and_cli(tmp_path: Path) -> None:
     assert json.loads(out_json.read_text())["summary"]["total_hunts"] == 2
     assert "T1082" in out_md.read_text()
     assert json.loads(out_layer.read_text())["domain"] == "enterprise-attack"
+
+
+def test_rule_rollup_replay_rule_file_and_cli_formats(tmp_path: Path, monkeypatch: object) -> None:
+    import sqlite3
+
+    # 1. Replay using continuous_replay's real 'rule_file' key -> matches both rule & hunt
+    _write_hunt(
+        tmp_path,
+        "H-0030",
+        techniques=["T1070.004"],
+        rules={"rm_rule.yml": _sigma_yaml("Deletion Miss", "T1070.004")},
+    )
+    _write_replay_result(
+        tmp_path,
+        "H-0030",
+        {
+            "ok": True,
+            "passed_rules": 0,
+            "failed_rules": 1,
+            "error_rules": 0,
+            "not_assessed_rules": 0,
+            "rule_results": [{"rule_file": "rm_rule.yml", "status": "failed"}],
+        },
+    )
+
+    # 2. Replay error_rules with otherwise verified BAS must report replay error cleanly
+    _write_hunt(
+        tmp_path,
+        "H-0031",
+        techniques=["T1059.004"],
+        extra_fm={
+            "bas_verified": True,
+            "bas_status": "verified_true_positive",
+            "bas_provider": "caldera",
+            "bas_siem_alert_fired": True,
+            "bas_fidelity_scope": "behavioral",
+        },
+        rules={"ok_rule.yml": _sigma_yaml("OK", "T1059.004")},
+    )
+    _write_replay_result(
+        tmp_path,
+        "H-0031",
+        {
+            "ok": True,
+            "passed_rules": 0,
+            "failed_rules": 0,
+            "error_rules": 1,
+            "not_assessed_rules": 0,
+            "rule_results": [],
+        },
+    )
+
+    # 3. Tracked disabled query in .hecate/siem/drift_history.db propagates to hunt level
+    _write_hunt(
+        tmp_path,
+        "H-0032",
+        techniques=["T1087.001"],
+        rules={
+            "enum.yml": _sigma_yaml("Account Enum", "T1087.001"),
+            "enum.eql": "process where true",
+        },
+    )
+    db_path = tmp_path / ".hecate" / "siem" / "drift_history.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE query_versions (hunt_id TEXT, target TEXT, file_name TEXT, version INTEGER, status TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO query_versions VALUES ('H-0032', 'elastic_eql', 'enum.eql', 1, 'disabled')"
+    )
+    conn.commit()
+    conn.close()
+
+    report = run_purple_exercise(tmp_path)
+    by_hunt = {h["hunt_id"]: h for h in report["hunts"]}
+
+    assert by_hunt["H-0030"]["bucket"] == "rule_logic_miss"
+    assert by_hunt["H-0030"]["rules"][0]["bucket"] == "rule_logic_miss"
+    assert by_hunt["H-0031"]["bucket"] == "rule_logic_miss"
+    assert "Replay error_rules=1" in by_hunt["H-0031"]["remediation"]
+    assert by_hunt["H-0032"]["bucket"] == "alerting_config_miss"
+    assert by_hunt["H-0032"]["rules"][0]["bucket"] == "alerting_config_miss"
+
+    # CLI --format json, --format markdown, --github-step-summary, and non-empty catalog fallback
+    summary_file = tmp_path / "gh_summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))  # type: ignore[attr-defined]
+    monkeypatch.delenv("HECATE_BAS_AUTO_TECHNIQUES", raising=False)  # type: ignore[attr-defined]
+    runner = CliRunner()
+    json_res = runner.invoke(
+        app,
+        ["purple-exercise", "--workspace", str(tmp_path), "--format", "json"],
+    )
+    assert json_res.exit_code == 0
+    assert json.loads(json_res.stdout)["summary"]["total_hunts"] == 3
+
+    md_res = runner.invoke(
+        app,
+        [
+            "purple-exercise",
+            "--workspace",
+            str(tmp_path),
+            "--format",
+            "markdown",
+            "--github-step-summary",
+        ],
+    )
+    assert md_res.exit_code == 0
+    assert "H-0032" in md_res.stdout
+    assert "H-0032" in summary_file.read_text()

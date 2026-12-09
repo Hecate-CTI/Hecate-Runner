@@ -473,7 +473,10 @@ def _classify_signals(
     if replay and isinstance(replay, dict):
         if rule_entry:
             for rr in replay.get("rule_results") or []:
-                if isinstance(rr, dict) and rr.get("rule") == rule_entry["rule_file"]:
+                if (
+                    isinstance(rr, dict)
+                    and (rr.get("rule_file") or rr.get("rule")) == rule_entry["rule_file"]
+                ):
                     replay_status = str(rr.get("status") or "").lower()
                     break
         replay_passed = int(replay.get("passed_rules") or 0)
@@ -500,13 +503,16 @@ def _classify_signals(
             )
         )
     ):
-        detail = (
-            f"Replay status={replay_status}"
-            if replay_status in {"failed", "error"}
-            else f"holdout={holdout_status}"
-            if holdout_status in {"failed", "error"}
-            else f"BAS/SIEM status={siem_status or bas_status or 'detection_miss'}"
-        )
+        if replay_status in {"failed", "error"}:
+            detail = f"Replay status={replay_status}"
+        elif rule_entry is None and replay_failed > 0:
+            detail = f"Replay failed_rules={replay_failed}"
+        elif rule_entry is None and replay_error > 0:
+            detail = f"Replay error_rules={replay_error}"
+        elif holdout_status in {"failed", "error"}:
+            detail = f"holdout={holdout_status}"
+        else:
+            detail = f"BAS/SIEM status={siem_status or bas_status or 'detection_miss'}"
         return (
             "rule_logic_miss",
             "live_miss" if is_live_behavioral else "synthetic_miss",
@@ -721,6 +727,24 @@ def _assess_single_hunt(
         approved_skip_reason=approved_skip_reason,
     )
 
+    # Roll up active rule-level misses (rule_logic_miss, telemetry_gap, alerting_config_miss)
+    # so hunt counts never contradict rule counts or mask confirmed rule failures.
+    _active_miss_buckets = {"rule_logic_miss", "telemetry_gap", "alerting_config_miss"}
+    active_rule_misses = [r for r in rule_assessments if r["bucket"] in _active_miss_buckets]
+    if active_rule_misses:
+        worst_miss = max(
+            active_rule_misses,
+            key=lambda r: BUCKET_SPECS[r["bucket"]].severity_rank,
+        )
+        if (
+            hunt_bucket not in _active_miss_buckets
+            or BUCKET_SPECS[worst_miss["bucket"]].severity_rank
+            > BUCKET_SPECS[hunt_bucket].severity_rank
+        ):
+            hunt_bucket = worst_miss["bucket"]
+            evidence_tier = worst_miss["evidence_tier"]
+            remediation = f"{worst_miss['rule_file']}: {worst_miss['remediation']}"
+
     # Propagate unreadable error flag if rules exist alongside unreadable siblings and hunt otherwise looks only untestable.
     if hunt_errors and hunt_bucket == "untestable_scope_gap":
         hunt_bucket = "unreadable_or_error"
@@ -879,6 +903,13 @@ def run_purple_exercise(
     def _pct(num: int, den: int) -> float:
         return round((num / den) * 100.0, 1) if den > 0 else 0.0
 
+    permission_denied_hunts = sum(
+        1
+        for h in hunts
+        if h["bucket"] == "unreadable_or_error"
+        and any("permission denied" in err.lower() for err in h.get("errors") or [])
+    )
+
     workspace_errors = [v for k, v in read_errors.items() if not is_valid_hunt_id(k)] + bas_warnings
 
     return {
@@ -889,6 +920,7 @@ def run_purple_exercise(
             "total_rules": total_rules,
             "bucket_counts": bucket_counts,
             "rule_bucket_counts": rule_bucket_counts,
+            "permission_denied_hunts": permission_denied_hunts,
             "coverage_metrics": {
                 "live_alert_verified_pct": _pct(live_alert_count, total_hunts),
                 "live_bas_verified_pct": _pct(live_bas_count, total_hunts),
@@ -1019,12 +1051,20 @@ def render_purple_exercise_markdown(report: dict[str, Any]) -> str:
         f"- **ATT&CK Techniques Covered / Open Gaps:** {summary.get('techniques_total', 0)} total, "
         f"{summary.get('techniques_live_verified', 0)} live verified, "
         f"{summary.get('techniques_with_gaps', 0)} with gaps",
-        "",
-        "## Diagnostic Bucket Breakdown",
-        "",
-        "| Bucket | Hunts | Rules | Classification |",
-        "| --- | ---: | ---: | --- |",
     ]
+    if perm_denied := summary.get("permission_denied_hunts", 0):
+        lines.append(
+            f"- **Unreadable Due to Permissions:** {perm_denied} hunt(s) require private workspace service-role access"
+        )
+    lines.extend(
+        [
+            "",
+            "## Diagnostic Bucket Breakdown",
+            "",
+            "| Bucket | Hunts | Rules | Classification |",
+            "| --- | ---: | ---: | --- |",
+        ]
+    )
 
     rule_counts = summary.get("rule_bucket_counts") or {}
     for key in ORDERED_BUCKET_KEYS:
