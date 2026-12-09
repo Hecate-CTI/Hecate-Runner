@@ -674,10 +674,15 @@ def bas_verify_cmd(
 
     sensor = None
     if resolved_provider == "caldera" and target.environment == "lab" and norm_platform == "linux":
+        from hecate_runner.bas.lab_profile import lab_profile_from_settings
         from hecate_runner.bas.sensor import LabProcessSensor
 
         try:
-            sensor = LabProcessSensor(settings.bas_sensor_container, settings.bas_linux_host)
+            sensor = LabProcessSensor(
+                settings.bas_sensor_container,
+                settings.bas_linux_host,
+                profile=lab_profile_from_settings(settings),
+            )
             sensor.preflight()
         except Exception as sensor_exc:
             console.print(f"[yellow]Sensor preflight notice: {sensor_exc}[/yellow]")

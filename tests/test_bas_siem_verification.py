@@ -797,3 +797,66 @@ def test_elastic_eql_rejects_malformed_or_ambiguous_matches(hits):
             start_dt=now,
             end_dt=now,
         )
+
+
+def test_elastic_verifier_searches_distinct_ingest_index_when_forwarding(
+    mock_siem_workspace: Path,
+    monkeypatch,
+) -> None:
+    from unittest.mock import MagicMock, patch
+
+    from hecate_runner.bas.base import DetonationResult
+
+    eql_file = (
+        mock_siem_workspace
+        / "queries"
+        / "H-0011"
+        / "process_creation__execution_of_comsvcs_dll_minidump_via_rundll32_exe_for_lsass.eql"
+    )
+    eql_file.write_text('process where process.name == "rundll32.exe"\n', encoding="utf-8")
+
+    monkeypatch.setenv("ELASTIC_URL", "https://elastic.example:9200")
+    monkeypatch.setenv("ELASTIC_API_KEY", "elastic-secret-token")
+    monkeypatch.setenv("ELASTIC_INDEX", "hecate-synthetic")
+    monkeypatch.setenv("ELASTIC_INGEST_INDEX", "hecate-hunts-lab-20261209")
+    monkeypatch.delenv("KIBANA_URL", raising=False)
+
+    detonation = DetonationResult(
+        success=True,
+        hunt_id="H-0011",
+        technique_id="T1003.001",
+        ability_id="ab-test",
+        provider="caldera",
+        cleanup_success=True,
+        start_time_utc="2026-12-09T00:00:00+00:00",
+        end_time_utc="2026-12-09T00:00:02+00:00",
+        duration_seconds=2.0,
+        exit_code=0,
+        stdout="",
+        stderr="",
+        telemetry_signatures=[
+            {
+                "data_source": "process_creation",
+                "category": "process_creation",
+                "Image": "C:\\Windows\\System32\\rundll32.exe",
+                "CommandLine": "rundll32.exe comsvcs.dll MiniDump",
+            }
+        ],
+    )
+
+    mock_http_client = MagicMock()
+    mock_http_client.__enter__.return_value = mock_http_client
+    mock_http_client.post.return_value.json.return_value = {"id": "eql-1", "hits": {"events": [{}]}}
+
+    with (
+        patch("hecate_runner.bas.siem_verifier.forward_events_to_elastic", return_value=1),
+        patch("httpx.Client", return_value=mock_http_client),
+    ):
+        verifier = SiemAlertVerifier(
+            workspace=mock_siem_workspace, max_wait_sec=0.05, poll_interval_sec=0.001
+        )
+        res = verifier.verify_detonation_alert(detonation, hunt_id="H-0011", siem_target="elastic")
+
+    assert res.status == "query_match"
+    posted_url = mock_http_client.post.call_args.args[0]
+    assert "hecate-synthetic,hecate-hunts-lab-20261209/_eql/search" in posted_url
