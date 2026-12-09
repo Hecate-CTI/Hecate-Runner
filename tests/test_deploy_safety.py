@@ -295,6 +295,25 @@ def test_smoke_check_cannot_claim_bas_verified(tmp_path: Path) -> None:
     )
     assert any("BAS is marked verified" in x for x in live_deploy_blockers(ws, "H-0200"))
 
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        'bas_verified: "true"\nbas_live: "false"\nbas_provider: caldera',
+        "bas_verified: true\nbas_provider: synthesized-probe",
+        "bas_verified: true\nbas_type: synthetic_probe",
+        'bas_verified: true\nbas_type: "synthetic-probe"',
+    ],
+)
+def test_deploy_gate_rejects_string_and_alias_synthetic_bas_claims(
+    tmp_path: Path, metadata: str
+) -> None:
+    ws = tmp_path / "ws"
+    hunt = _write_hunt(ws)
+    original = hunt.read_text()
+    hunt.write_text(original.replace("publish_check: pass", f"{metadata}\npublish_check: pass"))
+    assert any("BAS is marked verified" in x for x in live_deploy_blockers(ws, "H-0200"))
+
     hunt.write_text(
         original.replace(
             "publish_check: pass",

@@ -28,17 +28,37 @@ class DeployBlockedError(ValueError):
 
 
 _BLOCKING_TAGS = frozenset({"parked", "activation-gate", "activation_gate"})
+_SYNTHETIC_BAS_LABELS = frozenset(
+    {
+        "mock",
+        "mock_fallback",
+        "synthesized_probe",
+        "synthesized-probe",
+        "synthetic",
+        "synthetic_probe",
+        "synthetic-probe",
+        "simulation",
+    }
+)
 
 
 def evidence_quality_blockers(workspace: Path, hunt_id: str, metadata: dict[str, Any]) -> list[str]:
     """Reject contradictory validation claims and explicitly failed rule holdouts."""
     reasons: list[str] = []
-    if metadata.get("bas_verified") is True and (
-        metadata.get("bas_live") is False
-        or str(metadata.get("bas_fidelity_scope") or "").lower() == "smoke_check"
-        or str(metadata.get("bas_provider") or "").lower() in {"mock", "synthesized_probe"}
-        or str(metadata.get("bas_type") or "").lower() == "synthesized_probe"
-        or str(metadata.get("bas_status") or "").lower()
+    bas_verified = metadata.get("bas_verified") is True or str(
+        metadata.get("bas_verified") or ""
+    ).strip().lower() in {"true", "yes", "1"}
+    bas_not_live = metadata.get("bas_live") is False or str(
+        metadata.get("bas_live") or ""
+    ).strip().lower() in {"false", "no", "0"}
+    synthetic_provider = str(metadata.get("bas_provider") or "").strip().lower()
+    synthetic_type = str(metadata.get("bas_type") or "").strip().lower()
+    if bas_verified and (
+        bas_not_live
+        or str(metadata.get("bas_fidelity_scope") or "").strip().lower() == "smoke_check"
+        or synthetic_provider in _SYNTHETIC_BAS_LABELS
+        or synthetic_type in _SYNTHETIC_BAS_LABELS
+        or str(metadata.get("bas_status") or "").strip().lower()
         in {"simulation_match", "smoke_check_match"}
     ):
         reasons.append("BAS is marked verified despite synthetic, mock, or smoke-check evidence")

@@ -1898,10 +1898,14 @@ def build_sweep_result_card(
         icon = "🟢"
         color = COLOR_SUCCESS
         status_text = "Not observed (0 matching events within tested scope)"
-    elif outcome == "hits_detected" and "no production finding was recorded" in detail.lower():
+    elif outcome == "hits_detected" and "all matched events are lab telemetry" in detail.lower():
         icon = "🔬"
         color = COLOR_INFO
         status_text = f"Lab Telemetry Only ({matched_count} events; no production finding)"
+    elif outcome == "hits_detected" and "remaining matches are unclassified" in detail.lower():
+        icon = "🔬"
+        color = COLOR_INFO
+        status_text = f"Lab Sample; Remaining Matches Unclassified ({matched_count} total)"
     elif outcome == "hits_detected":
         icon = "⚠️"
         color = COLOR_WARNING

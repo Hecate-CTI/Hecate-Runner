@@ -517,7 +517,7 @@ def test_lab_only_hits_do_not_increment_production_hunt_counters(
     )
     result = scheduler.execute_sweep(staged.sweep_id, approver="test")
     assert result.ok
-    assert "no production finding was recorded" in result.detail
+    assert "no production finding was recorded" in result.detail.lower()
     assert scheduler.store.get_watermark("H-0021").last_matched_count == 1
     hunt_path = find_hunt_path(mock_workspace, "H-0021")
     assert hunt_path is not None
@@ -527,3 +527,105 @@ def test_lab_only_hits_do_not_increment_production_hunt_counters(
     from hecate_runner.slack_blocks import build_sweep_result_card
 
     assert "Lab Telemetry Only" in str(build_sweep_result_card(result))
+
+
+def test_mixed_lab_and_production_hits_record_only_production_events(
+    mock_workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from hecate_runner.execution import scheduler as scheduler_module
+    from hecate_runner.execution.safe_gate import SafeExecutionResult
+    from hecate_runner.execution.triage_agent import FindingTriageAgent
+
+    settings = Settings(
+        hecate_workspace=mock_workspace,
+        query_provider="mock",
+        auto_hunt_fusion_enabled=False,
+        auto_hunt_pivots_enabled=False,
+    )
+    scheduler = HuntExecutionScheduler(settings=settings, provider=MockQueryProvider(responses=[]))
+    staged = scheduler.stage_sweeps(hunt_id="H-0021", force=True)[0]
+    monkeypatch.setattr(
+        scheduler.gate,
+        "execute_safely",
+        lambda *a, **k: SafeExecutionResult(
+            hunt_id="H-0021",
+            target="splunk",
+            outcome="hits_detected",
+            matched_count=2,
+            events=[
+                {"_hecate_synthetic": True, "Image": "/tmp/lab-probe"},
+                {"Image": "/usr/bin/suspicious"},
+            ],
+        ),
+    )
+    monkeypatch.setattr(
+        FindingTriageAgent,
+        "triage",
+        lambda *a, **k: SimpleNamespace(
+            finding_id=None,
+            verdict="inconclusive",
+            confidence=0.4,
+            recommended_action="pivot",
+            extracted_entities={},
+            technique_matches=[],
+            summary="test event",
+            rationale="test only",
+            reviewed_event_count=1,
+            event_count=1,
+        ),
+    )
+    monkeypatch.setattr(scheduler.store, "record_finding", lambda report: "FINDING-TEST")
+    recorded: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        scheduler_module,
+        "record_hunt_execution",
+        lambda *a, **kwargs: recorded.append(kwargs),
+    )
+
+    result = scheduler.execute_sweep(staged.sweep_id, approver="test")
+
+    assert result.ok
+    assert result.matched_count == 2  # raw SIEM total stays available for debugging
+    assert len(recorded) == 1
+    assert recorded[0]["matched_count"] == 1
+    assert recorded[0]["events"] == [{"Image": "/usr/bin/suspicious"}]
+
+
+def test_partial_lab_sample_is_not_written_as_production_findings(
+    mock_workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hecate_runner.execution import scheduler as scheduler_module
+    from hecate_runner.execution.safe_gate import SafeExecutionResult
+
+    settings = Settings(hecate_workspace=mock_workspace, query_provider="mock")
+    scheduler = HuntExecutionScheduler(settings=settings, provider=MockQueryProvider(responses=[]))
+    staged = scheduler.stage_sweeps(hunt_id="H-0021", force=True)[0]
+    monkeypatch.setattr(
+        scheduler.gate,
+        "execute_safely",
+        lambda *a, **k: SafeExecutionResult(
+            hunt_id="H-0021",
+            target="splunk",
+            outcome="hits_detected",
+            matched_count=5,
+            events=[{"_hecate_synthetic": True, "Image": "/tmp/lab-probe"}],
+        ),
+    )
+    recorded: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        scheduler_module,
+        "record_hunt_execution",
+        lambda *a, **kwargs: recorded.append(kwargs),
+    )
+
+    result = scheduler.execute_sweep(staged.sweep_id, approver="test")
+
+    assert result.ok
+    assert recorded == []
+    assert "reported 5 match(es) but returned 1 event(s)" in result.detail
+    assert "no production finding was recorded" in result.detail.lower()
+    from hecate_runner.slack_blocks import build_sweep_result_card
+
+    assert "Lab Sample; Remaining Matches Unclassified" in str(build_sweep_result_card(result))
