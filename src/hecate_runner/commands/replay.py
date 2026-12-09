@@ -1,8 +1,9 @@
 """Read-only independent synthetic case evaluation and portfolio purple exercises."""
 
 import json
+import os
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 from hecate_agent.core.atomic_write import atomic_write_text
@@ -73,6 +74,17 @@ def purple_exercise_cmd(
         bool,
         typer.Option("--fail-on-gap", help="Exit with code 1 if any actionable gap exists."),
     ] = False,
+    output_format: Annotated[
+        Literal["table", "markdown", "json"],
+        typer.Option("--format", "-f", help="Console output format: table, markdown, or json."),
+    ] = "table",
+    github_step_summary: Annotated[
+        bool,
+        typer.Option(
+            "--github-step-summary",
+            help="Append Markdown gap summary to GITHUB_STEP_SUMMARY if set.",
+        ),
+    ] = False,
 ) -> None:
     """Run a portfolio-wide purple team exercise assessment and ATT&CK gap diagnosis."""
     from hecate_runner.config import Settings
@@ -88,41 +100,59 @@ def purple_exercise_cmd(
         hunt_ids=hunt_filters,
         include_retired=include_retired,
         run_replay=run_replay,
-        allowed_techniques=settings.bas_auto_techniques,
+        allowed_techniques=settings.bas_auto_techniques or None,
     )
+
+    markdown_text: str | None = None
+    if output_markdown or github_step_summary or output_format == "markdown":
+        markdown_text = render_purple_exercise_markdown(report)
 
     if output_json:
         output_json.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(output_json, json.dumps(report, indent=2), mode=0o644)
-    if output_markdown:
+    if output_markdown and markdown_text is not None:
         output_markdown.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(output_markdown, render_purple_exercise_markdown(report), mode=0o644)
+        atomic_write_text(output_markdown, markdown_text, mode=0o644)
     if output_layer:
         output_layer.parent.mkdir(parents=True, exist_ok=True)
         layer = build_gap_navigator_layer(report)
         atomic_write_text(output_layer, json.dumps(layer, indent=2), mode=0o644)
+    if github_step_summary and markdown_text is not None:
+        summary_file = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+        if summary_file:
+            with Path(summary_file).open("a", encoding="utf-8") as fh:
+                fh.write(markdown_text + "\n")
 
     console = Console()
     summary = report["summary"]
-    cov = summary["coverage_metrics"]
-    table = Table(title=f"Purple Team Portfolio Assessment ({summary['total_hunts']} hunts)")
-    table.add_column("Bucket", style="bold")
-    table.add_column("Hunts", justify="right")
-    table.add_column("Rules", justify="right")
-    for key in ORDERED_BUCKET_KEYS:
-        spec = BUCKET_SPECS[key]
-        table.add_row(
-            spec.label,
-            str(summary["bucket_counts"][key]),
-            str(summary["rule_bucket_counts"][key]),
+    if output_format == "json":
+        typer.echo(json.dumps(report, indent=2))
+    elif output_format == "markdown" and markdown_text is not None:
+        typer.echo(markdown_text)
+    else:
+        cov = summary["coverage_metrics"]
+        table = Table(title=f"Purple Team Portfolio Assessment ({summary['total_hunts']} hunts)")
+        table.add_column("Bucket", style="bold")
+        table.add_column("Hunts", justify="right")
+        table.add_column("Rules", justify="right")
+        for key in ORDERED_BUCKET_KEYS:
+            spec = BUCKET_SPECS[key]
+            table.add_row(
+                spec.label,
+                str(summary["bucket_counts"][key]),
+                str(summary["rule_bucket_counts"][key]),
+            )
+        console.print(table)
+        console.print(
+            f"Live SIEM alert verified: {cov['live_alert_verified_pct']}% | "
+            f"Live BAS verified: {cov['live_bas_verified_pct']}% | "
+            f"Synthetic/smoke only: {cov['synthetic_or_smoke_pct']}% | "
+            f"ATT&CK techniques with gaps: {summary['techniques_with_gaps']}/{summary['techniques_total']}"
         )
-    console.print(table)
-    console.print(
-        f"Live SIEM alert verified: {cov['live_alert_verified_pct']}% | "
-        f"Live BAS verified: {cov['live_bas_verified_pct']}% | "
-        f"Synthetic/smoke only: {cov['synthetic_or_smoke_pct']}% | "
-        f"ATT&CK techniques with gaps: {summary['techniques_with_gaps']}/{summary['techniques_total']}"
-    )
+        if perm_denied := summary.get("permission_denied_hunts", 0):
+            console.print(
+                f"[dim]Permission denied on {perm_denied} private hunt(s); run as service role for full coverage.[/dim]"
+            )
 
     if notify:
         from hecate_runner.notifications import notify_purple_exercise
