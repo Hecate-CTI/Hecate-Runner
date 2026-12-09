@@ -1,12 +1,22 @@
-"""Read-only independent synthetic case evaluation."""
+"""Read-only independent synthetic case evaluation and portfolio purple exercises."""
 
+import json
 from pathlib import Path
 from typing import Annotated
 
 import typer
+from hecate_agent.core.atomic_write import atomic_write_text
 from rich.console import Console
+from rich.table import Table
 
 from hecate_runner.continuous_replay import evaluate_hunt_replay
+from hecate_runner.purple_exercise import (
+    BUCKET_SPECS,
+    ORDERED_BUCKET_KEYS,
+    build_gap_navigator_layer,
+    render_purple_exercise_markdown,
+    run_purple_exercise,
+)
 
 
 def replay_check(
@@ -24,3 +34,101 @@ def replay_check(
         raise typer.Exit(1)
     if report.get("not_assessed_rules"):
         raise typer.Exit(2)
+
+
+def purple_exercise_cmd(
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", "-w", help="Private Hecate workspace path (default: config)."),
+    ] = None,
+    hunt: Annotated[
+        list[str] | None,
+        typer.Option("--hunt", help="Filter to specific hunt ID(s), e.g. --hunt H-0030."),
+    ] = None,
+    include_retired: Annotated[
+        bool,
+        typer.Option("--include-retired", help="Include retired/decommissioned hunts."),
+    ] = False,
+    run_replay: Annotated[
+        bool,
+        typer.Option("--run-replay", help="Evaluate offline replay fixtures when uncached."),
+    ] = False,
+    output_json: Annotated[
+        Path | None,
+        typer.Option("--output-json", help="Write structured purple exercise report JSON."),
+    ] = None,
+    output_markdown: Annotated[
+        Path | None,
+        typer.Option("--output-markdown", help="Write actionable Markdown gap report."),
+    ] = None,
+    output_layer: Annotated[
+        Path | None,
+        typer.Option("--output-layer", help="Write ATT&CK Navigator JSON gap layer."),
+    ] = None,
+    notify: Annotated[
+        bool,
+        typer.Option("--notify", help="Send purple exercise summary card to Slack."),
+    ] = False,
+    fail_on_gap: Annotated[
+        bool,
+        typer.Option("--fail-on-gap", help="Exit with code 1 if any actionable gap exists."),
+    ] = False,
+) -> None:
+    """Run a portfolio-wide purple team exercise assessment and ATT&CK gap diagnosis."""
+    from hecate_runner.config import Settings
+
+    settings = Settings()
+    ws = Path(workspace) if workspace else settings.hecate_workspace
+    hunt_filters: list[str] | None = None
+    if hunt:
+        hunt_filters = [item.strip() for raw in hunt for item in raw.split(",") if item.strip()]
+
+    report = run_purple_exercise(
+        ws,
+        hunt_ids=hunt_filters,
+        include_retired=include_retired,
+        run_replay=run_replay,
+        allowed_techniques=settings.bas_auto_techniques,
+    )
+
+    if output_json:
+        output_json.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(output_json, json.dumps(report, indent=2), mode=0o644)
+    if output_markdown:
+        output_markdown.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(output_markdown, render_purple_exercise_markdown(report), mode=0o644)
+    if output_layer:
+        output_layer.parent.mkdir(parents=True, exist_ok=True)
+        layer = build_gap_navigator_layer(report)
+        atomic_write_text(output_layer, json.dumps(layer, indent=2), mode=0o644)
+
+    console = Console()
+    summary = report["summary"]
+    cov = summary["coverage_metrics"]
+    table = Table(title=f"Purple Team Portfolio Assessment ({summary['total_hunts']} hunts)")
+    table.add_column("Bucket", style="bold")
+    table.add_column("Hunts", justify="right")
+    table.add_column("Rules", justify="right")
+    for key in ORDERED_BUCKET_KEYS:
+        spec = BUCKET_SPECS[key]
+        table.add_row(
+            spec.label,
+            str(summary["bucket_counts"][key]),
+            str(summary["rule_bucket_counts"][key]),
+        )
+    console.print(table)
+    console.print(
+        f"Live SIEM alert verified: {cov['live_alert_verified_pct']}% | "
+        f"Live BAS verified: {cov['live_bas_verified_pct']}% | "
+        f"Synthetic/smoke only: {cov['synthetic_or_smoke_pct']}% | "
+        f"ATT&CK techniques with gaps: {summary['techniques_with_gaps']}/{summary['techniques_total']}"
+    )
+
+    if notify:
+        from hecate_runner.notifications import notify_purple_exercise
+
+        ok, msg = notify_purple_exercise(settings, report)
+        console.print(f"[dim]Slack notification: {'sent' if ok else msg}[/dim]")
+
+    if fail_on_gap and summary["has_actionable_gaps"]:
+        raise typer.Exit(1)
