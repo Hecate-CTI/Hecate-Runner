@@ -458,3 +458,38 @@ def test_scheduler_slack_notification_filtering(
     assert res_allow.ok
     assert res_allow.matched_count == 0
     assert len(notifications_executed) == 1
+
+
+def test_explicit_lab_events_are_not_sent_to_adversary_triage(
+    mock_workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hecate_runner.execution.safe_gate import SafeExecutionResult
+    from hecate_runner.execution.triage_agent import FindingTriageAgent
+
+    settings = Settings(hecate_workspace=mock_workspace, query_provider="mock")
+    scheduler = HuntExecutionScheduler(settings=settings, provider=MockQueryProvider(responses=[]))
+    staged = scheduler.stage_sweeps(hunt_id="H-0021", force=True)[0]
+    monkeypatch.setattr(
+        scheduler.gate,
+        "execute_safely",
+        lambda *a, **k: SafeExecutionResult(
+            hunt_id="H-0021",
+            target="splunk",
+            outcome="hits_detected",
+            matched_count=1,
+            events=[
+                {"_raw": '{"_hecate_synthetic": true, "Image": "/bin/sh"}'},
+                {"_index": "hecate-synthetic", "_source": {"Image": "/usr/bin/curl"}},
+                {"_index": "hecate-bas-lab", "_source": {"Image": "/usr/bin/nc"}},
+            ],
+        ),
+    )
+    monkeypatch.setattr(
+        FindingTriageAgent,
+        "triage",
+        lambda *a, **k: pytest.fail("lab event reached adversary triage"),
+    )
+    result = scheduler.execute_sweep(staged.sweep_id, approver="test")
+    assert result.triage_report is None
+    assert "3 explicitly marked lab event(s) excluded from adversary triage" in result.detail
+    assert scheduler.store.get_watermark("H-0021").last_matched_count == 1

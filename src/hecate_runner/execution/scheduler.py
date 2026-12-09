@@ -7,6 +7,7 @@ and invokes the SafeExecutionGate.
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from collections.abc import Callable
@@ -38,6 +39,34 @@ DIALECT_EXTENSIONS: dict[str, tuple[str, ...]] = {
 
 #: path -> (mtime_ns, canonical_status, hunt_id, title, frontmatter)
 _HUNT_FM_CACHE: dict[str, tuple[int, str, str, str, dict[str, Any]]] = {}
+
+
+def _is_explicit_lab_event(event: Any) -> bool:
+    """Identify marked lab events without guessing about unmarked telemetry."""
+    if not isinstance(event, dict):
+        return False
+    documents = [event]
+    for key in ("_source", "_raw"):
+        value = event.get(key)
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (ValueError, TypeError):
+                continue
+        if isinstance(value, dict):
+            documents.append(value)
+    for row in documents:
+        marker = row.get("_hecate_synthetic")
+        if marker is True or str(marker).strip().lower() in {"true", "1", "yes"}:
+            return True
+        if row.get("hecate_bas_run_id"):
+            return True
+        index = str(row.get("index") or row.get("_index") or "").lower()
+        if index.startswith(
+            ("hecate_synthetic", "hecate-synthetic", "hecate-bas-lab", "hecate-hunts-lab")
+        ):
+            return True
+    return False
 
 
 class HuntExecutionScheduler:
@@ -386,7 +415,13 @@ class HuntExecutionScheduler:
 
         # Triage telemetry hits if events were retrieved
         triage_report = None
-        if result.outcome == "hits_detected" and result.events:
+        triage_events = [event for event in result.events if not _is_explicit_lab_event(event)]
+        lab_count = len(result.events) - len(triage_events)
+        if lab_count:
+            result.detail += (
+                f" {lab_count} explicitly marked lab event(s) excluded from adversary triage."
+            )
+        if result.outcome == "hits_detected" and triage_events:
             try:
                 from hecate_runner.execution.normalizer import normalize_events
                 from hecate_runner.execution.triage_agent import FindingTriageAgent
@@ -399,7 +434,7 @@ class HuntExecutionScheduler:
                     hypothesis = str(fm.get("hypothesis") or fm.get("title") or "")
                     techniques = list(fm.get("techniques") or [])
 
-                normalized = normalize_events(result.events, staged.target_siem, staged.hunt_id)
+                normalized = normalize_events(triage_events, staged.target_siem, staged.hunt_id)
 
                 # Automatic endpoint-to-network fusion if enabled
                 if getattr(self.settings, "auto_hunt_fusion_enabled", True):

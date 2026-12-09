@@ -245,3 +245,13 @@ hecate_review:
     (workspace / "queries" / "H-0010" / "rule.yml").write_text(rejected_rule, encoding="utf-8")
     with pytest.raises(ValueError, match="publish check blocking finding"):
         evaluate_promotion(workspace, "H-0010")
+
+
+def test_failed_holdout_cannot_be_promoted(tmp_path: Path) -> None:
+    workspace = _setup_test_workspace(
+        tmp_path, bas_verified=True, bas_status="verified_true_positive"
+    )
+    rule = workspace / "queries" / "H-0010" / "rule.yml"
+    rule.write_text(rule.read_text() + "\nx_hecate_synthetic_holdout_status: failed\n")
+    with pytest.raises(ValueError, match="withheld synthetic holdout failed"):
+        evaluate_promotion(workspace, "H-0010")

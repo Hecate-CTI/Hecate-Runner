@@ -161,9 +161,11 @@ def evaluate_promotion(
     sigma_files = list(query_dir.glob("*.yml")) + list(query_dir.glob("*.yaml"))
     if not sigma_files:
         apply(str(risk["missing_sigma"]), "no Sigma rule was generated for this hunt")
-    from hecate_runner.deploy_safety import _hash_telemetry_blockers
+    from hecate_runner.deploy_safety import _hash_telemetry_blockers, evidence_quality_blockers
 
     if blockers := _hash_telemetry_blockers(workspace, hunt_id):
+        raise ValueError("; ".join(blockers))
+    if blockers := evidence_quality_blockers(workspace, hunt_id, metadata):
         raise ValueError("; ".join(blockers))
     if (
         not metadata.get("techniques")

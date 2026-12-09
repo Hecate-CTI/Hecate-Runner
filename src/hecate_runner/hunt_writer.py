@@ -513,8 +513,8 @@ def _render_sigma_section(req: DraftHuntRequest) -> str:
     matched = sum(1 for r in replay if r.get("matched"))
     replayed = sum(1 for r in replay if r.get("status") and r.get("status") != "no_replay_events")
     parts = [
-        f"> {len(req.sigma_rules)} Sigma rule(s) auto-drafted from the source intelligence, "
-        "one per applicable log source.",
+        f"> {len(req.sigma_rules)} Sigma rule(s) auto-drafted from the source intelligence. "
+        "Embedded rules are snapshots; use the current rule files as the source of truth.",
     ]
     if replayed:
         # H-0021 read "validated against dynamic adversary emulation telemetry" when
