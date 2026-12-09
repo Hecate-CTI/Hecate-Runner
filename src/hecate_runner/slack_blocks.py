@@ -2057,3 +2057,111 @@ def build_sweep_result_card(
             )
 
     return [{"color": color, "blocks": sanitize_slack_blocks(blocks)}]
+
+
+def build_purple_exercise_card(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build a portfolio purple exercise & ATT&CK gap diagnosis summary card."""
+    summary = report.get("summary") or {}
+    buckets = summary.get("bucket_counts") or {}
+    cov = summary.get("coverage_metrics") or {}
+    has_gaps = bool(summary.get("has_actionable_gaps"))
+
+    color = COLOR_WARNING if has_gaps else COLOR_SUCCESS
+    if buckets.get("rule_logic_miss", 0) or buckets.get("telemetry_gap", 0):
+        color = COLOR_CRITICAL
+
+    top_gaps = [
+        h
+        for h in (report.get("hunts") or [])
+        if h.get("bucket")
+        in {
+            "rule_logic_miss",
+            "telemetry_gap",
+            "alerting_config_miss",
+            "untestable_scope_gap",
+            "unreadable_or_error",
+        }
+    ][:5]
+    gap_lines = [
+        f"• `{h['hunt_id']}` [`{h['bucket']}`]: {h.get('remediation', '')}" for h in top_gaps
+    ] or ["• No open detection or telemetry gaps identified."]
+
+    blocks: list[dict[str, Any]] = [
+        {
+            "type": "header",
+            "text": {
+                "type": "plain_text",
+                "text": "🛡️ Portfolio Purple Team Exercise & ATT&CK Gap Report",
+                "emoji": True,
+            },
+        },
+        {
+            "type": "section",
+            "fields": [
+                {
+                    "type": "mrkdwn",
+                    "text": (
+                        f"*Portfolio Scope:*\n`{summary.get('total_hunts', 0)} hunts / "
+                        f"{summary.get('total_rules', 0)} rules`"
+                    ),
+                },
+                {
+                    "type": "mrkdwn",
+                    "text": (
+                        f"*Live SIEM Alert Verified:*\n`{cov.get('live_alert_verified_pct', 0.0)}%`"
+                    ),
+                },
+                {
+                    "type": "mrkdwn",
+                    "text": (
+                        f"*Live BAS Verified (incl. local):*\n`{cov.get('live_bas_verified_pct', 0.0)}%`"
+                    ),
+                },
+                {
+                    "type": "mrkdwn",
+                    "text": (
+                        f"*Synthetic / Smoke Only:*\n`{cov.get('synthetic_or_smoke_pct', 0.0)}%`"
+                    ),
+                },
+                {
+                    "type": "mrkdwn",
+                    "text": (
+                        f"*Open Gaps (Logic / Telemetry / Alert / Scope):*\n"
+                        f"`{buckets.get('rule_logic_miss', 0)} / "
+                        f"{buckets.get('telemetry_gap', 0)} / "
+                        f"{buckets.get('alerting_config_miss', 0)} / "
+                        f"{buckets.get('untestable_scope_gap', 0)}`"
+                    ),
+                },
+                {
+                    "type": "mrkdwn",
+                    "text": (
+                        f"*ATT&CK Techniques (Live / Gaps):*\n"
+                        f"`{summary.get('techniques_live_verified', 0)} / "
+                        f"{summary.get('techniques_with_gaps', 0)} of {summary.get('techniques_total', 0)}`"
+                    ),
+                },
+            ],
+        },
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": "*Top Prioritized Gaps:*\n" + "\n".join(gap_lines),
+            },
+        },
+        {
+            "type": "context",
+            "elements": [
+                {
+                    "type": "mrkdwn",
+                    "text": (
+                        "Synthetic replay and smoke checks are reported separately from "
+                        "live behavioral/SIEM alert verification."
+                    ),
+                }
+            ],
+        },
+    ]
+
+    return [{"color": color, "blocks": sanitize_slack_blocks(blocks)}]

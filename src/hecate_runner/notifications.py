@@ -25,6 +25,7 @@ from hecate_runner.slack_blocks import (
     build_draft_card,
     build_hunt_completed_card,
     build_ops_metrics_card,
+    build_purple_exercise_card,
     build_purple_team_card,
     build_siem_drift_alert_card,
     build_threat_hunting_digest_card,
@@ -529,6 +530,29 @@ def send_test_notification(settings: Settings, channel: str | None = None) -> tu
         f"Verified communication from Hecate-Runner to `{target_channel}`."
     )
     return router.post_message(target_channel, text)
+
+
+def notify_purple_exercise(
+    settings: Settings,
+    report: dict[str, Any],
+    channel: str | None = None,
+) -> tuple[bool, str]:
+    """Post portfolio purple team exercise & ATT&CK gap report to Slack."""
+    router = SlackNotificationRouter(settings)
+    if not router.is_configured:
+        return False, "Slack unconfigured."
+
+    summary = report.get("summary") or {}
+    cov = summary.get("coverage_metrics") or {}
+    target_channel = channel or settings.slack_channel_purple_team
+    text = (
+        ":shield: *Portfolio Purple Team Exercise & ATT&CK Gap Report*\n"
+        f"*Hunts:* `{summary.get('total_hunts', 0)}` | "
+        f"*Live SIEM Verified:* `{cov.get('live_alert_verified_pct', 0.0)}%` | "
+        f"*Techniques w/ Gaps:* `{summary.get('techniques_with_gaps', 0)}/{summary.get('techniques_total', 0)}`"
+    )
+    attachments = build_purple_exercise_card(report)
+    return router.post_message(target_channel, text, attachments=attachments)
 
 
 def send_test_all_channels(settings: Settings) -> dict[str, tuple[bool, str]]:
