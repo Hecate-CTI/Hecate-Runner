@@ -6,6 +6,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from hecate_runner.lifecycle import find_hunt_path, parse_hunt_frontmatter
 from hecate_runner.work_locks import exclusive_file_lock, lock_path_for
@@ -31,7 +32,7 @@ def source_review_digest(content: str) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def source_review_blocker(content: str, metadata: dict) -> str | None:
+def source_review_blocker(content: str, metadata: dict[str, Any]) -> str | None:
     """Legacy hunts remain unchanged; new drafts require a matching review."""
     if "source_claims_reviewed" not in metadata:
         return None
