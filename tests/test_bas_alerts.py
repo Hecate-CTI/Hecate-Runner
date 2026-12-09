@@ -281,3 +281,9 @@ def test_elastic_searches_beyond_first_page_for_correlated_alert(elastic_alert_c
     assert find_fn(client, **args).sid == "matching"
     assert client.post.call_args_list[1].kwargs["json"]["from"] == 100
     assert "range" in client.post.call_args_list[0].kwargs["json"]["query"]["bool"]["filter"][1]
+
+
+def test_elastic_fired_alert_rejects_missing_hits(elastic_alert_case):
+    find_fn, build_client, _signal, args = elastic_alert_case
+    with pytest.raises(ValueError, match="malformed hits"):
+        find_fn(build_client(sig_payload={"hits": {}}), **args)

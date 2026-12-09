@@ -96,7 +96,45 @@ The host above is an example lab identity; it must match your allowlisted target
 `bas-check` also executes configured lab procedures. Use the deployment isolation
 script and authenticated catalog/agent inspection for read-only readiness checks.
 A query match is not fired-alert proof. Smoke checks and mock results never receive
-technique-validation credit. See the BAS guide for Splunk correlation requirements.
+technique-validation credit. See the BAS guide for Splunk and Elastic correlation
+requirements.
+
+## Elastic Security
+
+Elastic support covers three separate operations: running EQL hunt queries against
+Elasticsearch, deploying EQL detection rules to Kibana, and forwarding lab
+telemetry to check whether a deployed rule fired. Configure the private workspace
+or the appropriate isolated service environment; never commit credentials:
+
+```bash
+HECATE_RUNNER_QUERY_PROVIDER=elastic
+ELASTIC_URL=https://elasticsearch.example:9200
+KIBANA_URL=https://kibana.example:5601
+ELASTIC_API_KEY=<api-key>
+ELASTIC_INDEX=logs-endpoint-*
+ELASTIC_INGEST_INDEX=hecate-bas-lab
+ELASTIC_SYNTHETIC_INDEX=hecate-synthetic
+ELASTIC_TIMESTAMP_FIELD=@timestamp
+```
+
+The search index must cover the intended telemetry. Use dedicated concrete lab
+indices for forwarded events and give the API key only the access needed for the
+chosen operations. A rule used for BAS must also search the lab ingest index;
+otherwise forwarding succeeds but the rule cannot see the events. TLS verification
+is enabled by default; configure `ELASTIC_VERIFY_SSL` for the BAS forwarding and
+Kibana deployment paths according to the lab's TLS setup. See
+[BAS Elastic requirements](BAS_AUTOMATION.md#elastic-security) for proof limits.
+
+For an existing hunt with a matching Sigma rule and same-stem `.eql` companion,
+the following explicitly executes a configured lab procedure and asks Elastic
+for SIEM evidence:
+
+```bash
+hecate-runner bas-verify H-0001 --provider caldera --host hecate-bas-lab --env lab --siem --siem-target elastic --no-write-back
+```
+
+The host and hunt are examples and must be configured and authorized in the lab.
+Use `bas-synthesize --help` for the separate synthetic replay/forwarding path.
 
 ## Services
 
