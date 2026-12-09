@@ -471,3 +471,169 @@ def test_cli_writes_only_authoritative_alert_proof(tmp_path, monkeypatch, proved
         assert verification.call_args.kwargs["raw_events"] == observed
     else:
         verification.assert_not_called()
+
+
+def test_bas_verify_supports_elastic_target(tmp_path: Path, monkeypatch) -> None:
+    from datetime import UTC, datetime
+    from unittest.mock import MagicMock
+
+    from typer.testing import CliRunner
+
+    from hecate_runner.bas.base import DetonationResult, DetonationStage
+    from hecate_runner.bas.siem_verifier import SiemAlertVerificationResult
+    from hecate_runner.cli import app
+
+    runner = CliRunner()
+    ws = tmp_path / "ws"
+    (ws / "hunts").mkdir(parents=True)
+    (ws / "queries" / "H-EL99").mkdir(parents=True)
+    hunt = ws / "hunts" / "H-EL99.md"
+    hunt.write_text(
+        "---\nhunt_id: H-EL99\ntitle: Elastic Hunt\nplatform: [linux]\ntechniques: [T1033]\n---\n",
+        encoding="utf-8",
+    )
+    (ws / "queries" / "H-EL99" / "whoami.yml").write_text(
+        "title: Whoami\ntags: [attack.t1033]\nlogsource:\n  product: linux\n  category: process_creation\n"
+        "detection:\n  selection:\n    Image: /usr/bin/whoami\n  condition: selection\n",
+        encoding="utf-8",
+    )
+    (ws / "queries" / "H-EL99" / "whoami.eql").write_text(
+        'process where process.executable == "/usr/bin/whoami"\n',
+        encoding="utf-8",
+    )
+
+    mock_settings = MagicMock()
+    mock_settings.hecate_workspace = ws
+    mock_settings.hunts_root = ws / "hunts"
+    mock_settings.bas_allowed_hosts = ["lab-host"]
+    mock_settings.bas_allowed_accounts = []
+    mock_settings.bas_sensor_container = "hecate-bas-agent"
+    mock_settings.bas_linux_host = "lab-host"
+    mock_settings.bas_mode = "caldera"
+    mock_settings.query_provider = "elastic"
+    mock_settings.query_elastic_url = "https://es.example:9200"
+    mock_settings.hecate_bin_resolved = "hecate"
+
+    now = datetime.now(UTC).isoformat()
+    det_res = DetonationResult(
+        success=True,
+        hunt_id="H-EL99",
+        technique_id="T1033",
+        ability_id="ab-t1033",
+        provider="caldera",
+        cleanup_success=True,
+        start_time_utc=now,
+        end_time_utc=now,
+        duration_seconds=1.0,
+        exit_code=0,
+        stdout="",
+        stderr="",
+        stage=DetonationStage.COMPLETED,
+        telemetry_signatures=[],
+    )
+    provider = MagicMock(detonate=MagicMock(return_value=det_res))
+    sensor = MagicMock(
+        collect_fused=MagicMock(
+            return_value=[
+                {"Image": "/usr/bin/whoami", "CommandLine": "whoami", "timestamp_utc": now}
+            ]
+        )
+    )
+    ver_mock = MagicMock(
+        return_value=SiemAlertVerificationResult(
+            hunt_id="H-EL99",
+            technique_id="T1033",
+            ability_id="ab-t1033",
+            bas_provider="caldera",
+            siem_backend="elastic",
+            status="query_match",
+            rule_triggered=True,
+            telemetry_arrived=True,
+            detection_latency_sec=None,
+            query_match_latency_sec=0.5,
+            detonation_time_utc=now,
+            alert_time_utc="",
+            matched_events_count=1,
+            query_used='process where process.executable == "/usr/bin/whoami"',
+            search_job_id="eql-1",
+            siem_alert_fired=False,
+        )
+    )
+
+    monkeypatch.setenv("ELASTIC_URL", "https://es.example:9200")
+    monkeypatch.setenv("ELASTIC_API_KEY", "elastic-secret")
+    monkeypatch.setattr("hecate_runner.commands.bas._get_settings", lambda: mock_settings)
+    monkeypatch.setattr("hecate_runner.bas.get_bas_provider", lambda *a, **k: provider)
+    monkeypatch.setattr("hecate_runner.bas.sensor.LabProcessSensor", lambda *a, **k: sensor)
+    monkeypatch.setattr(
+        "hecate_runner.bas.siem_verifier.SiemAlertVerifier.verify_detonation_alert", ver_mock
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "bas-verify",
+            "H-EL99",
+            "--provider",
+            "caldera",
+            "--host",
+            "lab-host",
+            "--siem",
+            "--siem-target",
+            "elastic",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert ver_mock.call_args.kwargs["siem_target"] == "elastic"
+    assert "process.executable" in ver_mock.call_args.kwargs["candidate_query"]
+
+
+def test_bas_synthesize_forward_siem_elastic(tmp_path: Path, monkeypatch) -> None:
+    from unittest.mock import MagicMock, patch
+
+    from typer.testing import CliRunner
+
+    from hecate_runner.cli import app
+
+    runner = CliRunner()
+    ws = tmp_path / "ws"
+    qdir = ws / "queries" / "H-EL88"
+    qdir.mkdir(parents=True)
+    (qdir / "whoami.yml").write_text(
+        "title: Whoami\ntags: [attack.t1033]\nlogsource:\n  product: linux\n  category: process_creation\n"
+        "detection:\n  selection:\n    Image: /usr/bin/whoami\n  condition: selection\n",
+        encoding="utf-8",
+    )
+    (qdir / "whoami.eql").write_text(
+        'process where process.executable == "/usr/bin/whoami"\n', encoding="utf-8"
+    )
+
+    mock_settings = MagicMock()
+    mock_settings.hecate_workspace = ws
+    mock_settings.workspace = ws
+    mock_settings.public_repo_path = None
+    mock_settings.query_provider = "elastic"
+    monkeypatch.setattr("hecate_runner.commands.bas._get_settings", lambda: mock_settings)
+
+    with (
+        patch("hecate_runner.bas.forwarder.forward_events_to_elastic", return_value=2) as fwd,
+        patch(
+            "hecate_runner.bas.siem_verifier.SiemAlertVerifier.verify_synthetic_lab_query",
+            return_value={
+                "ok": True,
+                "status": "lab_query_match",
+                "rule": "whoami.yml",
+                "index": "hecate-synthetic",
+                "matched": 1,
+                "notes": ["Matched on attempt 1/3."],
+            },
+        ) as verify_lab,
+    ):
+        result = runner.invoke(
+            app, ["bas-synthesize", "H-EL88", "--forward-siem", "--siem", "elastic"]
+        )
+
+    assert result.exit_code == 0, result.output
+    fwd.assert_called_once()
+    assert verify_lab.call_args.kwargs["siem_target"] == "elastic"
+    assert "LAB QUERY MATCH" in result.output

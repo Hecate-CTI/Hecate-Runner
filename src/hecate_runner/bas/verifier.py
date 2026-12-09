@@ -319,15 +319,22 @@ class DetectionVerifier:
         if (
             not simulation
             and self.query_provider
-            and self.query_provider.name == "splunk"
+            and self.query_provider.name in {"splunk", "elastic"}
             and events_to_evaluate
         ):
             try:
-                from hecate_runner.bas.forwarder import forward_events_to_splunk
+                if self.query_provider.name == "elastic":
+                    from hecate_runner.bas.forwarder import forward_events_to_elastic
 
-                forwarded_count = forward_events_to_splunk(
-                    events_to_evaluate, workspace=self.workspace
-                )
+                    forwarded_count = forward_events_to_elastic(
+                        events_to_evaluate, workspace=self.workspace
+                    )
+                else:
+                    from hecate_runner.bas.forwarder import forward_events_to_splunk
+
+                    forwarded_count = forward_events_to_splunk(
+                        events_to_evaluate, workspace=self.workspace
+                    )
                 if forwarded_count > 0:
                     notes.append(
                         f"Forwarded {forwarded_count} sensor event(s) to live {self.query_provider.name.upper()} index."

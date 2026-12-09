@@ -91,8 +91,8 @@ def test_provider_bounds_and_real_empty_results(provider, transport):
         assert request.headers["Prefer"] == "wait=60"
     elif provider == "elastic":
         assert request.url.path == "/logs-endpoint-*/_eql/search"
-        assert request.url.params["allow_partial_search_results"] == "false"
-        assert body["size"] == 2 and body["query"].endswith("| head 2")
+        assert "allow_partial_search_results" not in request.url.params
+        assert body["size"] == 2 and body["query"] == QUERIES["elastic"]
         bounds = body["filter"]["range"]["@timestamp"]
         assert (
             datetime.fromisoformat(bounds["lt"]) - datetime.fromisoformat(bounds["gte"])
@@ -348,3 +348,15 @@ def test_invalid_target_configuration_never_sends_credentials(provider, changed,
     assert not result.ok
     assert "test-secret" not in result.detail
     assert not transport[0]
+
+
+def test_elastic_sample_query_preserves_syntax_and_size_bound(transport):
+    requests, responses = transport
+    responses.append(httpx.Response(200, json={"hits": {"sequences": []}}))
+    adapter = get_provider("elastic", env_overrides=CONFIG["elastic"])
+    query = "sample by host.name [process where true] [file where true]"
+    result = adapter.execute(proposal("elastic", query_text=query))
+    assert result.ok
+    body = json.loads(requests[0].content)
+    assert body["query"] == query
+    assert body["size"] == 2

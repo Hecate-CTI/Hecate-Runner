@@ -467,7 +467,9 @@ class ElasticQueryProvider(_HTTPQueryProvider):
         index = quote(env["ELASTIC_INDEX"], safe=",*:-_.")
         endpoint = f"{_base_url(env['ELASTIC_URL'])}/{index}/_eql/search"
         body = {
-            "query": f"{query.query_text.strip()}\n| head {query.limit}",
+            # Elasticsearch's size parameter bounds results without changing
+            # query semantics; EQL sample queries do not support pipes.
+            "query": query.query_text.strip(),
             "size": query.limit,
             "timestamp_field": env.get("ELASTIC_TIMESTAMP_FIELD", "@timestamp"),
             "filter": {
@@ -488,7 +490,7 @@ class ElasticQueryProvider(_HTTPQueryProvider):
                 "Authorization": f"ApiKey {env['ELASTIC_API_KEY']}",
                 "Content-Type": "application/json",
             },
-            {"allow_partial_search_results": "false"},
+            {},
         )
 
     def _cleanup_pending(self, client: httpx.Client, env: dict[str, str], data: Any) -> None:

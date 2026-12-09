@@ -97,6 +97,8 @@ class SelectedSigmaRule:
     yaml_text: str
     spl_query: str
     rank: tuple[int, str]
+    native_query: str = ""
+    query_suffix: str = ".spl"
 
 
 def iter_sigma_rule_files(query_dir: Path) -> list[Path]:
@@ -109,6 +111,7 @@ def select_primary_sigma_rule(
     query_dir: Path,
     *,
     technique_id: str | None = None,
+    query_suffix: str = ".spl",
 ) -> SelectedSigmaRule | None:
     """Pick the best behavioral Sigma YAML under ``queries/<hunt>/``.
 
@@ -146,21 +149,32 @@ def select_primary_sigma_rule(
 
     candidates.sort(key=lambda item: item[0])
     rank, path, content = candidates[0]
-    companion = path.with_suffix(".spl")
-    spl = ""
+    suffix = query_suffix if query_suffix.startswith(".") else f".{query_suffix}"
+    companion = path.with_suffix(suffix)
+    native = ""
     try:
         if companion.is_file():
-            spl = companion.read_text(encoding="utf-8").strip()
+            native = companion.read_text(encoding="utf-8").strip()
     except OSError:
         # Unreadable companion: still return the Sigma rule; lab proof can report
-        # no_companion_spl instead of crashing synthesize/verify selection.
-        spl = ""
+        # missing companion query instead of crashing synthesize/verify selection.
+        native = ""
+    spl = native if suffix == ".spl" else ""
+    if suffix != ".spl":
+        spl_companion = path.with_suffix(".spl")
+        try:
+            if spl_companion.is_file():
+                spl = spl_companion.read_text(encoding="utf-8").strip()
+        except OSError:
+            spl = ""
     return SelectedSigmaRule(
         path=path,
         name=path.name,
         yaml_text=content,
         spl_query=spl,
         rank=rank,
+        native_query=native,
+        query_suffix=suffix,
     )
 
 

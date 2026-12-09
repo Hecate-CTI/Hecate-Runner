@@ -603,3 +603,173 @@ def test_mock_siem_verifier_reports_unsupported_on_sigma_errors(
     assert any(
         "Offline Sigma evaluator rejected unsupported rule semantics" in n for n in res.notes
     )
+
+
+def test_elastic_siem_verifier_missing_credentials_refuses_mock(
+    mock_siem_workspace: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("ELASTIC_URL", raising=False)
+    monkeypatch.delenv("ELASTIC_API_KEY", raising=False)
+    det = MockBASProvider().detonate(DetonationRequest(hunt_id="H-0011", technique_id="T1003.001"))
+    det.provider = "caldera"
+    res = SiemAlertVerifier(mock_siem_workspace).verify_detonation_alert(
+        det, hunt_id="H-0011", siem_target="elastic"
+    )
+    assert res.status == "unconfigured_credentials"
+    assert res.siem_backend == "elastic"
+    assert res.rule_triggered is False
+    assert any("refusing silent mock fallback" in n for n in res.notes)
+
+
+def test_elastic_siem_verifier_query_match_and_correlated_alert_proof(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from datetime import UTC, datetime
+
+    import httpx
+    from hecate_agent.api import deploy_transpiled_query
+
+    from hecate_runner.siem_drift import get_detection_validations, get_siem_drift_metrics
+
+    ws = tmp_path / "ws"
+    qdir = ws / "queries" / "H-EL01"
+    qdir.mkdir(parents=True)
+    init_drift_db(ws).close()
+
+    eql_query = 'process where process.executable:"*/whoami" and process.command_line:"*whoami*"'
+    (qdir / "whoami_proc.yml").write_text(
+        "title: Whoami Process Discovery\ntags:\n  - attack.t1033\n"
+        "logsource:\n  product: linux\n  category: process_creation\n"
+        "detection:\n  selection:\n    Image|endswith: /whoami\n  condition: selection\n",
+        encoding="utf-8",
+    )
+    (qdir / "whoami_proc.eql").write_text(eql_query + "\n", encoding="utf-8")
+
+    monkeypatch.setenv("ELASTIC_URL", "https://es.example:9200")
+    monkeypatch.setenv("KIBANA_URL", "https://kibana.example:5601")
+    monkeypatch.setenv("ELASTIC_API_KEY", "-".join(["elastic", "fixture"]))
+    monkeypatch.setenv("ELASTIC_INDEX", "hecate-synthetic")
+
+    verifier = SiemAlertVerifier(ws, max_wait_sec=0.05, poll_interval_sec=0.001)
+    q, src, yml = verifier.resolve_candidate_rule("H-EL01", "T1033", siem_target="elastic")
+    assert q == eql_query
+    assert src == "whoami_proc.yml"
+    assert "attack.t1033" in yml
+
+    expected_rule_id = deploy_transpiled_query(
+        "elastic_eql", eql_query, "H-EL01", "Whoami Process Discovery", dry_run=True
+    )["remote_id"]
+
+    det = MockBASProvider().detonate(DetonationRequest(hunt_id="H-EL01", technique_id="T1033"))
+    det.provider = "caldera"
+    det.telemetry_signatures = [
+        {
+            "product": "linux",
+            "category": "process_creation",
+            "Image": "/usr/bin/whoami",
+            "CommandLine": "whoami",
+            "timestamp_utc": det.start_time_utc,
+        }
+    ]
+
+    forwarded: list[dict] = []
+
+    def fake_forward(events, **kwargs):
+        forwarded.extend(events)
+        return len(events)
+
+    def fake_post(self_client, url, **kwargs):
+        if url.endswith("/_eql/search"):
+            return httpx.Response(
+                200,
+                json={"id": "eql-job-1", "hits": {"events": [{"_source": forwarded[0]}]}},
+                request=httpx.Request("POST", url),
+            )
+        if url.endswith("/api/detection_engine/signals/search"):
+            return httpx.Response(
+                200,
+                json={
+                    "hits": {
+                        "hits": [
+                            {
+                                "_id": "elastic-sig-99",
+                                "_source": {
+                                    "kibana": {
+                                        "alert": {
+                                            "rule": {"rule_id": expected_rule_id},
+                                            "start": datetime.now(UTC).isoformat(),
+                                            "original_event": forwarded[0],
+                                        }
+                                    }
+                                },
+                            }
+                        ]
+                    }
+                },
+                request=httpx.Request("POST", url),
+            )
+        raise AssertionError(f"Unexpected POST URL: {url}")
+
+    def fake_get(self_client, url, **kwargs):
+        assert url.endswith("/api/detection_engine/rules")
+        assert kwargs.get("params") == {"rule_id": expected_rule_id}
+        return httpx.Response(
+            200,
+            json={
+                "rule_id": expected_rule_id,
+                "name": "[H-EL01] Whoami Process Discovery",
+                "query": eql_query,
+            },
+            request=httpx.Request("GET", url),
+        )
+
+    with (
+        patch(
+            "hecate_runner.bas.siem_verifier.forward_events_to_elastic", side_effect=fake_forward
+        ),
+        patch("httpx.Client.post", autospec=True, side_effect=fake_post),
+        patch("httpx.Client.get", autospec=True, side_effect=fake_get),
+    ):
+        res = verifier.verify_detonation_alert(det, hunt_id="H-EL01", siem_target="elastic")
+
+    assert res.status == "verified_true_positive"
+    assert res.siem_backend == "elastic"
+    assert res.siem_alert_fired is True
+    assert res.verification_scope == "siem_alert"
+    assert res.alert_search_id == "elastic-sig-99"
+    assert res.search_job_id == "eql-job-1"
+    row = get_detection_validations(ws, "H-EL01")[0]
+    assert row["siem_backend"] == "elastic"
+    assert row["siem_alert_fired"] == 1
+    assert get_siem_drift_metrics(ws)["bas_verified_alerts_count"] == 1
+
+    # Synthetic lab EQL verification also works cleanly without Kibana.
+    with patch("httpx.Client.post", autospec=True, side_effect=fake_post):
+        synth_res = verifier.verify_synthetic_lab_query(
+            "H-EL01", siem_target="elastic", settle_sec=0.0
+        )
+    assert synth_res["ok"] is True
+    assert synth_res["status"] == "lab_query_match"
+    assert synth_res["index"] == "hecate-synthetic"
+
+
+def test_elastic_eql_sample_query_is_not_given_unsupported_pipe():
+    from datetime import UTC, datetime
+    from unittest.mock import Mock
+
+    client = Mock()
+    client.post.return_value.json.return_value = {"hits": {"events": []}}
+    query = "sample by host.name [process where true] [file where true]"
+    now = datetime.now(UTC)
+    SiemAlertVerifier._run_elastic_eql_search(
+        client,
+        elastic_url="https://elastic.example",
+        api_key="-".join(["elastic", "fixture"]),
+        search_index="lab",
+        query=query,
+        timestamp_field="@timestamp",
+        start_dt=now,
+        end_dt=now,
+    )
+    assert client.post.call_args.kwargs["json"]["query"] == query
+    assert client.post.call_args.kwargs["json"]["size"] == 25

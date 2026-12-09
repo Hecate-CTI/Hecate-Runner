@@ -2,6 +2,8 @@
 
 from unittest import mock
 
+import pytest
+
 from hecate_runner.bas.forwarder import forward_events_to_splunk
 
 
@@ -170,3 +172,107 @@ def test_hec_rejects_credentials_or_unsafe_url_syntax(monkeypatch):
         with mock.patch("httpx.Client") as client:
             assert forward_events_to_splunk([{"Image": "lab-process"}]) == 0
             client.assert_not_called()
+
+
+def test_to_ecs_event_normalizes_sigma_and_preserves_markers():
+    from hecate_runner.bas.forwarder import to_ecs_event
+
+    raw = {
+        "product": "linux",
+        "category": "process_creation",
+        "Image": "/usr/bin/whoami",
+        "ParentImage": "/bin/sh",
+        "CommandLine": "whoami",
+        "User": "root",
+        "ProcessId": 42,
+        "hecate_bas_run_id": "run-123",
+        "hecate_hunt_id": "H-0038",
+        "timestamp_utc": "2026-12-09T00:00:00+00:00",
+    }
+    ecs = to_ecs_event(raw)
+    assert "process.executable" not in raw
+    assert ecs["process"]["executable"] == "/usr/bin/whoami"
+    assert ecs["process"]["name"] == "whoami"
+    assert ecs["process"]["parent"]["executable"] == "/bin/sh"
+    assert ecs["process"]["command_line"] == "whoami"
+    assert ecs["process"]["pid"] == 42
+    assert ecs["user"]["name"] == "root"
+    assert ecs["host"]["os"]["type"] == "linux"
+    assert ecs["event"]["category"] == ["process"]
+    assert ecs["event"]["type"] == ["start"]
+    assert ecs["@timestamp"] == "2026-12-09T00:00:00+00:00"
+    assert ecs["hecate_bas_run_id"] == "run-123"
+    assert ecs["hecate_hunt_id"] == "H-0038"
+
+
+def test_forward_events_to_elastic_bulk_and_partial_errors(monkeypatch, tmp_path):
+    import json
+
+    import httpx
+
+    from hecate_runner.bas.forwarder import elastic_ingest_index, forward_events_to_elastic
+
+    monkeypatch.setenv("ELASTIC_URL", "https://es.example:9200")
+    monkeypatch.setenv("ELASTIC_API_KEY", "elastic-secret")
+    monkeypatch.setenv("ELASTIC_INDEX", "logs-endpoint-*")
+
+    # Wildcard search pattern falls back to concrete synthetic index for ingestion.
+    assert elastic_ingest_index(tmp_path) == "hecate-synthetic"
+
+    bulk_resp = httpx.Response(
+        200,
+        json={
+            "errors": True,
+            "items": [
+                {"index": {"status": 201}},
+                {"index": {"status": 400, "error": {"type": "mapper_parsing_exception"}}},
+            ],
+        },
+        request=httpx.Request("POST", "https://es.example:9200/hecate-synthetic/_bulk"),
+    )
+    events = [
+        {"Image": "/usr/bin/whoami", "CommandLine": "whoami", "category": "process_creation"},
+        {"Image": "/bin/id", "CommandLine": "id", "category": "process_creation"},
+    ]
+    with mock.patch("httpx.Client.post", return_value=bulk_resp) as post:
+        accepted = forward_events_to_elastic(events, workspace=tmp_path)
+    assert accepted == 1
+    assert post.call_args.args[0] == "https://es.example:9200/hecate-synthetic/_bulk"
+    assert post.call_args.kwargs["params"] == {"refresh": "wait_for"}
+    assert post.call_args.kwargs["headers"]["Authorization"] == "ApiKey elastic-secret"
+    ndjson_lines = post.call_args.kwargs["content"].strip().splitlines()
+    assert len(ndjson_lines) == 4
+    first_doc = json.loads(ndjson_lines[1])
+    assert first_doc["process"]["executable"] == "/usr/bin/whoami"
+
+
+def test_forward_events_to_elastic_rejects_wildcard_or_missing_credentials(monkeypatch):
+    from hecate_runner.bas.forwarder import forward_events_to_elastic
+
+    monkeypatch.setenv("ELASTIC_URL", "https://es.example:9200")
+    monkeypatch.setenv("ELASTIC_API_KEY", "elastic-secret")
+    with mock.patch("httpx.Client") as client:
+        assert forward_events_to_elastic([{"Image": "/bin/id"}], index="logs-*") == 0
+        client.assert_not_called()
+
+    monkeypatch.delenv("ELASTIC_API_KEY", raising=False)
+    with mock.patch("httpx.Client") as client:
+        assert forward_events_to_elastic([{"Image": "/bin/id"}]) == 0
+        client.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("initiated", "expected"),
+    [
+        (True, "egress"),
+        (False, "ingress"),
+        ("true", "egress"),
+        ("false", "ingress"),
+        ("unknown", None),
+    ],
+)
+def test_elastic_network_direction_uses_ecs_values(initiated, expected):
+    from hecate_runner.bas.forwarder import to_ecs_event
+
+    result = to_ecs_event({"category": "network_connection", "Initiated": initiated})
+    assert result.get("network", {}).get("direction") == expected
