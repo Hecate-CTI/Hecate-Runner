@@ -1,7 +1,7 @@
 # Loopback-only single-node Elasticsearch + Kibana lab stack for Hecate.
 #
 # Supply secrets via an untracked .env alongside this file (mode 0600):
-#   ES_PASSWORD, KIBANA_SA_TOKEN, ENC1, ENC2, ENC3
+#   ES_PASSWORD, KIBANA_SYSTEM_PASSWORD, ENC1, ENC2, ENC3
 services:
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.17.4
@@ -34,7 +34,8 @@ services:
     environment:
       - SERVER_NAME=hecate-kibana
       - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
-      - ELASTICSEARCH_SERVICEACCOUNTTOKEN=${KIBANA_SA_TOKEN}
+      - ELASTICSEARCH_USERNAME=kibana_system
+      - ELASTICSEARCH_PASSWORD=${KIBANA_SYSTEM_PASSWORD}
       - XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY=${ENC1}
       - XPACK_SECURITY_ENCRYPTIONKEY=${ENC2}
       - XPACK_REPORTING_ENCRYPTIONKEY=${ENC3}
