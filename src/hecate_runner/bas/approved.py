@@ -4,11 +4,13 @@ Technique IDs alone are not an execution policy: CALDERA may map a technique
 to downloads, payloads, or commands containing facts from intelligence. Pin the
 ability and inspect its executable content before allowing it to run.
 
-Catalog scope is intentional: these are general Linux discovery / canary
-commands. Application-CVE Sigma rules that need product-specific predicates
-should skip BAS rather than earn credit from an unrelated procedure. See
-docs/BAS_AUTOMATION.md ("Honesty: BAS skip vs Sigma coverage") for the
-policy and the future application-scoped expansion milestone.
+Catalog scope is intentional: general Linux discovery/canary commands plus a
+small, reviewed set of application-scoped behavioral probes (HTTP endpoints,
+auth-header canaries, TLS/TCP service handshakes) against the inert
+``hecate-bas-target`` container on the internal ``hecate-bas-lab`` network.
+Application-CVE Sigma rules that still need product-specific predicates or
+external-only IP paths skip BAS rather than earn credit from an unrelated
+procedure. See docs/BAS_AUTOMATION.md ("Honesty: BAS skip vs Sigma coverage").
 """
 
 from __future__ import annotations
@@ -228,6 +230,124 @@ APPROVED_PROCEDURES = {
         ("wc", "-c"),
         fidelity_scope="smoke_check",
     ),
+    "T1595.002": _managed(
+        "T1595.002",
+        "curl -fsS -m 3 http://hecate-bas-target:8080/ping.php -o /tmp/hecate-t1595-002.tmp",
+        (
+            "curl",
+            "-fsS",
+            "-m",
+            "3",
+            "http://hecate-bas-target:8080/ping.php",
+            "-o",
+            "/tmp/hecate-t1595-002.tmp",
+        ),
+        cleanup_command="rm -f /tmp/hecate-t1595-002.tmp",
+        cleanup_observed=("rm", "-f", "/tmp/hecate-t1595-002.tmp"),
+        expected_files=("/tmp/hecate-t1595-002.tmp",),
+        expected_network=(
+            {
+                "DestinationIp": "172.21.0.4",
+                "DestinationHostname": "hecate-bas-target",
+                "DestinationPort": 8080,
+                "Protocol": "tcp",
+            },
+        ),
+        fidelity_scope="behavioral",
+    ),
+    "T1528": _managed(
+        "T1528",
+        'curl -fsS -m 3 -H "Authorization: Bearer hecate-bas-canary-token" http://hecate-bas-target:8080/api/v1/auth-canary -o /tmp/hecate-t1528-auth.tmp',
+        (
+            "curl",
+            "-fsS",
+            "-m",
+            "3",
+            "-H",
+            "Authorization: Bearer hecate-bas-canary-token",
+            "http://hecate-bas-target:8080/api/v1/auth-canary",
+            "-o",
+            "/tmp/hecate-t1528-auth.tmp",
+        ),
+        cleanup_command="rm -f /tmp/hecate-t1528-auth.tmp",
+        cleanup_observed=("rm", "-f", "/tmp/hecate-t1528-auth.tmp"),
+        expected_files=("/tmp/hecate-t1528-auth.tmp",),
+        expected_network=(
+            {
+                "DestinationIp": "172.21.0.4",
+                "DestinationHostname": "hecate-bas-target",
+                "DestinationPort": 8080,
+                "Protocol": "tcp",
+            },
+        ),
+        fidelity_scope="behavioral",
+    ),
+    "T1552.004": _managed(
+        "T1552.004",
+        'curl -fsS -m 3 -H "Authorization: Basic dGVzdA=a" http://hecate-bas-target:8080/api/v1/auth-canary -o /tmp/hecate-t1552-004.tmp',
+        (
+            "curl",
+            "-fsS",
+            "-m",
+            "3",
+            "-H",
+            "Authorization: Basic dGVzdA=a",
+            "http://hecate-bas-target:8080/api/v1/auth-canary",
+            "-o",
+            "/tmp/hecate-t1552-004.tmp",
+        ),
+        cleanup_command="rm -f /tmp/hecate-t1552-004.tmp",
+        cleanup_observed=("rm", "-f", "/tmp/hecate-t1552-004.tmp"),
+        expected_files=("/tmp/hecate-t1552-004.tmp",),
+        expected_network=(
+            {
+                "DestinationIp": "172.21.0.4",
+                "DestinationHostname": "hecate-bas-target",
+                "DestinationPort": 8080,
+                "Protocol": "tcp",
+            },
+        ),
+        fidelity_scope="behavioral",
+    ),
+    "T1571": _managed(
+        "T1571",
+        "curl -fsSk -m 3 https://hecate-bas-target:8443/health -o /tmp/hecate-t1571-tls.tmp",
+        (
+            "curl",
+            "-fsSk",
+            "-m",
+            "3",
+            "https://hecate-bas-target:8443/health",
+            "-o",
+            "/tmp/hecate-t1571-tls.tmp",
+        ),
+        cleanup_command="rm -f /tmp/hecate-t1571-tls.tmp",
+        cleanup_observed=("rm", "-f", "/tmp/hecate-t1571-tls.tmp"),
+        expected_files=("/tmp/hecate-t1571-tls.tmp",),
+        expected_network=(
+            {
+                "DestinationIp": "172.21.0.4",
+                "DestinationHostname": "hecate-bas-target",
+                "DestinationPort": 8443,
+                "Protocol": "tcp",
+            },
+        ),
+        fidelity_scope="behavioral",
+    ),
+    "T1095": _managed(
+        "T1095",
+        "sh -c 'printf \"PING hecate-bas-lab\\n\" | nc -w 2 hecate-bas-target 2222'",
+        ("nc", "-w", "2", "hecate-bas-target", "2222"),
+        expected_network=(
+            {
+                "DestinationIp": "172.21.0.4",
+                "DestinationHostname": "hecate-bas-target",
+                "DestinationPort": 2222,
+                "Protocol": "tcp",
+            },
+        ),
+        fidelity_scope="behavioral",
+    ),
 }
 
 
@@ -261,6 +381,7 @@ ARTIFACT_FREE_TECHNIQUES = frozenset(
         "T1071.001",
         "T1190",
         "T1041",
+        "T1095",
     }
 )
 
@@ -360,6 +481,7 @@ def ability_definition(procedure: ApprovedProcedure) -> dict[str, Any]:
         "name": f"Hecate isolated lab {procedure.technique_id}",
         "description": "Pinned non-destructive Linux lab procedure; local sensor verification.",
         "tactic": {
+            "T1595.002": "reconnaissance",
             "T1190": "initial-access",
             "T1059.004": "execution",
             "T1059.006": "execution",
@@ -372,10 +494,14 @@ def ability_definition(procedure: ApprovedProcedure) -> dict[str, Any]:
             "T1070.004": "defense-evasion",
             "T1027": "defense-evasion",
             "T1003.008": "credential-access",
+            "T1528": "credential-access",
             "T1552.001": "credential-access",
+            "T1552.004": "credential-access",
             "T1005": "collection",
             "T1071.001": "command-and-control",
+            "T1095": "command-and-control",
             "T1105": "command-and-control",
+            "T1571": "command-and-control",
             "T1041": "exfiltration",
         }.get(procedure.technique_id, "discovery"),
         "technique": {"attack_id": procedure.technique_id, "name": procedure.technique_id},

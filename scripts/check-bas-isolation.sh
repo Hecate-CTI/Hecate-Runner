@@ -32,3 +32,19 @@ grep -q "^NoNewPrivs:[[:space:]]*1$" /proc/self/status
 grep -q "^Seccomp:[[:space:]]*2$" /proc/self/status
 printf "PASS: runtime identity, filesystem, sockets, privileges, seccomp, and routing\n"
 '
+if docker container inspect hecate-bas-target >/dev/null 2>&1; then
+  docker inspect hecate-bas-target | python3 -c '
+import json,sys
+c=json.load(sys.stdin)[0]; h=c["HostConfig"]
+assert c["State"]["Running"], "Target is not running"
+assert h["ReadonlyRootfs"], "Target writable root filesystem"
+assert c["Config"]["User"] == "65534:65534", "Unexpected target identity"
+assert "ALL" in h["CapDrop"], "Target capabilities not dropped"
+assert "no-new-privileges=true" in h["SecurityOpt"], "Target privilege escalation permitted"
+assert not c["Mounts"], "Target unexpected mounts"
+assert not h.get("PortBindings"), "Target must not publish host ports"
+assert set(c["NetworkSettings"]["Networks"]) == {"hecate-bas-lab"}, "Target unexpected network"
+assert h["PidsLimit"] == 64 and h["Memory"] == 134217728, "Target resource limits differ"
+print("PASS: mock target container configuration")
+'
+fi

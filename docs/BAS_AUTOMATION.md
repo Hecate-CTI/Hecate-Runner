@@ -3,7 +3,10 @@
 Unattended BAS uses the reviewed, pinned catalog in
 [`bas/approved.py`](../src/hecate_runner/bas/approved.py). It does not execute
 commands from CTI, generated rules, or arbitrary technique lookup. The current
-catalog contains 30 procedures; the table records their actual fidelity.
+catalog contains 37 procedures (the original Linux discovery/canary baseline,
+Python/Node execution checks, and 5 application-scoped probes against the
+in-container `hecate-bas-target` service on `hecate-bas-lab`); the table
+records their actual fidelity.
 Some commands exercise only an inert local behavior, and smoke checks never
 establish technique coverage. Procedure names/ATT&CK tags are not a claim of
 realistic enterprise attack emulation.
@@ -40,6 +43,11 @@ realistic enterprise attack emulation.
 | T1071.001 | `smoke_check` | `curl -sI https://localhost/` |
 | T1190 | `smoke_check` | `curl -s http://127.0.0.1:80/` |
 | T1041 | `smoke_check` | `sh -c 'printf hecate-exfil-test \| wc -c'` |
+| T1595.002 | `behavioral` | `curl -fsS -m 3 http://hecate-bas-target:8080/ping.php -o /tmp/hecate-t1595-002.tmp` |
+| T1528 | `behavioral` | `curl -fsS -m 3 -H "Authorization: Bearer hecate-bas-canary-token" http://hecate-bas-target:8080/api/v1/auth-canary -o /tmp/hecate-t1528-auth.tmp` |
+| T1552.004 | `behavioral` | `curl -fsS -m 3 -H "Authorization: Basic dGVzdA=a" http://hecate-bas-target:8080/api/v1/auth-canary -o /tmp/hecate-t1552-004.tmp` |
+| T1571 | `behavioral` | `curl -fsSk -m 3 https://hecate-bas-target:8443/health -o /tmp/hecate-t1571-tls.tmp` |
+| T1095 | `behavioral` | `sh -c 'printf "PING hecate-bas-lab\n" \| nc -w 2 hecate-bas-target 2222'` |
 
 Run `hecate-runner bas-install-procedures` to install missing managed definitions.
 This writes definitions to CALDERA; it does not detonate them. Existing content
@@ -77,23 +85,21 @@ Do not widen eligibility, invent predicates, or restore mock credit to close
 this gap. Closing it is a deliberate engineering milestone (below), not a
 configuration toggle.
 
-### Future milestone: application-scoped procedures
+### Application-scoped procedures (`hecate-bas-target`)
 
-When expanding coverage, treat it as a dedicated initiative — not incremental
-catalog drift:
+Five reviewed, managed procedures (`T1595.002`, `T1528`, `T1552.004`,
+`T1571`, `T1095`) exercise HTTP endpoint probing, inert `Authorization` canary
+headers, TLS 8443 handshakes, and TCP 2222 service banners against the hardened
+in-container `hecate-bas-target` service (`deploy/bas/target/`, started via
+`scripts/setup-bas-target.sh`) on the internal `hecate-bas-lab` network.
 
-1. Author **3–5** reviewed, managed abilities that are loopback-bound or
-   in-container only (for example: local web-worker probes, mock service
-   handshakes, inert HTTP Authorization canaries).
-2. Pin exact commands, cleanup, expected files, and `fidelity_scope` in
-   `approved.py`; install via `bas-install-procedures`.
-3. Require independent sensor observation and Sigma predicate match before
-   `confirms_technique` credit — same path as today's behavioral procedures.
-4. Prefer hunts whose rules already use Linux `process_creation` /
-   `network_connection` categories that a safe local probe can honestly hit.
-
-Until that work ships, keep current skip behavior. Expanding the catalog without
-predicate fidelity would reintroduce the theater this policy removed.
+- Independent `lab_fusion` syscall tracing (`execve`, `open`/`openat`/`unlink`,
+  and `connect`) and exact Sigma predicate evaluation still govern credit via
+  `confirms_technique`.
+- Application-CVE hunts whose rules require external (non-RFC1918)
+  `DestinationIp` addresses, product-specific parent binaries, or `webserver`
+  access-log fields continue to skip BAS honestly when no pinned probe can
+  satisfy their predicates.
 
 ## Real process observation
 

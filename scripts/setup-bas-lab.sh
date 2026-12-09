@@ -31,3 +31,4 @@ docker create --name hecate-bas-agent --hostname hecate-bas-lab \
     --log-opt max-size=10m --log-opt max-file=3 \
     hecate-bas-agent:local -server http://caldera:8888 \
     -group hecate-local-lab -paw hecate-local-sandbox
+"$repo_dir/scripts/setup-bas-target.sh"

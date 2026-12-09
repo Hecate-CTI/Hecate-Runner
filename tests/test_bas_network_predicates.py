@@ -229,3 +229,195 @@ def test_parse_net_trace_sets_initiated_true():
         assert ev["Initiated"] is True
         assert ev["category"] == "network_connection"
         assert ev["Protocol"] == "tcp"
+
+
+def test_parse_net_trace_supports_ipv6_connect():
+    trace = (
+        "22 200.100 connect(6, {sa_family=AF_INET6, sin6_port=htons(8443), "
+        'sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "::1", &sin6_addr), '
+        "sin6_scope_id=0}, 28) = -1 EINPROGRESS\n"
+    )
+    events = parse_net_trace(trace, start=199.0, end=201.0, host="lab-host")
+    assert len(events) == 1
+    assert events[0]["DestinationIp"] == "::1"
+    assert events[0]["DestinationPort"] == 8443
+    assert events[0]["Initiated"] is True
+
+
+def test_application_scoped_procedures_are_behavioral_and_clean():
+    app_techs = ("T1595.002", "T1528", "T1552.004", "T1571", "T1095")
+    for tech in app_techs:
+        proc = APPROVED_PROCEDURES[tech]
+        assert proc.fidelity_scope == "behavioral"
+        assert proc.managed is True
+        assert proc.expected_network
+        ability = ability_definition(proc)
+        assert ability["id"] == proc.ability_id
+        if tech == "T1095":
+            assert tech in ARTIFACT_FREE_TECHNIQUES
+        else:
+            assert proc.expected_files
+            assert proc.cleanup_command.startswith("rm -f ")
+
+
+def test_application_scoped_procedures_match_network_and_canary_rules():
+    tls_rule = """
+title: Non-Standard Port TLS Probe
+logsource:
+  category: network_connection
+  product: linux
+tags:
+  - attack.t1571
+detection:
+  selection:
+    Image|endswith: /curl
+    DestinationPort:
+      - 8080
+      - 8443
+    Initiated: true
+  condition: selection
+"""
+    sel = select_approved_rule(
+        [{"rule_yaml": tls_rule, "techniques": ["T1571"]}], ["T1571"], ["T1571"]
+    )
+    assert sel is not None
+    assert sel[0].technique_id == "T1571"
+
+    handshake_rule = """
+title: TCP Service Handshake on Non-Standard Port
+logsource:
+  category: network_connection
+  product: linux
+tags:
+  - attack.t1095
+detection:
+  selection:
+    Image|endswith: /nc
+    DestinationPort: 2222
+    Initiated: true
+  condition: selection
+"""
+    sel_tcp = select_approved_rule(
+        [{"rule_yaml": handshake_rule, "techniques": ["T1095"]}], ["T1095"], ["T1095"]
+    )
+    assert sel_tcp is not None
+    assert sel_tcp[0].technique_id == "T1095"
+
+    auth_canary_rule = """
+title: HTTP Authorization Canary Header Probe
+logsource:
+  category: process_creation
+  product: linux
+tags:
+  - attack.t1552.004
+detection:
+  selection:
+    Image|endswith: /curl
+    CommandLine|contains: "Authorization: Basic"
+  condition: selection
+"""
+    sel_auth = select_approved_rule(
+        [{"rule_yaml": auth_canary_rule, "techniques": ["T1552.004"]}],
+        ["T1552.004"],
+        ["T1552.004"],
+    )
+    assert sel_auth is not None
+    assert sel_auth[0].technique_id == "T1552.004"
+
+
+def test_application_scoped_probes_honestly_skip_external_only_rules():
+    external_only_rule = """
+title: External-Only Non-Standard Port Connection
+logsource:
+  category: network_connection
+  product: linux
+tags:
+  - attack.t1571
+detection:
+  selection:
+    Image|endswith: /curl
+    DestinationPort: 8443
+    Initiated: true
+  filter_internal:
+    DestinationIp|cidr:
+      - 10.0.0.0/8
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+      - 127.0.0.0/8
+  condition: selection and not filter_internal
+"""
+    assert (
+        select_approved_rule(
+            [{"rule_yaml": external_only_rule, "techniques": ["T1571"]}],
+            ["T1571"],
+            ["T1571"],
+        )
+        is None
+    )
+
+
+def test_inert_mock_target_http_and_tcp_handlers():
+    import importlib.util
+    import json
+    import socket
+    import threading
+    from pathlib import Path
+
+    server_path = Path(__file__).resolve().parents[1] / "deploy" / "bas" / "target" / "server.py"
+    spec = importlib.util.spec_from_file_location("hecate_bas_target_server", server_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    http_srv_sock, http_cli_sock = socket.socketpair()
+    http_cli_sock.settimeout(2.0)
+
+    def _serve_http() -> None:
+        try:
+            mod._InertAppHandler(http_srv_sock, ("127.0.0.1", 12345), None)
+        finally:
+            http_srv_sock.close()
+
+    http_thread = threading.Thread(target=_serve_http, daemon=True)
+    http_thread.start()
+    try:
+        http_cli_sock.sendall(
+            b"GET /api/v1/auth-canary HTTP/1.1\r\n"
+            b"Host: hecate-bas-target:8080\r\n"
+            b"Authorization: Basic dGVzdA=a\r\n\r\n"
+        )
+        chunks: list[bytes] = []
+        while True:
+            chunk = http_cli_sock.recv(4096)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        raw_resp = b"".join(chunks).decode("utf-8")
+        headers_block, body = raw_resp.split("\r\n\r\n", 1)
+        assert headers_block.startswith("HTTP/1.1 200")
+        data = json.loads(body)
+        assert data["malformed_b64_padding"] is True
+    finally:
+        http_cli_sock.close()
+        http_thread.join(timeout=2)
+
+    server_sock, client_sock = socket.socketpair()
+    client_sock.settimeout(2.0)
+
+    def _serve_tcp() -> None:
+        try:
+            mod._HandshakeHandler(server_sock, ("127.0.0.1", 0), None)
+        finally:
+            server_sock.close()
+
+    t = threading.Thread(target=_serve_tcp, daemon=True)
+    t.start()
+    try:
+        banner = client_sock.recv(128)
+        assert b"HECATE-LAB-HANDSHAKE" in banner
+        client_sock.sendall(b"PING hecate-bas-lab\n")
+        reply = client_sock.recv(128)
+        assert b"PONG" in reply
+    finally:
+        client_sock.close()
+        t.join(timeout=2)
