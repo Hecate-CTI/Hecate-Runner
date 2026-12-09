@@ -1902,6 +1902,7 @@ Source CTI:
         f"hunt_id: {req.hunt_id}\n"
         f"title: {_title_scalar(hyp.hypothesis)}\n"
         "status: planning\n"
+        "source_claims_reviewed: false\n"
         f"readiness: {readiness}\n"
         f"date: {req.generated_at.strftime('%Y-%m-%d')}\n"
         "hunter: hecate-runner orchestrator (draft)\n"

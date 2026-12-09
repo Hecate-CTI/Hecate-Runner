@@ -22,6 +22,9 @@ hecate-runner sweep approve <SWEEP-ID>
 
 Use `sweep reject <SWEEP-ID>` to cancel. Continuous scheduling uses `sweep daemon`
 and the `HECATE_AUTO_HUNT_*` settings. Count-first gates and fetch ceilings apply.
+Consecutive zero-hit clean sweeps for the same hunt, target, and query file are
+recorded in the sweep store and watermark without repeatedly rewriting the hunt
+document. The first clean result, hits, and errors still update the document.
 This workflow does not run CTI-to-hunt generation. Optional finding analysis,
 pivots and tuning may call models.
 
@@ -40,6 +43,20 @@ quotas. To process files, set `HECATE_RUNNER_CTI_PROVIDER=file`, create
 For supported feeds, inspect `hecate-runner sources list` and configure only those
 with the necessary credentials. `sources check` makes connectivity checks without
 advancing intake cursors. Use `daemon --interval 60` for continuous intake.
+
+New drafts require a source-claim review before promotion or live deployment.
+Inspect the hunt and its cited primary sources, checking that the passages support
+the claims rather than merely containing matching words. Then record the review
+against the exact hunt content:
+
+```bash
+hecate-runner source-review H-0001
+hecate-runner source-review H-0001 --approve --digest <DIGEST> --reviewer <NAME>
+```
+
+The first command prints the digest without approving anything. Any subsequent
+change to the hunt invalidates the attestation and requires another review. A
+source review does not replace publication, telemetry, or deployment checks.
 
 ## Detection conversion
 

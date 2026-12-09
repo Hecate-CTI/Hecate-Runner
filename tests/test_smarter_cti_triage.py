@@ -419,6 +419,8 @@ def test_cloud_threat_flags_synthetic_fallback_only_when_empty(tmp_path: Path) -
     advisory = provider.next_item()
     assert advisory is not None
     assert promo.metadata["synthetic_fallback_technique"] is True
+    assert promo.metadata["techniques"] == []
+    assert "T1078.004" not in promo.content
     assert triage(promo).park is True
 
     assert advisory.metadata["synthetic_fallback_technique"] is False

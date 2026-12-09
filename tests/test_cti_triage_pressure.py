@@ -231,7 +231,7 @@ def test_cloud_threat_english_words_describe_discovery_do_not_bypass_triage(
     assert triage(item).park is True
 
 
-def test_cloud_threat_real_aws_cli_recon_keeps_t1580_and_passes_triage(tmp_path: Path) -> None:
+def test_cloud_threat_real_aws_cli_recon_keeps_candidate_and_passes_triage(tmp_path: Path) -> None:
     rss_xml = """<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"><channel><title>Cloud IR Blog</title>
 <item>
@@ -249,7 +249,8 @@ def test_cloud_threat_real_aws_cli_recon_keeps_t1580_and_passes_triage(tmp_path:
     provider._fetch_feed = lambda _url: rss_xml  # type: ignore[method-assign]
     item = provider.next_item()
     assert item is not None
-    assert "T1580" in item.metadata["techniques"]
+    assert "T1580" in item.metadata["candidate_techniques"]
+    assert "T1580" not in item.metadata["techniques"]
     assert item.metadata["synthetic_fallback_technique"] is False
     assert triage(item).park is False
 

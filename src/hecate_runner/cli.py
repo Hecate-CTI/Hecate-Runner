@@ -61,7 +61,7 @@ from hecate_runner.commands.doctor import (
     _tavily_key_available,  # noqa: F401
     doctor,
 )
-from hecate_runner.commands.publication import publish_review
+from hecate_runner.commands.publication import publish_review, source_review
 from hecate_runner.commands.release import release_app
 from hecate_runner.commands.replay import replay_check
 from hecate_runner.commands.siem import (
@@ -127,6 +127,7 @@ app = typer.Typer(
     add_completion=False,
 )
 app.command("publish-review")(publish_review)
+app.command("source-review")(source_review)
 app.add_typer(release_app, name="release")
 #: Technique IDs anywhere in a draft, so --check-attack validates the ones the
 #: hunt actually records rather than only those its CTI named.

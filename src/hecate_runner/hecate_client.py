@@ -128,16 +128,12 @@ class ResearchResult:
 
     @property
     def grounding(self) -> str:
-        """``independent`` with at least one web search, else ``source-only``.
-
-        Source-only research restates the item it was given, so it cannot
-        corroborate that item and is not counted as evidence.
-        """
-        return "independent" if self.web_searches > 0 else "source-only"
+        """Web searches alone do not establish independent corroboration."""
+        return "web-search-unverified" if self.web_searches > 0 else "source-only"
 
     def grounding_label(self) -> str:
-        if self.grounding == "independent":
-            return f"background research context, {self.web_searches} web search(es)"
+        if self.grounding == "web-search-unverified":
+            return f"unverified web-search context, {self.web_searches} web search(es)"
         note = f": {self.web_search_note}" if self.web_search_note else ""
         return f"background synthesis, 0 web searches{note}"
 

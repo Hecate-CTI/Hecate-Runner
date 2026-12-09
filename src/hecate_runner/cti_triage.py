@@ -137,6 +137,23 @@ _COMMENTARY_TITLE_PATTERNS = (
     ),
 )
 
+# Narrow reference shapes, not a general ban on conference or resilience
+# topics: an actual intrusion or CVE in the same item must still pass triage.
+_REFERENCE_TITLE_RE = re.compile(
+    r"\b(?:re:invent|microsoft ignite|google cloud next)\b.{0,80}"
+    r"\b(?:announcements?|highlights?|recap|takeaways?)\b"
+    r"|\b(?:announcements?|highlights?|recap|takeaways?)\b.{0,80}"
+    r"\b(?:re:invent|microsoft ignite|google cloud next)\b"
+    r"|\bcyber resilience playbook\b",
+    re.IGNORECASE,
+)
+_OBSERVED_ATTACK_RE = re.compile(
+    r"\b(?:attackers?|adversar(?:y|ies)|threat actors?|campaign|malware)\b.{0,100}"
+    r"\b(?:exploit(?:ed|ing)?|compromis(?:ed|ing)|deploy(?:ed|ing)|"
+    r"deliver(?:ed|ing)|infect(?:ed|ing)|stole|steal(?:ing)?|abused|hijack(?:ed|ing))\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
 # A paragraph of prose with none of these is a topic, not an intrusion. Short
 # blurbs are left alone: a title like "Lynx Ransomware" often arrives with
 # almost no body, and absence of text is not evidence of absence of a threat.
@@ -460,6 +477,15 @@ def triage(
     raw_title = (item.title or "").strip()
     stripped_title = _TITLE_PREFIX_RE.sub("", raw_title).strip()
     title_candidates = [raw_title] if raw_title == stripped_title else [raw_title, stripped_title]
+    if (
+        _REFERENCE_TITLE_RE.search(stripped_title)
+        and not _CVE_RE.search(f"{stripped_title}\n{item.content or ''}")
+        and not _OBSERVED_ATTACK_RE.search(f"{stripped_title}\n{item.content or ''}")
+        and not _has_indicators(item)
+    ):
+        return TriageVerdict(
+            True, "reference announcement or resilience guidance without an observed intrusion"
+        )
     for pattern in _COMMENTARY_TITLE_PATTERNS:
         if any(pattern.search(candidate) for candidate in title_candidates):
             return TriageVerdict(

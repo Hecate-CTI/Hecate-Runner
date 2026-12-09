@@ -352,6 +352,18 @@ class HuntExecutionScheduler:
             )
             result = self.gate.execute_safely(proposed, force_raw=force_raw)
 
+        # Keep repeated clean results in the durable sweep store rather than
+        # appending identical entries to hunt documents on every scheduled run.
+        previous = self.store.get_watermark(staged.hunt_id)
+        repeat_clean = (
+            previous is not None
+            and previous.target_siem == staged.target_siem
+            and previous.query_file == staged.query_file
+            and previous.last_outcome == "clean"
+            and result.outcome == "clean"
+            and result.matched_count == 0
+        )
+
         # Update watermark in SQLite
         self.store.update_watermark(
             hunt_id=staged.hunt_id,
@@ -468,17 +480,18 @@ class HuntExecutionScheduler:
 
         # Record execution in hunt frontmatter and markdown body
         try:
-            record_hunt_execution(
-                self.workspace,
-                staged.hunt_id,
-                outcome=result.outcome,
-                matched_count=result.matched_count,
-                target=staged.target_siem,
-                detail=result.detail,
-                events=result.events,
-                triage_report=triage_report,
-                pivot_results=result.pivot_results,
-            )
+            if not repeat_clean:
+                record_hunt_execution(
+                    self.workspace,
+                    staged.hunt_id,
+                    outcome=result.outcome,
+                    matched_count=result.matched_count,
+                    target=staged.target_siem,
+                    detail=result.detail,
+                    events=result.events,
+                    triage_report=triage_report,
+                    pivot_results=result.pivot_results,
+                )
         except Exception as exc:
             log.warning("Could not record execution in hunt markdown (%s)", exc)
 

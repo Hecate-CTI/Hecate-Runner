@@ -64,6 +64,9 @@ def test_a_research_category_is_not_parked(category: str) -> None:
         "Cloud Threat Intel: Wiz Green Agent is now generally available",
         "Closing the Cloud Security Loop: From Detection to Prevention",
         "Announcing our new product release for endpoint sensors",
+        "Cloud Threat Intel: Top AWS re:Invent Announcements for Security Teams in 2026",
+        "Cloud Threat Intel: The Threat Landscape Has Evolved. So Has Australia\u2019s Cyber Resilience Playbook.",
+        "Cloud Threat Intel: Google Cloud Next 2026 security announcements",
     ],
 )
 def test_a_commentary_title_is_parked_without_categories(title: str) -> None:
@@ -109,6 +112,12 @@ def test_a_conference_word_alone_does_not_park() -> None:
     otherwise a genuine advisory mentioning a conference would be held back."""
     assert triage(_item("What We Learned Hunting APT29 in Azure")).park is False
     assert triage(_item("Threat actors exploit a flaw disclosed at Black Hat")).park is False
+    assert (
+        triage(_item("Attackers exploit AWS re:Invent announcement phishing lures")).park is False
+    )
+    assert (
+        triage(_item("Cloud Next announcements: attackers exploited CVE-2026-12345")).park is False
+    )
 
 
 def test_an_item_with_no_title_and_no_tags_is_not_parked() -> None:

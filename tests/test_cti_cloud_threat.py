@@ -55,11 +55,11 @@ def test_cloud_threat_provider_poll_and_acknowledge(tmp_path: Path) -> None:
     assert "Cloud Threat Intel:" in item.title
     assert "LUCR-3 Scattered Spider" in item.title
     assert item.metadata.get("evidence_profile") == "cloud_telemetry"
-    assert "Observed Cloud IAM Operations:" in item.content
+    assert "Cloud IAM terms mentioned:" in item.content
     assert "AssumeRole" in item.content
-    assert ATTACK_TECHNIQUE_LINE in item.content
-    assert "T1078.004" in item.content
-    assert "T1098.001" in item.content
+    assert ATTACK_TECHNIQUE_LINE not in item.content
+    assert "T1078.004" in item.metadata["candidate_techniques"]
+    assert "T1098.001" in item.metadata["candidate_techniques"]
 
     # Acknowledge
     provider.acknowledge(item)
@@ -101,5 +101,24 @@ def test_cloud_threat_provider_handles_k8s_and_cves(tmp_path: Path) -> None:
     assert item is not None
     assert "CVE-2026-103505" in item.title
     assert "Associated CVEs: CVE-2026-103505" in item.content
-    assert "T1610" in item.content
-    assert "T1611" in item.content
+    assert "T1610" in item.metadata["candidate_techniques"]
+    assert "T1611" in item.metadata["candidate_techniques"]
+
+
+def test_reference_iam_mentions_do_not_become_observed_techniques(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    provider = CloudThreatProvider(cursor_file=tmp_path / "cursor.json")
+    item = provider._entry_to_cti_item(
+        {
+            "title": "Identity guidance",
+            "summary": "Use sts:AssumeRole to configure your deployment.",
+            "link": "https://example.org/guidance",
+        },
+        "https://example.org/feed",
+        datetime.now(UTC),
+    )
+    assert item is not None
+    assert item.metadata["techniques"] == []
+    assert "MITRE ATT&CK Techniques:" not in item.content
+    assert "Observed Cloud IAM Operations:" not in item.content
