@@ -25,6 +25,7 @@ APPROVED_AGENT_IMAGES = {
     "sha256:c3a83f3cbe4037f00f338cf97d3a4bcc6477e8ef08b4ff24ec000a50d15c3d95",
     "sha256:ef0d8a55555ebf9018771c68da5aab2eb6c81bcbf858805c04747d187a63e38b",
     "sha256:7a187f6e434cd8fce3f656dd474c0b26df0ec6d804ce8201a70967a71c408d6b",
+    "sha256:41377b3203a83951e3da00811cb90bed5aa75b16a10b92e84ec68545cfd21bee",
 }
 SENSOR_ENTRYPOINT = [
     "/usr/bin/strace",
@@ -89,8 +90,10 @@ _RENAME_SYSCALL = re.compile(
 )
 _CONNECT_SYSCALL = re.compile(
     r"^\s*(?P<pid>\d+)\s+(?P<time>\d+\.\d+)\s+connect\(\d+,\s*"
-    r"\{sa_family=AF_INET,\s*sin_port=htons\((?P<port>\d+)\),\s*"
+    r"(?:\{sa_family=AF_INET,\s*sin_port=htons\((?P<port>\d+)\),\s*"
     r'sin_addr=inet_addr\("(?P<ip>[^"\\]+)"\)\}'
+    r"|\{sa_family=AF_INET6,\s*sin6_port=htons\((?P<port6>\d+)\),.*?"
+    r'inet_pton\(AF_INET6,\s*"(?P<ip6>[^"\\]+)"[^\}]*\})'
 )
 _RESUMED_FILE = re.compile(
     r"^\s*(?P<pid>\d+)\s+(?P<time>\d+\.\d+)\s+<\.\.\.\s+(?:open|openat|unlink|unlinkat|creat|rename|renameat|renameat2)\s+resumed>.*=\s*(?P<ret>-?\d+)"
@@ -335,10 +338,10 @@ def parse_net_trace(
         if match:
             try:
                 timestamp = float(match["time"])
-                port = int(match["port"])
-                ip = match["ip"]
+                port = int(match["port"] or match["port6"])
+                ip = match["ip"] or match["ip6"]
                 pid = int(match["pid"])
-            except (ValueError, SyntaxError):
+            except (ValueError, SyntaxError, TypeError):
                 continue
             if not start <= timestamp <= end:
                 continue
