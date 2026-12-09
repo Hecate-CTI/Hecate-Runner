@@ -276,3 +276,29 @@ def test_elastic_network_direction_uses_ecs_values(initiated, expected):
 
     result = to_ecs_event({"category": "network_connection", "Initiated": initiated})
     assert result.get("network", {}).get("direction") == expected
+
+
+def test_elastic_ecs_forwarding_preserves_web_cookie():
+    from hecate_runner.bas.forwarder import to_ecs_event
+
+    event = to_ecs_event({"category": "webserver", "cs-cookie": "SESSID=example;probe=1"})
+    assert event["http"]["request"]["headers"]["cookie"] == "SESSID=example;probe=1"
+
+
+def test_to_ecs_event_maps_windows_pe_and_registry_fields():
+    from hecate_runner.bas.forwarder import to_ecs_event
+
+    event = to_ecs_event(
+        {
+            "product": "windows",
+            "category": "registry_set",
+            "Image": "C:\\Windows\\System32\\reg.exe",
+            "OriginalFileName": "reg.exe",
+            "TargetObject": "HKLM\\Software\\Test\\Run\\Evil",
+            "Details": "C:\\Temp\\payload.exe",
+        }
+    )
+    assert event["host"]["os"]["type"] == "windows"
+    assert event["process"]["pe"]["original_file_name"] == "reg.exe"
+    assert event["registry"]["path"] == "HKLM\\Software\\Test\\Run\\Evil"
+    assert event["winlog"]["event_data"]["Details"] == "C:\\Temp\\payload.exe"

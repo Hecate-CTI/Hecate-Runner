@@ -1,0 +1,242 @@
+{
+  "index_patterns": ["hecate-synthetic*", "hecate-bas-lab*"],
+  "priority": 200,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0,
+      "analysis": {
+        "normalizer": {
+          "lowercase_normalizer": {
+            "type": "custom",
+            "char_filter": [],
+            "filter": ["lowercase"]
+          }
+        }
+      }
+    },
+    "mappings": {
+      "dynamic": true,
+      "properties": {
+        "@timestamp": {"type": "date"},
+        "hecate_bas_run_id": {"type": "keyword"},
+        "hecate_hunt_id": {"type": "keyword"},
+        "event": {
+          "properties": {
+            "category": {"type": "keyword"},
+            "type": {"type": "keyword"}
+          }
+        },
+        "host": {
+          "properties": {
+            "os": {
+              "properties": {
+                "type": {"type": "keyword"}
+              }
+            }
+          }
+        },
+        "user": {
+          "properties": {
+            "name": {
+              "type": "keyword",
+              "fields": {
+                "caseless": {"type": "keyword", "normalizer": "lowercase_normalizer"},
+                "text": {"type": "text"}
+              }
+            }
+          }
+        },
+        "process": {
+          "properties": {
+            "pid": {"type": "long"},
+            "name": {
+              "type": "keyword",
+              "fields": {
+                "caseless": {"type": "keyword", "normalizer": "lowercase_normalizer"},
+                "text": {"type": "text"}
+              }
+            },
+            "executable": {
+              "type": "keyword",
+              "fields": {
+                "caseless": {"type": "keyword", "normalizer": "lowercase_normalizer"},
+                "text": {"type": "text"}
+              }
+            },
+            "command_line": {
+              "type": "keyword",
+              "fields": {
+                "caseless": {"type": "keyword", "normalizer": "lowercase_normalizer"},
+                "text": {"type": "text"}
+              }
+            },
+            "working_directory": {
+              "type": "keyword",
+              "fields": {
+                "caseless": {"type": "keyword", "normalizer": "lowercase_normalizer"},
+                "text": {"type": "text"}
+              }
+            },
+            "pe": {
+              "properties": {
+                "original_file_name": {
+                  "type": "keyword",
+                  "fields": {
+                    "caseless": {"type": "keyword", "normalizer": "lowercase_normalizer"}
+                  }
+                }
+              }
+            },
+            "parent": {
+              "properties": {
+                "pid": {"type": "long"},
+                "name": {
+                  "type": "keyword",
+                  "fields": {
+                    "caseless": {"type": "keyword", "normalizer": "lowercase_normalizer"},
+                    "text": {"type": "text"}
+                  }
+                },
+                "executable": {
+                  "type": "keyword",
+                  "fields": {
+                    "caseless": {"type": "keyword", "normalizer": "lowercase_normalizer"},
+                    "text": {"type": "text"}
+                  }
+                },
+                "command_line": {
+                  "type": "keyword",
+                  "fields": {
+                    "caseless": {"type": "keyword", "normalizer": "lowercase_normalizer"},
+                    "text": {"type": "text"}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "file": {
+          "properties": {
+            "path": {
+              "type": "keyword",
+              "fields": {
+                "caseless": {"type": "keyword", "normalizer": "lowercase_normalizer"},
+                "text": {"type": "text"}
+              }
+            },
+            "name": {
+              "type": "keyword",
+              "fields": {
+                "caseless": {"type": "keyword", "normalizer": "lowercase_normalizer"},
+                "text": {"type": "text"}
+              }
+            }
+          }
+        },
+        "registry": {
+          "properties": {
+            "path": {
+              "type": "keyword",
+              "fields": {
+                "caseless": {"type": "keyword", "normalizer": "lowercase_normalizer"},
+                "text": {"type": "text"}
+              }
+            }
+          }
+        },
+        "winlog": {
+          "properties": {
+            "event_data": {
+              "properties": {
+                "Details": {
+                  "type": "keyword",
+                  "fields": {
+                    "caseless": {"type": "keyword", "normalizer": "lowercase_normalizer"},
+                    "text": {"type": "text"}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "destination": {
+          "properties": {
+            "ip": {"type": "ip"},
+            "port": {"type": "long"},
+            "domain": {
+              "type": "keyword",
+              "fields": {
+                "caseless": {"type": "keyword", "normalizer": "lowercase_normalizer"}
+              }
+            }
+          }
+        },
+        "source": {
+          "properties": {
+            "ip": {"type": "ip"},
+            "port": {"type": "long"}
+          }
+        },
+        "network": {
+          "properties": {
+            "transport": {"type": "keyword"},
+            "direction": {"type": "keyword"}
+          }
+        },
+        "dns": {
+          "properties": {
+            "question": {
+              "properties": {
+                "name": {
+                  "type": "keyword",
+                  "fields": {
+                    "caseless": {"type": "keyword", "normalizer": "lowercase_normalizer"}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "http": {
+          "properties": {
+            "request": {
+              "properties": {
+                "method": {"type": "keyword"},
+                "referrer": {"type": "keyword"},
+                "headers": {
+                  "properties": {
+                    "cookie": {"type": "keyword"}
+                  }
+                }
+              }
+            },
+            "response": {
+              "properties": {
+                "status_code": {"type": "keyword"}
+              }
+            }
+          }
+        },
+        "url": {
+          "properties": {
+            "domain": {
+              "type": "keyword",
+              "fields": {
+                "caseless": {"type": "keyword", "normalizer": "lowercase_normalizer"}
+              }
+            },
+            "path": {"type": "keyword"},
+            "query": {"type": "keyword"},
+            "original": {"type": "keyword"}
+          }
+        },
+        "user_agent": {
+          "properties": {
+            "original": {"type": "keyword"}
+          }
+        }
+      }
+    }
+  }
+}
