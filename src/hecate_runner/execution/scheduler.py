@@ -417,9 +417,20 @@ class HuntExecutionScheduler:
         triage_report = None
         triage_events = [event for event in result.events if not _is_explicit_lab_event(event)]
         lab_count = len(result.events) - len(triage_events)
+        lab_only_hit = (
+            result.outcome == "hits_detected"
+            and bool(result.events)
+            and not triage_events
+            and lab_count == len(result.events)
+            and result.matched_count == len(result.events)
+        )
         if lab_count:
             result.detail += (
                 f" {lab_count} explicitly marked lab event(s) excluded from adversary triage."
+            )
+        if lab_only_hit:
+            result.detail += (
+                " All matched events are lab telemetry; no production finding was recorded."
             )
         if result.outcome == "hits_detected" and triage_events:
             try:
@@ -515,7 +526,7 @@ class HuntExecutionScheduler:
 
         # Record execution in hunt frontmatter and markdown body
         try:
-            if not repeat_clean:
+            if not repeat_clean and not lab_only_hit:
                 record_hunt_execution(
                     self.workspace,
                     staged.hunt_id,

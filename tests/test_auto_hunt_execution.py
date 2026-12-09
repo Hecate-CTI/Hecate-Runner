@@ -493,3 +493,37 @@ def test_explicit_lab_events_are_not_sent_to_adversary_triage(
     assert result.triage_report is None
     assert "3 explicitly marked lab event(s) excluded from adversary triage" in result.detail
     assert scheduler.store.get_watermark("H-0021").last_matched_count == 1
+
+
+def test_lab_only_hits_do_not_increment_production_hunt_counters(
+    mock_workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hecate_runner.execution.safe_gate import SafeExecutionResult
+    from hecate_runner.lifecycle import find_hunt_path, parse_hunt_frontmatter
+
+    settings = Settings(hecate_workspace=mock_workspace, query_provider="mock")
+    scheduler = HuntExecutionScheduler(settings=settings, provider=MockQueryProvider(responses=[]))
+    staged = scheduler.stage_sweeps(hunt_id="H-0021", force=True)[0]
+    monkeypatch.setattr(
+        scheduler.gate,
+        "execute_safely",
+        lambda *a, **k: SafeExecutionResult(
+            hunt_id="H-0021",
+            target="splunk",
+            outcome="hits_detected",
+            matched_count=1,
+            events=[{"_hecate_synthetic": True, "Image": "/bin/sh"}],
+        ),
+    )
+    result = scheduler.execute_sweep(staged.sweep_id, approver="test")
+    assert result.ok
+    assert "no production finding was recorded" in result.detail
+    assert scheduler.store.get_watermark("H-0021").last_matched_count == 1
+    hunt_path = find_hunt_path(mock_workspace, "H-0021")
+    assert hunt_path is not None
+    metadata, _, _ = parse_hunt_frontmatter(hunt_path.read_text(encoding="utf-8"))
+    assert metadata.get("findings_count", 0) == 0
+    assert "last_executed_at" not in metadata
+    from hecate_runner.slack_blocks import build_sweep_result_card
+
+    assert "Lab Telemetry Only" in str(build_sweep_result_card(result))
