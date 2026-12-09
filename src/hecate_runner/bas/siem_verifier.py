@@ -575,8 +575,10 @@ class SiemAlertVerifier:
             notes.append(ts_note)
 
         if target_backend == "elastic":
+            ingest_index = ""
             if telemetry_arrived and forward_telemetry:
                 try:
+                    ingest_index = elastic_ingest_index(self.workspace)
                     forwarded = forward_events_to_elastic(
                         telemetry_events, workspace=self.workspace
                     )
@@ -591,9 +593,17 @@ class SiemAlertVerifier:
                 )
 
             query_used = query_text.strip()
-            search_index = (env.get("ELASTIC_INDEX") or "").strip() or elastic_ingest_index(
-                self.workspace
-            )
+            raw_search_index = (env.get("ELASTIC_INDEX") or "").strip()
+            if not raw_search_index:
+                search_index = ingest_index or elastic_ingest_index(self.workspace)
+            elif (
+                ingest_index
+                and "*" not in raw_search_index
+                and ingest_index not in {part.strip() for part in raw_search_index.split(",")}
+            ):
+                search_index = f"{raw_search_index},{ingest_index}"
+            else:
+                search_index = raw_search_index
             timestamp_field = (
                 env.get("ELASTIC_TIMESTAMP_FIELD") or "@timestamp"
             ).strip() or "@timestamp"
