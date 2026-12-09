@@ -288,11 +288,15 @@ class SiemAlertVerifier:
         hits = data.get("hits")
         if not isinstance(hits, dict):
             raise ValueError("Elastic EQL search returned no hits object")
-        rows = hits.get("sequences") if "sequences" in hits else hits.get("events", [])
-        if not isinstance(rows, list):
+        if ("sequences" in hits) == ("events" in hits):
+            raise ValueError("Elastic EQL search returned missing or ambiguous matches")
+        rows = hits.get("sequences") if "sequences" in hits else hits.get("events")
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise ValueError("Elastic EQL search returned malformed hits")
+        if "sequences" in hits and not all(isinstance(row.get("events"), list) for row in rows):
+            raise ValueError("Elastic EQL search returned malformed sequences")
         search_id = str(data.get("id") or f"eql:{search_index.strip()}")
-        return [r for r in rows if isinstance(r, dict)], search_id
+        return rows, search_id
 
     def verify_detonation_alert(
         self,

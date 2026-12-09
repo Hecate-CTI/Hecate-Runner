@@ -773,3 +773,27 @@ def test_elastic_eql_sample_query_is_not_given_unsupported_pipe():
     )
     assert client.post.call_args.kwargs["json"]["query"] == query
     assert client.post.call_args.kwargs["json"]["size"] == 25
+
+
+@pytest.mark.parametrize(
+    "hits",
+    [{}, {"events": [], "sequences": []}, {"events": [None]}, {"sequences": [{}]}],
+)
+def test_elastic_eql_rejects_malformed_or_ambiguous_matches(hits):
+    from datetime import UTC, datetime
+    from unittest.mock import Mock
+
+    client = Mock()
+    client.post.return_value.json.return_value = {"hits": hits}
+    now = datetime.now(UTC)
+    with pytest.raises(ValueError):
+        SiemAlertVerifier._run_elastic_eql_search(
+            client,
+            elastic_url="https://elastic.example",
+            api_key="-".join(["elastic", "fixture"]),
+            search_index="lab",
+            query="process where true",
+            timestamp_field="@timestamp",
+            start_dt=now,
+            end_dt=now,
+        )

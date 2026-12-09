@@ -216,7 +216,8 @@ the offline Sigma evaluator and return `simulation_unsupported`.
 
 `bas-verify` requires an actual matching Sigma detection under
 `queries/<hunt-id>/`. Missing or invalid rules cause refusal before detonation.
-Live SIEM verification additionally requires that rule's same-stem `.spl` file;
+Live SIEM verification additionally requires that rule's same-stem `.spl` file
+for Splunk or `.eql` file for Elastic;
 Hecate does not manufacture fallback detections or substitute a sensor control
 rule. Search time windows use the detonation's UTC timestamp, independently of
 the monotonic timer used to measure elapsed time.
@@ -280,6 +281,34 @@ Missing permissions or records leave alert firing unverified. Searches that
 aggregate away the run markers, events that were not forwarded with those
 markers, and markers outside the first 100 alert result rows cannot establish
 correlation with this verifier. It does not enable scheduling or alert actions.
+
+### Elastic Security
+
+Hecate's Elastic query provider runs bounded EQL searches against Elasticsearch.
+Core's `elastic_eql` deployment target creates a detection rule through Kibana;
+new rules are disabled and must be scheduled and enabled through the adopter's
+normal review process. BAS forwarding converts supported fields to ECS and writes
+test events to the configured lab index. These are separate capabilities: a
+successful query or ingest does not prove a deployed rule fired.
+
+Configure `ELASTIC_URL`, `KIBANA_URL`, `ELASTIC_API_KEY`, `ELASTIC_INDEX`, and
+the lab's concrete `ELASTIC_INGEST_INDEX`. `ELASTIC_SYNTHETIC_INDEX` controls the
+separate `bas-synthesize --forward-siem` path. The rule's index patterns must
+include the relevant ingest index; configure a matching timestamp field and
+verify mappings and permissions. For the command-line recipe, see
+[Elastic Security](HOW_TO.md#elastic-security). The key needs appropriate
+Elasticsearch query/write and Kibana rule/alert privileges for the operations
+being performed. Isolated services read their service environment rather than
+the workspace `.env`.
+
+For live alert proof, Hecate checks the exact deployed rule and query, looks up
+Kibana Detection Engine alerts, and requires a run- and hunt-marked event whose
+original timestamp falls within the execution window. Search results are
+time-bounded and paginated up to 10,000 alerts; reaching the limit or a failed or
+malformed response leaves proof unavailable. A disabled rule, missing alert
+permissions, a changed query, missing markers, incomplete timestamps, or an
+index mismatch cannot establish a firing. An actual alert from a synthetic
+smoke check remains a smoke check and is not behavioral technique validation.
 
 ## CALDERA cleanup evidence
 

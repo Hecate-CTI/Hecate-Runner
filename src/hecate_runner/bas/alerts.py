@@ -222,7 +222,8 @@ def find_elastic_fired_alert(
             )
             response.raise_for_status()
             payload = response.json()
-            hits = (payload.get("hits") or {}).get("hits", []) if isinstance(payload, dict) else []
+            hits_object = payload.get("hits") if isinstance(payload, dict) else None
+            hits = hits_object.get("hits") if isinstance(hits_object, dict) else None
             if not isinstance(hits, list):
                 raise ValueError("Elastic alert search returned malformed hits")
             yield from hits
