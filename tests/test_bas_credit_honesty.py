@@ -68,7 +68,11 @@ def test_confirms_technique_rejects_synthesized_probe_and_explicit_non_live() ->
     for result in (
         {"provider": "synthesized_probe"},
         {"backend": "synthesized_probe"},
+        {"provider": "Synthesized-Probe"},
+        {"provider": "synthetic-probe"},
         {"bas_type": "synthesized_probe"},
+        {"bas_type": "synthetic-probe"},
+        {"live": "false"},
         {"live": False},
     ):
         candidate = {

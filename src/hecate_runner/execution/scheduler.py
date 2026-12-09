@@ -417,20 +417,30 @@ class HuntExecutionScheduler:
         triage_report = None
         triage_events = [event for event in result.events if not _is_explicit_lab_event(event)]
         lab_count = len(result.events) - len(triage_events)
-        lab_only_hit = (
+        all_returned_events_are_lab = bool(result.events) and not triage_events
+        lab_only_complete = (
             result.outcome == "hits_detected"
-            and bool(result.events)
-            and not triage_events
-            and lab_count == len(result.events)
+            and all_returned_events_are_lab
             and result.matched_count == len(result.events)
+        )
+        lab_only_unclassified = (
+            result.outcome == "hits_detected"
+            and all_returned_events_are_lab
+            and not lab_only_complete
         )
         if lab_count:
             result.detail += (
                 f" {lab_count} explicitly marked lab event(s) excluded from adversary triage."
             )
-        if lab_only_hit:
+        if lab_only_complete:
             result.detail += (
                 " All matched events are lab telemetry; no production finding was recorded."
+            )
+        elif lab_only_unclassified:
+            result.detail += (
+                f" The SIEM reported {result.matched_count} match(es) but returned "
+                f"{len(result.events)} event(s); all returned events were lab marked and the "
+                "remaining matches are unclassified. No production finding was recorded."
             )
         if result.outcome == "hits_detected" and triage_events:
             try:
@@ -526,15 +536,35 @@ class HuntExecutionScheduler:
 
         # Record execution in hunt frontmatter and markdown body
         try:
-            if not repeat_clean and not lab_only_hit:
+            if not repeat_clean and not (lab_only_complete or lab_only_unclassified):
+                recorded_events = triage_events if lab_count else result.events
+                recorded_match_count = (
+                    min(len(triage_events), result.matched_count)
+                    if lab_count
+                    else result.matched_count
+                )
+                if lab_count and recorded_match_count < result.matched_count:
+                    unclassified_matches = max(
+                        0, result.matched_count - recorded_match_count - lab_count
+                    )
+                    suffix = (
+                        f" {unclassified_matches} match(es) were not returned and remain "
+                        "unclassified."
+                        if unclassified_matches
+                        else " The other returned match(es) were lab marked."
+                    )
+                    result.detail += (
+                        f" Only {recorded_match_count} returned non-lab event(s) were "
+                        f"recorded.{suffix}"
+                    )
                 record_hunt_execution(
                     self.workspace,
                     staged.hunt_id,
                     outcome=result.outcome,
-                    matched_count=result.matched_count,
+                    matched_count=recorded_match_count,
                     target=staged.target_siem,
                     detail=result.detail,
-                    events=result.events,
+                    events=recorded_events,
                     triage_report=triage_report,
                     pivot_results=result.pivot_results,
                 )
