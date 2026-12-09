@@ -271,3 +271,34 @@ def test_reconcile_all_skips_blocked_hunts(tmp_path: Path, monkeypatch: pytest.M
     assert summary["total_reconciled"] >= 1
     assert "H-0201" in summary["by_hunt"]
     assert summary["by_hunt"]["H-0201"][0]["ok"] is True
+
+
+def test_failed_holdout_blocks_live_deployment(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    _write_hunt(ws)
+    rule = ws / "queries" / "H-0200" / "proc__test.yml"
+    rule.write_text("title: Test\nx_hecate_synthetic_holdout_status: failed\n")
+    assert any("withheld synthetic holdout failed" in x for x in live_deploy_blockers(ws, "H-0200"))
+    rule.write_text("title: Test\nx_hecate_synthetic_holdout_status: passed\n")
+    assert live_deploy_blockers(ws, "H-0200") == []
+
+
+def test_smoke_check_cannot_claim_bas_verified(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    hunt = _write_hunt(ws)
+    original = hunt.read_text()
+    hunt.write_text(
+        original.replace(
+            "publish_check: pass",
+            "bas_verified: true\nbas_fidelity_scope: smoke_check\npublish_check: pass",
+        )
+    )
+    assert any("BAS is marked verified" in x for x in live_deploy_blockers(ws, "H-0200"))
+
+    hunt.write_text(
+        original.replace(
+            "publish_check: pass",
+            "bas_verified: true\nbas_status: simulation_match\nbas_type: synthesized_probe\npublish_check: pass",
+        )
+    )
+    assert any("BAS is marked verified" in x for x in live_deploy_blockers(ws, "H-0200"))

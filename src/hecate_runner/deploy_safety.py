@@ -30,6 +30,32 @@ class DeployBlockedError(ValueError):
 _BLOCKING_TAGS = frozenset({"parked", "activation-gate", "activation_gate"})
 
 
+def evidence_quality_blockers(workspace: Path, hunt_id: str, metadata: dict[str, Any]) -> list[str]:
+    """Reject contradictory validation claims and explicitly failed rule holdouts."""
+    reasons: list[str] = []
+    if metadata.get("bas_verified") is True and (
+        metadata.get("bas_live") is False
+        or str(metadata.get("bas_fidelity_scope") or "").lower() == "smoke_check"
+        or str(metadata.get("bas_provider") or "").lower() in {"mock", "synthesized_probe"}
+        or str(metadata.get("bas_type") or "").lower() == "synthesized_probe"
+        or str(metadata.get("bas_status") or "").lower()
+        in {"simulation_match", "smoke_check_match"}
+    ):
+        reasons.append("BAS is marked verified despite synthetic, mock, or smoke-check evidence")
+    directory = Path(workspace) / "queries" / hunt_id
+    for path in sorted([*directory.glob("*.yml"), *directory.glob("*.yaml")]):
+        try:
+            rule = yaml.safe_load(read_artifact(path, workspace))
+        except (OSError, ValueError, yaml.YAMLError):
+            reasons.append(f"cannot verify validation status for rule {path.name}")
+            continue
+        if isinstance(rule, dict) and str(
+            rule.get("x_hecate_synthetic_holdout_status") or ""
+        ).lower() in {"failed", "error"}:
+            reasons.append(f"withheld synthetic holdout failed for rule {path.name}")
+    return reasons
+
+
 def _hash_telemetry_blockers(workspace: Path, hunt_id: str) -> list[str]:
     """Require verified image-hash fields before deploying image-hash rules.
 
@@ -146,6 +172,7 @@ def live_deploy_blockers(workspace: Path, hunt_id: str) -> list[str]:
         reasons.append(f"status={status}")
 
     reasons.extend(_hash_telemetry_blockers(Path(workspace), norm_id))
+    reasons.extend(evidence_quality_blockers(Path(workspace), norm_id, fm))
     return reasons
 
 
