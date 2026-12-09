@@ -7,11 +7,15 @@ rule validation.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
-from pathlib import Path
+import re
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -36,6 +40,7 @@ def splunk_settings(workspace: Path | None = None) -> dict[str, str]:
 
 SYNTHETIC_SPLUNK_SOURCETYPE = "hecate:telemetry"
 DEFAULT_SYNTHETIC_SPLUNK_INDEX = "hecate_synthetic"
+DEFAULT_SYNTHETIC_ELASTIC_INDEX = "hecate-synthetic"
 
 
 def synthetic_splunk_index(workspace: Path | None = None) -> str:
@@ -46,6 +51,49 @@ def synthetic_splunk_index(workspace: Path | None = None) -> str:
     )
 
 
+def synthetic_elastic_index(workspace: Path | None = None) -> str:
+    """Concrete index for Elastic synthetic lab telemetry."""
+    env = splunk_settings(workspace)
+    return (env.get("ELASTIC_SYNTHETIC_INDEX") or DEFAULT_SYNTHETIC_ELASTIC_INDEX).strip() or (
+        DEFAULT_SYNTHETIC_ELASTIC_INDEX
+    )
+
+
+def elastic_ingest_index(workspace: Path | None = None) -> str:
+    """Concrete Elasticsearch index for BAS event ingestion.
+
+    Reads ``ELASTIC_INGEST_INDEX`` first; falls back to ``ELASTIC_INDEX`` only
+    when it names a concrete index rather than a wildcard search pattern
+    (e.g. ``logs-endpoint-*``), and otherwise defaults to ``synthetic_elastic_index``.
+    """
+    env = splunk_settings(workspace)
+    explicit = (env.get("ELASTIC_INGEST_INDEX") or "").strip()
+    if explicit:
+        return explicit
+    search_index = (env.get("ELASTIC_INDEX") or "").strip()
+    if search_index and not any(ch in search_index for ch in "*?,"):
+        return search_index
+    return synthetic_elastic_index(workspace)
+
+
+def _resolve_verify_ssl(
+    env: dict[str, str],
+    *,
+    flag_name: str,
+    host_url: str,
+) -> bool:
+    configured = env.get(flag_name, "").strip().lower()
+    if configured in ("false", "0", "no"):
+        return False
+    if configured in ("true", "1", "yes"):
+        return True
+    try:
+        host_only = (httpx.URL(host_url).host or "").lower()
+    except Exception:
+        host_only = ""
+    return host_only not in {"localhost", "127.0.0.1", "::1"}
+
+
 def resolve_splunk_verify_ssl(
     env: dict[str, str] | None = None,
     *,
@@ -54,11 +102,6 @@ def resolve_splunk_verify_ssl(
 ) -> bool:
     """Shared SSL policy for forwarder + SIEM verify (loopback skips by default)."""
     settings = env if env is not None else splunk_settings(workspace)
-    configured = settings.get("SPLUNK_VERIFY_SSL", "").strip().lower()
-    if configured in ("false", "0", "no"):
-        return False
-    if configured in ("true", "1", "yes"):
-        return True
     ssl_host_src = (
         host_url
         or settings.get("SPLUNK_HEC_URL")
@@ -66,11 +109,24 @@ def resolve_splunk_verify_ssl(
         or settings.get("SPLUNK_URL")
         or "https://localhost:8089"
     )
-    try:
-        host_only = (httpx.URL(ssl_host_src).host or "").lower()
-    except Exception:
-        host_only = ""
-    return host_only not in {"localhost", "127.0.0.1", "::1"}
+    return _resolve_verify_ssl(settings, flag_name="SPLUNK_VERIFY_SSL", host_url=ssl_host_src)
+
+
+def resolve_elastic_verify_ssl(
+    env: dict[str, str] | None = None,
+    *,
+    host_url: str | None = None,
+    workspace: Path | None = None,
+) -> bool:
+    """Shared SSL policy for Elasticsearch/Kibana BAS calls (loopback skips by default)."""
+    settings = env if env is not None else splunk_settings(workspace)
+    ssl_host_src = (
+        host_url
+        or settings.get("ELASTIC_URL")
+        or settings.get("KIBANA_URL")
+        or "https://localhost:9200"
+    )
+    return _resolve_verify_ssl(settings, flag_name="ELASTIC_VERIFY_SSL", host_url=ssl_host_src)
 
 
 def infer_splunk_sourcetype(event: dict[str, Any], *, synthetic: bool | None = None) -> str:
@@ -254,4 +310,241 @@ def forward_events_to_splunk(
             return len(events)
     except Exception as exc:
         log.warning("Failed to forward telemetry events to Splunk: %s", exc)
+        return 0
+
+
+_SIGMA_TO_ECS_PATH: dict[str, str] = {
+    "Image": "process.executable",
+    "ParentImage": "process.parent.executable",
+    "CommandLine": "process.command_line",
+    "ParentCommandLine": "process.parent.command_line",
+    "CurrentDirectory": "process.working_directory",
+    "ProcessId": "process.pid",
+    "ParentProcessId": "process.parent.pid",
+    "User": "user.name",
+    "TargetFilename": "file.path",
+    "DestinationIp": "destination.ip",
+    "DestinationHostname": "destination.domain",
+    "DestinationPort": "destination.port",
+    "SourceIp": "source.ip",
+    "SourcePort": "source.port",
+    "Protocol": "network.transport",
+    "QueryName": "dns.question.name",
+    "cs-method": "http.request.method",
+    "sc-status": "http.response.status_code",
+    "cs-uri-stem": "url.path",
+    "cs-uri-query": "url.query",
+    "c-uri": "url.original",
+    "cs-host": "url.domain",
+    "c-ip": "source.ip",
+    "cs-user-agent": "user_agent.original",
+    "c-useragent": "user_agent.original",
+    "cs-referrer": "http.request.referrer",
+    "process_name": "process.name",
+}
+
+_CATEGORY_TO_ECS: dict[str, tuple[str, str]] = {
+    "process_creation": ("process", "start"),
+    "file_event": ("file", "creation"),
+    "file_change": ("file", "change"),
+    "file_delete": ("file", "deletion"),
+    "network_connection": ("network", "connection"),
+    "dns_query": ("network", "protocol"),
+    "dns": ("network", "protocol"),
+    "firewall": ("network", "connection"),
+    "webserver": ("web", "access"),
+    "proxy": ("web", "access"),
+    "cloud_audit": ("configuration", "change"),
+    "kubernetes_audit": ("configuration", "change"),
+}
+
+
+def _set_nested(doc: dict[str, Any], dotted_path: str, value: Any) -> None:
+    parts = dotted_path.split(".")
+    cur: dict[str, Any] = doc
+    for key in parts[:-1]:
+        nxt = cur.get(key)
+        if not isinstance(nxt, dict):
+            nxt = {}
+            cur[key] = nxt
+        cur = nxt
+    cur.setdefault(parts[-1], value)
+
+
+def _basename(path_str: str) -> str:
+    if "\\" in path_str and "/" not in path_str:
+        return PureWindowsPath(path_str).name
+    return PurePosixPath(path_str).name
+
+
+def to_ecs_event(
+    event: dict[str, Any],
+    *,
+    timestamp_field: str = "@timestamp",
+) -> dict[str, Any]:
+    """Normalize a Sigma or LabProcessSensor event into ECS JSON without mutating input."""
+    doc: dict[str, Any] = {}
+    for key, val in event.items():
+        if val is None:
+            continue
+        if "." in key:
+            _set_nested(doc, key, copy.deepcopy(val))
+        else:
+            doc[key] = copy.deepcopy(val)
+
+    for sigma_field, ecs_path in _SIGMA_TO_ECS_PATH.items():
+        if sigma_field in event and event[sigma_field] not in (None, ""):
+            _set_nested(doc, ecs_path, copy.deepcopy(event[sigma_field]))
+
+    initiated = event.get("Initiated")
+    if isinstance(initiated, bool):
+        _set_nested(doc, "network.direction", "egress" if initiated else "ingress")
+    elif isinstance(initiated, str) and initiated.strip().lower() in {"true", "false"}:
+        _set_nested(
+            doc, "network.direction", "egress" if initiated.strip().lower() == "true" else "ingress"
+        )
+
+    for src_field, name_path in (
+        ("Image", "process.name"),
+        ("ParentImage", "process.parent.name"),
+        ("TargetFilename", "file.name"),
+    ):
+        raw_path = event.get(src_field)
+        if isinstance(raw_path, str) and raw_path.strip():
+            name = _basename(raw_path.strip())
+            if name:
+                _set_nested(doc, name_path, name)
+
+    product = str(event.get("product") or "").strip().lower()
+    if product in {"linux", "windows", "macos"}:
+        _set_nested(doc, "host.os.type", product)
+
+    category = str(event.get("category") or event.get("data_source") or "").strip().lower()
+    if category in _CATEGORY_TO_ECS:
+        ecs_cat, ecs_type = _CATEGORY_TO_ECS[category]
+        _set_nested(doc, "event.category", [ecs_cat])
+        _set_nested(doc, "event.type", [ecs_type])
+
+    ts_field = (timestamp_field or "@timestamp").strip() or "@timestamp"
+    ts_value = (
+        event.get(ts_field)
+        or event.get("@timestamp")
+        or event.get("timestamp_utc")
+        or event.get("TimeCreated")
+        or event.get("UtcTime")
+        or datetime.now(UTC).isoformat()
+    )
+    if isinstance(ts_value, (int, float)):
+        ts_value = datetime.fromtimestamp(float(ts_value), UTC).isoformat()
+    doc[ts_field] = ts_value
+    return doc
+
+
+def _validated_elastic_ingest_target(elastic_url: str, index: str) -> tuple[str, str]:
+    clean_url = (elastic_url or "").strip().rstrip("/")
+    parsed = httpx.URL(clean_url)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.host
+        or parsed.userinfo
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("Invalid ELASTIC_URL for bulk ingestion")
+    clean_index = (index or "").strip()
+    if (
+        not clean_index
+        or clean_index in {".", ".."}
+        or not re.fullmatch(r"[A-Za-z0-9_.\-]+", clean_index)
+    ):
+        raise ValueError(f"Invalid concrete Elastic index name: {clean_index!r}")
+    return clean_url, clean_index
+
+
+def forward_events_to_elastic(
+    events: list[dict[str, Any]],
+    index: str | None = None,
+    elastic_url: str | None = None,
+    api_key: str | None = None,
+    timestamp_field: str | None = None,
+    verify_ssl: bool | None = None,
+    timeout_sec: float = 15.0,
+    workspace: Path | None = None,
+) -> int:
+    """Ingest ECS-normalized telemetry events into Elasticsearch via ``_bulk``."""
+    if not events:
+        return 0
+
+    env = splunk_settings(workspace)
+    raw_url = (elastic_url or env.get("ELASTIC_URL") or "").strip()
+    token = (api_key or env.get("ELASTIC_API_KEY") or "").strip()
+    if not raw_url or not token:
+        log.warning("Elastic ingestion requires ELASTIC_URL and ELASTIC_API_KEY")
+        return 0
+
+    target_index = (index or elastic_ingest_index(workspace)).strip()
+    ts_field = (
+        timestamp_field or env.get("ELASTIC_TIMESTAMP_FIELD") or "@timestamp"
+    ).strip() or "@timestamp"
+
+    try:
+        base_url, safe_index = _validated_elastic_ingest_target(raw_url, target_index)
+    except (ValueError, httpx.InvalidURL) as exc:
+        log.warning("Refusing invalid Elastic ingestion target: %s", exc)
+        return 0
+
+    if verify_ssl is None:
+        verify_ssl = resolve_elastic_verify_ssl(env, host_url=base_url)
+
+    lines: list[str] = []
+    for ev in events:
+        lines.append(json.dumps({"index": {}}))
+        lines.append(json.dumps(to_ecs_event(ev, timestamp_field=ts_field)))
+    ndjson = "\n".join(lines) + "\n"
+
+    endpoint = f"{base_url}/{quote(safe_index, safe='')}/_bulk"
+    headers = {
+        "Authorization": f"ApiKey {token}",
+        "Content-Type": "application/x-ndjson",
+    }
+
+    try:
+        with httpx.Client(verify=verify_ssl, timeout=timeout_sec, trust_env=False) as client:
+            resp = client.post(
+                endpoint,
+                params={"refresh": "wait_for"},
+                headers=headers,
+                content=ndjson,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+        items = payload.get("items") if isinstance(payload, dict) else None
+        if not isinstance(items, list):
+            if isinstance(payload, dict) and payload.get("errors") is False:
+                return len(events)
+            log.warning("Unexpected Elasticsearch _bulk response payload")
+            return 0
+        accepted = 0
+        for item in items:
+            op = item.get("index") or item.get("create") or {}
+            status = op.get("status", 0)
+            if isinstance(status, int) and 200 <= status < 300 and "error" not in op:
+                accepted += 1
+        if accepted < len(events):
+            log.warning(
+                "Elastic _bulk ingested %d of %d event(s) into '%s'",
+                accepted,
+                len(events),
+                safe_index,
+            )
+        else:
+            log.info(
+                "Successfully forwarded %d ECS event(s) to Elastic index '%s'",
+                accepted,
+                safe_index,
+            )
+        return accepted
+    except Exception as exc:
+        log.warning("Failed to forward telemetry events to Elastic: %s", exc)
         return 0

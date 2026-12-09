@@ -208,14 +208,15 @@ def bas_detonate_cmd(
     siem_target: Annotated[
         str,
         typer.Option(
-            "--siem-target", help="Target SIEM platform for live verification (splunk, mock)."
+            "--siem-target",
+            help="Target SIEM platform for live verification (splunk, elastic, mock).",
         ),
     ] = "splunk",
     siem_query: Annotated[
         str | None,
         typer.Option(
             "--siem-query",
-            help="Explicit SPL query to verify in SIEM (overrides heuristic or query file lookup).",
+            help="Explicit native query (SPL or EQL) to verify in SIEM (overrides query file lookup).",
         ),
     ] = None,
 ) -> None:
@@ -436,9 +437,24 @@ def bas_verify_cmd(
     use_siem: Annotated[
         bool,
         typer.Option(
-            "--siem/--no-siem", help="Verify against live SIEM (e.g. Splunk) query provider."
+            "--siem/--no-siem",
+            help="Verify against live SIEM (Splunk or Elastic) query provider.",
         ),
     ] = True,
+    siem_target: Annotated[
+        str,
+        typer.Option(
+            "--siem-target",
+            help="SIEM target for live verification (splunk, elastic; defaults to query_provider).",
+        ),
+    ] = "",
+    siem_timeout: Annotated[
+        float | None,
+        typer.Option(
+            "--siem-timeout",
+            help="Max seconds to wait for SIEM alert proof (defaults to 75s for Elastic+Kibana, else 20s).",
+        ),
+    ] = None,
     write_back: Annotated[
         bool,
         typer.Option(
@@ -572,12 +588,22 @@ def bas_verify_cmd(
         console.print(f"[bold red]Provider / Safety Error:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
 
+    qp_raw = getattr(settings, "query_provider", "")
+    qp = qp_raw.strip().lower() if isinstance(qp_raw, str) else ""
+    resolved_siem_target = (siem_target or "").strip().lower() or (
+        qp if qp in {"splunk", "elastic"} else "splunk"
+    )
+    if resolved_siem_target in {"splunk_spl"}:
+        resolved_siem_target = "splunk"
+    elif resolved_siem_target in {"elastic_eql", "elasticsearch"}:
+        resolved_siem_target = "elastic"
+
     # Find candidate Sigma rule file and SIEM query from the hunt itself
     from hecate_runner.bas.siem_verifier import SiemAlertVerifier
 
     candidate_query, candidate_rule, resolved_yaml = SiemAlertVerifier(
         settings.hecate_workspace
-    ).resolve_candidate_rule(hunt_id, technique_id)
+    ).resolve_candidate_rule(hunt_id, technique_id, siem_target=resolved_siem_target)
 
     query_dir = settings.hecate_workspace / "queries" / hunt_id
     candidate_path = query_dir / candidate_rule if candidate_rule else None
@@ -601,20 +627,30 @@ def bas_verify_cmd(
         )
         raise typer.Exit(code=1)
 
-    siem_provider = None
-    if use_siem and resolved_provider != "mock":
-        splunk_host = os.getenv("SPLUNK_HOST") or os.getenv("SPLUNK_URL")
-        if splunk_host or settings.query_provider == "splunk":
-            from hecate_runner.query_execution import SplunkQueryProvider
+    from hecate_runner.query_execution import QueryProvider
 
-            siem_provider = SplunkQueryProvider(
-                settings.hecate_bin_resolved, settings.hecate_workspace
-            )
+    siem_provider: QueryProvider | None = None
+    if use_siem and resolved_provider != "mock":
+        if resolved_siem_target == "elastic":
+            elastic_url = os.getenv("ELASTIC_URL") or getattr(settings, "query_elastic_url", None)
+            if elastic_url or qp == "elastic":
+                from hecate_runner.query_execution import ElasticQueryProvider
+
+                siem_provider = ElasticQueryProvider(workspace=settings.hecate_workspace)
+        else:
+            splunk_host = os.getenv("SPLUNK_HOST") or os.getenv("SPLUNK_URL")
+            if splunk_host or qp == "splunk":
+                from hecate_runner.query_execution import SplunkQueryProvider
+
+                siem_provider = SplunkQueryProvider(
+                    settings.hecate_bin_resolved, settings.hecate_workspace
+                )
 
     if siem_provider and not candidate_query:
+        expected_ext = ".eql" if resolved_siem_target == "elastic" else ".spl"
         console.print(
             "[bold red]Detection Error:[/bold red] Live SIEM verification requires "
-            "the selected hunt rule's companion .spl file."
+            f"the selected hunt rule's companion {expected_ext} file."
         )
         raise typer.Exit(code=1)
 
@@ -691,22 +727,37 @@ def bas_verify_cmd(
     siem_job_sid = res.search_job_id
     siem_res = None
 
-    # If SIEM verification requested and live Splunk configured, run search jobs validation
+    # If SIEM verification requested and live Splunk or Elastic configured, run validation
+    has_live_siem = bool(siem_provider) or (
+        bool(os.getenv("ELASTIC_URL"))
+        if resolved_siem_target == "elastic"
+        else bool(os.getenv("SPLUNK_HOST") or os.getenv("SPLUNK_URL"))
+    )
     if (
         use_siem
         and det_result.provider != "mock"
         and det_result.success
         and det_result.cleanup_success
-        and (siem_provider or os.getenv("SPLUNK_HOST"))
+        and has_live_siem
     ):
         from hecate_runner.bas.siem_verifier import SiemAlertVerifier
+
+        siem_target_resolved = siem_provider.name if siem_provider else resolved_siem_target
+        effective_siem_timeout = siem_timeout
+        if (
+            effective_siem_timeout is None
+            and siem_target_resolved == "elastic"
+            and (os.getenv("KIBANA_URL") or getattr(settings, "query_kibana_url", None))
+        ):
+            effective_siem_timeout = 75.0
 
         siem_verifier = SiemAlertVerifier(settings.hecate_workspace)
         siem_res = siem_verifier.verify_detonation_alert(
             detonation=det_result,
             hunt_id=hunt_id,
             candidate_query=candidate_query,
-            siem_target=siem_provider.name if siem_provider else "splunk",
+            siem_target=siem_target_resolved,
+            timeout_sec=effective_siem_timeout,
             t0_detonate=t0_detonate,
             raw_events=raw_events,
             fidelity_scope=proc.fidelity_scope if proc else None,
@@ -859,18 +910,26 @@ def bas_synthesize_cmd(
         typer.Option(
             "--forward-siem",
             help=(
-                "Forward synthesized JSON telemetry to Splunk using sourcetype "
-                "hecate:telemetry and index hecate_synthetic (override with "
-                "SPLUNK_SYNTHETIC_INDEX). Does not use vendor Sysmon/CloudTrail sourcetypes."
+                "Forward synthesized telemetry to Splunk (hecate:telemetry -> "
+                "SPLUNK_SYNTHETIC_INDEX) or Elastic ECS (ELASTIC_SYNTHETIC_INDEX)."
             ),
         ),
     ] = False,
+    siem: Annotated[
+        str,
+        typer.Option(
+            "--siem",
+            help="Target SIEM for --forward-siem (splunk, elastic; defaults to query_provider).",
+        ),
+    ] = "",
 ) -> None:
     """Synthesize cross-platform telemetry from rule predicates and evaluate true-positive / baseline controls."""
     from hecate_runner.bas.forwarder import (
         SYNTHETIC_SPLUNK_SOURCETYPE,
+        forward_events_to_elastic,
         forward_events_to_splunk,
         infer_splunk_sourcetype,
+        synthetic_elastic_index,
         synthetic_splunk_index,
     )
     from hecate_runner.bas.rule_selection import (
@@ -1006,38 +1065,70 @@ def bas_synthesize_cmd(
     )
 
     if forward_siem:
-        sourcetype = infer_splunk_sourcetype(tp_event, synthetic=True)
-        index_name = synthetic_splunk_index(workspace)
+        qp_raw = getattr(settings, "query_provider", "")
+        qp = qp_raw.strip().lower() if isinstance(qp_raw, str) else ""
+        resolved_siem = (siem or "").strip().lower() or ("elastic" if qp == "elastic" else "splunk")
+        if resolved_siem in {"elastic_eql", "elasticsearch"}:
+            resolved_siem = "elastic"
+        elif resolved_siem in {"splunk_spl"}:
+            resolved_siem = "splunk"
+
         all_events = [tp_event, *benign_events]
-        ingested = forward_events_to_splunk(
-            all_events,
-            index=index_name,
-            sourcetype=sourcetype or SYNTHETIC_SPLUNK_SOURCETYPE,
-            workspace=workspace,
-        )
-        console.print(
-            f"[bold green]Ingested {ingested} synthetic events into Splunk "
-            f"(index={index_name}, sourcetype={sourcetype})[/bold green]"
-        )
-        if ingested == 0:
+        is_elastic = resolved_siem == "elastic"
+        companion_suffix = ".eql" if is_elastic else ".spl"
+        if is_elastic:
+            index_name = synthetic_elastic_index(workspace)
+            ingested = forward_events_to_elastic(
+                all_events,
+                index=index_name,
+                workspace=workspace,
+            )
             console.print(
+                f"[bold green]Ingested {ingested} synthetic ECS event(s) into Elastic "
+                f"(index={index_name})[/bold green]"
+            )
+            missing_msg = (
+                "[yellow]No events accepted — ensure ELASTIC_URL and ELASTIC_API_KEY "
+                "are configured with index write access.[/yellow]"
+            )
+            lab_note = "[dim]ECS synthetic index — not production alert-firing proof.[/dim]"
+        else:
+            sourcetype = infer_splunk_sourcetype(tp_event, synthetic=True)
+            index_name = synthetic_splunk_index(workspace)
+            ingested = forward_events_to_splunk(
+                all_events,
+                index=index_name,
+                sourcetype=sourcetype or SYNTHETIC_SPLUNK_SOURCETYPE,
+                workspace=workspace,
+            )
+            console.print(
+                f"[bold green]Ingested {ingested} synthetic events into Splunk "
+                f"(index={index_name}, sourcetype={sourcetype})[/bold green]"
+            )
+            missing_msg = (
                 "[yellow]No events accepted — ensure the synthetic index exists and "
                 "SPLUNK_HEC_URL / ingest credentials are configured.[/yellow]"
             )
+            lab_note = (
+                "[dim]Lab sourcetype hecate:telemetry — not production alert-firing proof.[/dim]"
+            )
+
+        if ingested == 0:
+            console.print(missing_msg)
         else:
             # Lab proof must use the SAME rule that was synthesized (explicit YAML
             # paths must not be re-ranked to a different primary).
             proof_workspace = workspace
             proof_hunt = hunt_id if hunt_id.startswith("H-") else ""
-            companion_spl = ""
+            companion_query = ""
             companion_name = rule_source
             if rule_path is not None:
                 if rule_path.parent.parent.name == "queries":
                     proof_workspace = rule_path.parents[2]
                     proof_hunt = rule_path.parent.name
-                companion = rule_path.with_suffix(".spl")
+                companion = rule_path.with_suffix(companion_suffix)
                 if companion.is_file():
-                    companion_spl = companion.read_text(encoding="utf-8").strip()
+                    companion_query = companion.read_text(encoding="utf-8").strip()
                     companion_name = rule_path.name
             proof: dict[str, object] = {
                 "ok": False,
@@ -1047,13 +1138,23 @@ def bas_synthesize_cmd(
                 "matched": 0,
                 "notes": ["No hunt id for lab search."],
             }
-            if proof_hunt.startswith("H-") or companion_spl:
-                proof = SiemAlertVerifier(proof_workspace).verify_synthetic_lab_query(
-                    proof_hunt if proof_hunt.startswith("H-") else "",
-                    index=index_name,
-                    spl_query=companion_spl or None,
-                    rule_name=companion_name if companion_spl else None,
-                )
+            if proof_hunt.startswith("H-") or companion_query:
+                verifier = SiemAlertVerifier(proof_workspace)
+                if is_elastic:
+                    proof = verifier.verify_synthetic_lab_query(
+                        proof_hunt if proof_hunt.startswith("H-") else "",
+                        index=index_name,
+                        query=companion_query or None,
+                        siem_target="elastic",
+                        rule_name=companion_name if companion_query else None,
+                    )
+                else:
+                    proof = verifier.verify_synthetic_lab_query(
+                        proof_hunt if proof_hunt.startswith("H-") else "",
+                        index=index_name,
+                        spl_query=companion_query or None,
+                        rule_name=companion_name if companion_query else None,
+                    )
             proof_ok = bool(proof.get("ok"))
             raw_notes = proof.get("notes")
             notes_list = raw_notes if isinstance(raw_notes, list) else []
@@ -1069,7 +1170,7 @@ def bas_synthesize_cmd(
                     )
                     + f"index={proof.get('index', index_name)}\n"
                     + f"[dim]{notes}[/dim]\n"
-                    + "[dim]Lab sourcetype hecate:telemetry — not production alert-firing proof.[/dim]",
+                    + lab_note,
                     title="SIEM Lab Evidence",
                     border_style="green" if proof_ok else "yellow",
                 )

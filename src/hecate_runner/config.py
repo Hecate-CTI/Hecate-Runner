@@ -1444,9 +1444,13 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("SENTINEL_BEARER_TOKEN", "AZURE_ACCESS_TOKEN"),
     )
     query_elastic_url: str | None = Field(default=None, alias="ELASTIC_URL")
+    query_kibana_url: str | None = Field(default=None, alias="KIBANA_URL")
     query_elastic_api_key: str | None = Field(default=None, repr=False, alias="ELASTIC_API_KEY")
     query_elastic_index: str | None = Field(default=None, alias="ELASTIC_INDEX")
+    query_elastic_ingest_index: str | None = Field(default=None, alias="ELASTIC_INGEST_INDEX")
+    query_elastic_synthetic_index: str | None = Field(default=None, alias="ELASTIC_SYNTHETIC_INDEX")
     query_elastic_timestamp_field: str | None = Field(default=None, alias="ELASTIC_TIMESTAMP_FIELD")
+    query_elastic_verify_ssl: str | None = Field(default=None, alias="ELASTIC_VERIFY_SSL")
     query_logscale_url: str | None = Field(
         default=None, validation_alias=AliasChoices("FALCON_LOGSCALE_URL", "FALCON_BASE_URL")
     )
@@ -1465,9 +1469,13 @@ class Settings(BaseSettings):
             "SENTINEL_WORKSPACE_ID": self.query_sentinel_workspace_id,
             "SENTINEL_BEARER_TOKEN": self.query_sentinel_token,
             "ELASTIC_URL": self.query_elastic_url,
+            "KIBANA_URL": self.query_kibana_url,
             "ELASTIC_API_KEY": self.query_elastic_api_key,
             "ELASTIC_INDEX": self.query_elastic_index,
+            "ELASTIC_INGEST_INDEX": self.query_elastic_ingest_index,
+            "ELASTIC_SYNTHETIC_INDEX": self.query_elastic_synthetic_index,
             "ELASTIC_TIMESTAMP_FIELD": self.query_elastic_timestamp_field,
+            "ELASTIC_VERIFY_SSL": self.query_elastic_verify_ssl,
             "FALCON_LOGSCALE_URL": self.query_logscale_url,
             "FALCON_LOGSCALE_REPO": self.query_logscale_repo,
             "FALCON_LOGSCALE_TOKEN": self.query_logscale_token,
