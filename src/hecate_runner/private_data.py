@@ -57,6 +57,11 @@ def _protect(path: Path, *, directory: bool) -> None:
         raise PermissionError("Could not enforce private data permissions")
 
 
+def shared_read_mode(path: Path) -> int:
+    """Return group-readable mode (0o640) inside isolated/shared trees, else 0o600."""
+    return 0o640 if uses_shared_policy(path, directory=True) else 0o600
+
+
 def prepare_directory(path: Path) -> None:
     # Isolated units reject explicit setuid/setgid mode bits, even for an
     # already-existing directory. The provisioned parent supplies setgid by

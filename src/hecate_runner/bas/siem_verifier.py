@@ -29,6 +29,7 @@ from hecate_runner.bas.forwarder import (
     synthetic_elastic_index,
     synthetic_splunk_index,
 )
+from hecate_runner.private_data import shared_read_mode
 from hecate_runner.siem_drift import record_detection_validation
 
 log = logging.getLogger(__name__)
@@ -1242,11 +1243,12 @@ class SiemAlertVerifier:
             root.mkdir(parents=True, exist_ok=True)
             runs_dir = root / "runs"
             runs_dir.mkdir(parents=True, exist_ok=True)
+            mode = shared_read_mode(root)
 
             atomic_write_text(
                 runs_dir / f"{run_id}.json",
                 json.dumps(run_data, indent=2),
-                mode=0o600,
+                mode=mode,
             )
 
             # Update state.json
@@ -1285,7 +1287,7 @@ class SiemAlertVerifier:
                     "last_search_job_id": res.search_job_id,
                 }
             )
-            atomic_write_text(state_file, json.dumps(state_data, indent=2), mode=0o600)
+            atomic_write_text(state_file, json.dumps(state_data, indent=2), mode=mode)
 
         except Exception as file_exc:
             log.warning("Could not persist BAS run record: %s", file_exc)

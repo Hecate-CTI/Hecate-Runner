@@ -453,3 +453,141 @@ def test_rule_rollup_replay_rule_file_and_cli_formats(tmp_path: Path, monkeypatc
     assert md_res.exit_code == 0
     assert "H-0032" in md_res.stdout
     assert "H-0032" in summary_file.read_text()
+
+
+def test_synthetic_lab_only_and_shared_bas_run_permissions(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    import stat
+
+    from hecate_runner.bas.runtime import save_bas_record
+    from hecate_runner.config import Settings
+
+    _write_hunt(
+        tmp_path,
+        "H-0043",
+        techniques=["T1059.004"],
+        extra_fm={"bas_status": "synthetic_lab_only", "bas_provider": "synthesized_probe"},
+        rules={"r43.yml": _sigma_yaml("Synth Lab Only", "T1059.004")},
+    )
+    _write_hunt(
+        tmp_path,
+        "H-0046",
+        techniques=["T1190"],
+        extra_fm={"bas_status": "synthetic_lab_only", "bas_provider": "caldera"},
+        rules={"r46.yml": _sigma_yaml("Synth Lab + Holdout Miss", "T1190", holdout="failed")},
+    )
+
+    report = run_purple_exercise(tmp_path)
+    by_hunt = {h["hunt_id"]: h for h in report["hunts"]}
+    assert by_hunt["H-0043"]["bucket"] == "synthetic_or_smoke_only"
+    assert by_hunt["H-0043"]["evidence_tier"] == "synthetic_lab_only"
+    assert by_hunt["H-0046"]["bucket"] == "rule_logic_miss"
+    assert report["summary"]["coverage_metrics"]["live_bas_verified_pct"] == 0.0
+
+    # Shared BAS run record permissions: 0o600 locally vs 0o640 when isolated
+    monkeypatch.delenv("HECATE_SERVICE_ISOLATED", raising=False)  # type: ignore[attr-defined]
+    s_local = Settings(hecate_workspace=tmp_path)
+    rec_local = save_bas_record(s_local, {"hunt_id": "H-0043", "status": "synthetic_lab_only"})
+    run_file_local = tmp_path / ".hecate" / "bas" / "runs" / f"{rec_local['run_id']}.json"
+    assert stat.S_IMODE(run_file_local.stat().st_mode) == 0o600
+
+    monkeypatch.setenv("HECATE_SERVICE_ISOLATED", "1")  # type: ignore[attr-defined]
+    s_iso = Settings(hecate_workspace=tmp_path)
+    rec_iso = save_bas_record(s_iso, {"hunt_id": "H-0043", "status": "synthetic_lab_only"})
+    run_file_iso = tmp_path / ".hecate" / "bas" / "runs" / f"{rec_iso['run_id']}.json"
+    assert stat.S_IMODE(run_file_iso.stat().st_mode) == 0o640
+    state_file_iso = tmp_path / ".hecate" / "bas" / "state.json"
+    assert stat.S_IMODE(state_file_iso.stat().st_mode) == 0o640
+
+
+def test_edge_cases_timestamps_frontmatter_stubs_and_cli_errors(tmp_path: Path) -> None:
+    # 1. Newer .500000+00:00 siem_query BAS run beats older Z run and stale frontmatter
+    _write_hunt(
+        tmp_path,
+        "H-0901",
+        techniques=["T1059.004"],
+        extra_fm={"last_siem_verification_status": "telemetry_missing"},
+        rules={"r1.yml": _sigma_yaml("Alert", "T1059.004")},
+    )
+    _write_bas_run(
+        tmp_path,
+        "old-z",
+        {
+            "hunt_id": "H-0901",
+            "bas_provider": "caldera",
+            "siem_backend": "elastic",
+            "status": "telemetry_missing",
+            "telemetry_arrived": False,
+            "verified_at": "2026-12-10T01:00:00Z",
+        },
+    )
+    _write_bas_run(
+        tmp_path,
+        "new-frac",
+        {
+            "hunt_id": "H-0901",
+            "bas_provider": "caldera",
+            "siem_backend": "elastic",
+            "verification_scope": "siem_query",
+            "status": "verified_true_positive",
+            "telemetry_arrived": True,
+            "rule_triggered": True,
+            "siem_alert_fired": True,
+            "verified_at": "2026-12-10T01:00:00.500000+00:00",
+        },
+    )
+
+    # 2. Corrupt frontmatter surfaces unreadable_or_error instead of untestable_scope_gap
+    bad_md = tmp_path / "hunts" / "active" / "H-0905.md"
+    bad_md.parent.mkdir(parents=True, exist_ok=True)
+    bad_md.write_text("---\n: : [unclosed\n---\n")
+
+    # 3. Correlator stub does not inherit live BAS validation alongside valid behavioral rule
+    _write_hunt(
+        tmp_path,
+        "H-0907",
+        techniques=["T1082"],
+        extra_fm={
+            "bas_verified": True,
+            "bas_status": "verified_true_positive",
+            "bas_provider": "caldera",
+            "bas_siem_alert_fired": True,
+        },
+        rules={
+            "real.yml": _sigma_yaml("Real Rule", "T1082"),
+            "incremental_ioc_H-0907.yml": yaml.safe_dump(
+                {
+                    "title": "Stub",
+                    "description": "Incremental campaign detection stub",
+                    "tags": ["attack.t1082"],
+                    "detection": {"sel": {"a": 1}, "condition": "sel"},
+                },
+                sort_keys=False,
+            ),
+        },
+    )
+
+    report = run_purple_exercise(tmp_path)
+    by_hunt = {h["hunt_id"]: h for h in report["hunts"]}
+    assert by_hunt["H-0901"]["bucket"] == "verified_alert"
+    assert by_hunt["H-0901"]["bas_summary"]["provider"] == "caldera"
+    assert by_hunt["H-0905"]["bucket"] == "unreadable_or_error"
+    assert by_hunt["H-0907"]["bucket"] == "verified_alert"
+    rules_07 = {r["rule_file"]: r for r in by_hunt["H-0907"]["rules"]}
+    assert rules_07["real.yml"]["bucket"] == "verified_alert"
+    assert rules_07["incremental_ioc_H-0907.yml"]["bucket"] != "verified_alert"
+
+    # 4. CLI handles traversal hunt filter & nonexistent workspace cleanly without traceback
+    runner = CliRunner()
+    res_hunt = runner.invoke(
+        app, ["purple-exercise", "--workspace", str(tmp_path), "--hunt", "../etc/passwd"]
+    )
+    assert res_hunt.exit_code == 1
+    assert res_hunt.exception is None or isinstance(res_hunt.exception, SystemExit)
+
+    res_ws = runner.invoke(
+        app, ["purple-exercise", "--workspace", str(tmp_path / "does_not_exist")]
+    )
+    assert res_ws.exit_code == 1
+    assert res_ws.exception is None or isinstance(res_ws.exception, SystemExit)

@@ -14,6 +14,7 @@ import yaml
 
 from hecate_runner.bas.approved import (
     APPROVED_PROCEDURES,
+    SYNTHETIC_PROVIDERS,
     confirms_technique,
     explain_approved_selection,
     result_fidelity_scope,
@@ -228,6 +229,18 @@ def _discover_hunt_files(workspace: Path) -> tuple[dict[str, Path], dict[str, st
     return hunt_files, errors
 
 
+def _parse_iso_ts(value: Any) -> datetime:
+    """Parse an ISO-8601 timestamp string into a UTC-aware datetime for comparison."""
+    raw = str(value or "").strip()
+    if not raw:
+        return datetime.min.replace(tzinfo=UTC)
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+    except ValueError:
+        return datetime.min.replace(tzinfo=UTC)
+
+
 def _load_latest_bas_runs(workspace: Path) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """Read newest private BAS run record per hunt_id from .hecate/bas/runs/*.json."""
     runs_by_hunt: dict[str, dict[str, Any]] = {}
@@ -253,12 +266,12 @@ def _load_latest_bas_runs(workspace: Path) -> tuple[dict[str, dict[str, Any]], l
         if not is_valid_hunt_id(hunt_id_raw):
             continue
         hunt_id = normalize_hunt_id(hunt_id_raw)
-        ts = str(data.get("verified_at") or data.get("executed_at") or "")
+        ts = _parse_iso_ts(data.get("verified_at") or data.get("executed_at"))
         existing = runs_by_hunt.get(hunt_id)
         existing_ts = (
-            str(existing.get("verified_at") or existing.get("executed_at") or "")
+            _parse_iso_ts(existing.get("verified_at") or existing.get("executed_at"))
             if existing
-            else ""
+            else datetime.min.replace(tzinfo=UTC)
         )
         if existing is None or ts >= existing_ts:
             runs_by_hunt[hunt_id] = data
@@ -391,12 +404,20 @@ def _classify_signals(
         .lower()
     )
     bas_provider = (
-        str((bas_run.get("provider") if bas_run else None) or fm.get("bas_provider") or "")
+        str(
+            ((bas_run.get("provider") or bas_run.get("bas_provider")) if bas_run else None)
+            or fm.get("bas_provider")
+            or ""
+        )
         .strip()
         .lower()
     )
     bas_backend = (
-        str((bas_run.get("backend") if bas_run else None) or fm.get("bas_backend") or "")
+        str(
+            ((bas_run.get("backend") or bas_run.get("siem_backend")) if bas_run else None)
+            or fm.get("bas_backend")
+            or ""
+        )
         .strip()
         .lower()
     )
@@ -409,18 +430,25 @@ def _classify_signals(
         .strip()
         .lower()
     )
-    siem_status = str(fm.get("last_siem_verification_status") or "").strip().lower()
+    fm_siem_status = str(fm.get("last_siem_verification_status") or "").strip().lower()
+    siem_status = (
+        str(bas_run.get("status") or "").strip().lower()
+        if bas_run and bas_verification_scope == "siem_query"
+        else fm_siem_status
+    )
 
     # Check if hunt-level BAS proof is scoped to specific rule filenames.
+    # Correlator stubs do not inherit hunt-level live BAS credit unless explicitly listed.
     verified_rules_raw = fm.get("bas_verified_rules")
     verified_rule_names: set[str] = (
         {str(r).strip() for r in verified_rules_raw if r}
         if isinstance(verified_rules_raw, (list, tuple, set))
         else set()
     )
+    is_stub = bool(rule_entry and rule_entry.get("is_incremental_stub"))
     bas_applies_to_rule = (
         rule_entry is None
-        or not verified_rule_names
+        or (not is_stub and not verified_rule_names)
         or rule_entry["rule_file"] in verified_rule_names
     )
 
@@ -430,7 +458,12 @@ def _classify_signals(
         if bas_run
         else str(fm.get("bas_fidelity_scope") or "behavioral").strip().lower()
     )
-    is_mock_or_sim = bas_provider == "mock" or bas_status.startswith("simulation")
+    _synthetic_statuses = {"synthetic_lab_only", "synthetic_only", "synthetic_match"}
+    is_mock_or_sim = (
+        bas_provider in SYNTHETIC_PROVIDERS
+        or bas_status.startswith("simulation")
+        or bas_status in _synthetic_statuses
+    )
     is_smoke_only = raw_scope == "smoke_check" or bas_status == "smoke_check_match"
     is_skipped = bas_status in {"", "skipped"}
     is_live_behavioral = (
@@ -594,6 +627,8 @@ def _classify_signals(
         mode_note = (
             "smoke_check"
             if (bas_applies_to_rule and is_smoke_only)
+            else "synthetic_lab_only"
+            if (bas_applies_to_rule and bas_status in _synthetic_statuses)
             else "mock_simulation"
             if (bas_applies_to_rule and is_mock_or_sim)
             else "synthetic_replay"
@@ -659,7 +694,9 @@ def _assess_single_hunt(
     if hunt_path is not None and not hunt_read_error:
         try:
             content = read_artifact(hunt_path, workspace)
-            fm, _, _ = parse_hunt_frontmatter(content)
+            fm, raw_fm, _ = parse_hunt_frontmatter(content)
+            if not fm and (raw_fm.strip() or content.lstrip().startswith("---")):
+                hunt_errors.append(f"{hunt_path.name}: invalid or unclosed YAML frontmatter")
         except (OSError, ValueError) as exc:
             hunt_errors.append(f"{hunt_path.name}: {exc}")
 
@@ -763,7 +800,12 @@ def _assess_single_hunt(
         "remediation": remediation,
         "bas_summary": {
             "status": (bas_run.get("status") if bas_run else fm.get("bas_status")) or "none",
-            "provider": (bas_run.get("provider") if bas_run else fm.get("bas_provider")) or "none",
+            "provider": (
+                (bas_run.get("provider") or bas_run.get("bas_provider"))
+                if bas_run
+                else fm.get("bas_provider")
+            )
+            or "none",
             "fidelity_scope": (
                 result_fidelity_scope(bas_run)
                 if bas_run

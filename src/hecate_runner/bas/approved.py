@@ -412,15 +412,8 @@ def result_fidelity_scope(result: Mapping[str, Any]) -> str:
     return scope
 
 
-def _is_mock_or_synthetic(result: Mapping[str, Any]) -> bool:
-    """True when the result is mock/synthesis — never live lab credit."""
-    provider = str(result.get("provider") or "").strip().lower()
-    backend = str(result.get("backend") or "").strip().lower()
-    bas_type = str(result.get("bas_type") or "").strip().lower()
-    status = str(result.get("status") or "").strip().lower()
-    if result.get("mock_fallback") is True:
-        return True
-    synthetic_providers = {
+SYNTHETIC_PROVIDERS: frozenset[str] = frozenset(
+    {
         "mock",
         "mock_fallback",
         "synthesized_probe",
@@ -430,9 +423,20 @@ def _is_mock_or_synthetic(result: Mapping[str, Any]) -> bool:
         "synthetic-probe",
         "simulation",
     }
-    if provider in synthetic_providers or backend in synthetic_providers:
+)
+
+
+def _is_mock_or_synthetic(result: Mapping[str, Any]) -> bool:
+    """True when the result is mock/synthesis — never live lab credit."""
+    provider = str(result.get("provider") or "").strip().lower()
+    backend = str(result.get("backend") or "").strip().lower()
+    bas_type = str(result.get("bas_type") or "").strip().lower()
+    status = str(result.get("status") or "").strip().lower()
+    if result.get("mock_fallback") is True:
         return True
-    if bas_type in synthetic_providers:
+    if provider in SYNTHETIC_PROVIDERS or backend in SYNTHETIC_PROVIDERS:
+        return True
+    if bas_type in SYNTHETIC_PROVIDERS:
         return True
     if result.get("live") is False or str(result.get("live") or "").strip().lower() in {
         "false",
