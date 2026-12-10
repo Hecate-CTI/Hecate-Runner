@@ -784,6 +784,18 @@ _HUNT_PROFILE_CACHE: dict[str, tuple[int, HuntEntityProfile]] = {}
 _HUNT_CACHE_LOCK = threading.Lock()
 
 
+def _prune_hunt_profile_cache(root: Path, live_keys: set[str]) -> None:
+    root_resolved = root.resolve()
+    with _HUNT_CACHE_LOCK:
+        stale = [
+            key
+            for key in _HUNT_PROFILE_CACHE
+            if Path(key).is_relative_to(root_resolved) and key not in live_keys
+        ]
+        for key in stale:
+            _HUNT_PROFILE_CACHE.pop(key, None)
+
+
 class ThreatEntityCorrelator:
     """Indexes workspace hunts and clusters incoming CTI by campaign entities."""
 
@@ -805,15 +817,18 @@ class ThreatEntityCorrelator:
 
         profiles: list[HuntEntityProfile] = []
         if not self.hunts_root.exists():
+            _prune_hunt_profile_cache(self.hunts_root, set())
             self._profiles = profiles
             self._indexed = True
             return profiles
 
+        live_keys: set[str] = set()
         for path in self.hunts_root.rglob("H-*.md"):
             try:
                 stat = path.stat()
                 mtime_ns = stat.st_mtime_ns
                 key = str(path.resolve())
+                live_keys.add(key)
 
                 cached: tuple[int, HuntEntityProfile] | None = None
                 if not force:
@@ -869,6 +884,7 @@ class ThreatEntityCorrelator:
                 log.warning("Could not read hunt document %s: %s", path, exc)
                 continue
 
+        _prune_hunt_profile_cache(self.hunts_root, live_keys)
         self._profiles = profiles
         self._indexed = True
         return self._profiles

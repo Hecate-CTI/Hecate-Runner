@@ -126,6 +126,38 @@ class WatermarkStore:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_staged_sweeps_hunt_id ON hunt_staged_sweeps(hunt_id)"
             )
+            # Old databases may already contain duplicate pending rows. Keep the
+            # newest review item for each hunt/target before enforcing uniqueness.
+            duplicate_groups = conn.execute(
+                """
+                SELECT hunt_id, target_siem, GROUP_CONCAT(sweep_id)
+                FROM hunt_staged_sweeps
+                WHERE status IN ('pending_approval', 'approved', 'running', 'failed')
+                GROUP BY hunt_id, target_siem HAVING COUNT(*) > 1
+                """
+            ).fetchall()
+            for hunt_id, target_siem, sweep_ids in duplicate_groups:
+                ids = str(sweep_ids).split(",")
+                newest = conn.execute(
+                    """
+                    SELECT sweep_id FROM hunt_staged_sweeps
+                    WHERE hunt_id = ? AND target_siem = ?
+                      AND status IN ('pending_approval', 'approved', 'running', 'failed')
+                    ORDER BY staged_at DESC, rowid DESC LIMIT 1
+                    """,
+                    (hunt_id, target_siem),
+                ).fetchone()[0]
+                conn.executemany(
+                    "UPDATE hunt_staged_sweeps SET status = 'superseded' WHERE sweep_id = ?",
+                    ((sweep_id,) for sweep_id in ids if sweep_id != newest),
+                )
+            conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_staged_sweeps_one_active_per_hunt
+                ON hunt_staged_sweeps(hunt_id, target_siem)
+                WHERE status IN ('pending_approval', 'approved', 'running', 'failed')
+                """
+            )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS hunt_execution_findings (
@@ -150,6 +182,13 @@ class WatermarkStore:
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_findings_sweep_id ON hunt_execution_findings(sweep_id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_findings_triaged_at ON hunt_execution_findings(triaged_at DESC)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_findings_hunt_triaged_at "
+                "ON hunt_execution_findings(hunt_id, triaged_at DESC)"
             )
             # Schema migrations for Phase 3 Pivot and Tuning attributes & Composite Sweeps
             for col, col_def in (
@@ -200,8 +239,6 @@ class WatermarkStore:
     ) -> HuntExecutionWatermark:
         now_iso = datetime.now(UTC).isoformat()
         clean_hunt_id = hunt_id.upper()
-        existing = self.get_watermark(clean_hunt_id)
-        run_count = (existing.run_count + 1) if existing else 1
 
         with self._connect() as conn:
             conn.execute(
@@ -217,7 +254,7 @@ class WatermarkStore:
                     last_executed_at = excluded.last_executed_at,
                     last_window_start = excluded.last_window_start,
                     last_window_end = excluded.last_window_end,
-                    run_count = excluded.run_count,
+                    run_count = hunt_execution_watermarks.run_count + 1,
                     last_outcome = excluded.last_outcome,
                     last_matched_count = excluded.last_matched_count,
                     updated_at = excluded.updated_at
@@ -229,12 +266,16 @@ class WatermarkStore:
                     now_iso,
                     last_window_start,
                     last_window_end,
-                    run_count,
+                    1,
                     outcome,
                     matched_count,
                     now_iso,
                 ),
             )
+            run_count = conn.execute(
+                "SELECT run_count FROM hunt_execution_watermarks WHERE hunt_id = ?",
+                (clean_hunt_id,),
+            ).fetchone()[0]
 
         return HuntExecutionWatermark(
             hunt_id=clean_hunt_id,
@@ -281,6 +322,28 @@ class WatermarkStore:
         justification: str = "",
         composite_queries: list[dict[str, Any]] | None = None,
     ) -> StagedSweep:
+        sweep, _created = self.stage_sweep_once(
+            hunt_id,
+            target_siem,
+            query_file,
+            query_text,
+            time_range_days,
+            justification,
+            composite_queries,
+        )
+        return sweep
+
+    def stage_sweep_once(
+        self,
+        hunt_id: str,
+        target_siem: str,
+        query_file: str,
+        query_text: str,
+        time_range_days: int = 1,
+        justification: str = "",
+        composite_queries: list[dict[str, Any]] | None = None,
+    ) -> tuple[StagedSweep, bool]:
+        """Create one active sweep per hunt/target; return whether this call created it."""
         clean_hunt_id = hunt_id.upper()
         sweep_id = f"SWEEP-{clean_hunt_id}-{uuid.uuid4().hex[:6]}"
         now_iso = datetime.now(UTC).isoformat()
@@ -300,27 +363,90 @@ class WatermarkStore:
         )
 
         with self._connect() as conn:
+            # Reserve the write transaction before checking, so separate
+            # scheduler processes cannot both create an active row.
+            conn.execute("BEGIN IMMEDIATE")
+            conn.row_factory = sqlite3.Row
+            existing = conn.execute(
+                """
+                SELECT * FROM hunt_staged_sweeps
+                WHERE hunt_id = ? AND target_siem = ?
+                  AND status IN ('pending_approval', 'approved', 'running', 'failed')
+                ORDER BY staged_at DESC LIMIT 1
+                """,
+                (clean_hunt_id, target_siem),
+            ).fetchone()
+            if existing:
+                return self._row_to_staged_sweep(existing), False
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO hunt_staged_sweeps (
+                        sweep_id, hunt_id, target_siem, query_file, query_text,
+                        time_range_days, justification, staged_at, status, composite_queries_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        sweep.sweep_id,
+                        sweep.hunt_id,
+                        sweep.target_siem,
+                        sweep.query_file,
+                        sweep.query_text,
+                        sweep.time_range_days,
+                        sweep.justification,
+                        sweep.staged_at,
+                        sweep.status,
+                        json.dumps(comp_queries),
+                    ),
+                )
+            except sqlite3.IntegrityError:
+                existing = conn.execute(
+                    """
+                    SELECT * FROM hunt_staged_sweeps
+                    WHERE hunt_id = ? AND target_siem = ?
+                      AND status IN ('pending_approval', 'approved', 'running', 'failed')
+                    ORDER BY staged_at DESC LIMIT 1
+                    """,
+                    (clean_hunt_id, target_siem),
+                ).fetchone()
+                if existing:
+                    return self._row_to_staged_sweep(existing), False
+                raise
+        return sweep, True
+
+    def claim_sweep_execution(self, sweep_id: str, actor: str) -> StagedSweep | None:
+        """Atomically claim a pending/approved sweep. Only one caller can win."""
+        now_iso = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO hunt_staged_sweeps (
-                    sweep_id, hunt_id, target_siem, query_file, query_text,
-                    time_range_days, justification, staged_at, status, composite_queries_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                UPDATE hunt_staged_sweeps SET
+                    status = 'running', approved_by = ?, approved_at = ?
+                WHERE sweep_id = ? AND status IN ('pending_approval', 'approved')
                 """,
-                (
-                    sweep.sweep_id,
-                    sweep.hunt_id,
-                    sweep.target_siem,
-                    sweep.query_file,
-                    sweep.query_text,
-                    sweep.time_range_days,
-                    sweep.justification,
-                    sweep.staged_at,
-                    sweep.status,
-                    json.dumps(comp_queries),
-                ),
+                (actor, now_iso, sweep_id),
             )
-        return sweep
+            if conn.execute("SELECT changes()").fetchone()[0] != 1:
+                return None
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM hunt_staged_sweeps WHERE sweep_id = ?", (sweep_id,)
+            ).fetchone()
+            return self._row_to_staged_sweep(row) if row else None
+
+    def expire_stale_pending_sweeps(self, max_age_days: int = 30) -> int:
+        """Expire abandoned approval requests so they no longer block fresh staging."""
+        cutoff = datetime.now(UTC).timestamp() - max_age_days * 86400
+        cutoff_iso = datetime.fromtimestamp(cutoff, UTC).isoformat()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE hunt_staged_sweeps SET status = 'expired'
+                WHERE status = 'pending_approval' AND staged_at < ?
+                """,
+                (cutoff_iso,),
+            )
+            return cursor.rowcount
 
     def _row_to_staged_sweep(self, row: sqlite3.Row) -> StagedSweep:
         comp_queries: list[dict[str, Any]] = []
@@ -487,21 +613,34 @@ class WatermarkStore:
                 (status, instruction, summary, finding_id.strip()),
             )
 
-    def list_findings(self, hunt_id: str | None = None) -> list[dict[str, Any]]:
-        """List findings from the ledger, newest first."""
+    def list_findings(
+        self,
+        hunt_id: str | None = None,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """List a bounded page of newest findings from the ledger."""
+        if limit < 1:
+            raise ValueError("limit must be greater than zero")
+        if offset < 0:
+            raise ValueError("offset must not be negative")
         with self._connect() as conn:
             conn.row_factory = sqlite3.Row
             if hunt_id:
                 cursor = conn.execute(
-                    "SELECT * FROM hunt_execution_findings WHERE hunt_id = ? ORDER BY triaged_at DESC",
-                    (hunt_id.upper(),),
+                    """SELECT * FROM hunt_execution_findings WHERE hunt_id = ?
+                    ORDER BY triaged_at DESC LIMIT ? OFFSET ?""",
+                    (hunt_id.upper(), limit, offset),
                 )
             else:
                 cursor = conn.execute(
-                    "SELECT * FROM hunt_execution_findings ORDER BY triaged_at DESC"
+                    "SELECT * FROM hunt_execution_findings "
+                    "ORDER BY triaged_at DESC LIMIT ? OFFSET ?",
+                    (limit, offset),
                 )
             findings = []
-            for row in cursor.fetchall():
+            for row in cursor:
                 d = dict(row)
                 pivots_raw = d.get("pivots_json", "[]")
                 try:

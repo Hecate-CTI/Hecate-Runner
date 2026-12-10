@@ -282,11 +282,15 @@ def sweep_findings(
     hunt_id: Annotated[
         str | None, typer.Option("--hunt-id", "-h", help="Filter findings by hunt ID")
     ] = None,
+    limit: Annotated[int, typer.Option("--limit", min=1, help="Maximum findings to display")] = 100,
+    offset: Annotated[
+        int, typer.Option("--offset", min=0, help="Skip this many newest findings")
+    ] = 0,
 ) -> None:
     """View triaged findings and threat classifications from the execution ledger."""
     settings = Settings()
     scheduler = HuntExecutionScheduler(settings=settings)
-    findings = scheduler.store.list_findings(hunt_id=hunt_id)
+    findings = scheduler.store.list_findings(hunt_id=hunt_id, limit=limit, offset=offset)
 
     if not findings:
         filter_msg = f" for '{hunt_id}'" if hunt_id else ""
