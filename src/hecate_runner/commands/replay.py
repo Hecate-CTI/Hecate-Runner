@@ -89,19 +89,28 @@ def purple_exercise_cmd(
     """Run a portfolio-wide purple team exercise assessment and ATT&CK gap diagnosis."""
     from hecate_runner.config import Settings
 
+    console = Console()
     settings = Settings()
     ws = Path(workspace) if workspace else settings.hecate_workspace
+    if not ws.exists() or not ws.is_dir():
+        console.print(f"[red]Workspace directory not found:[/red] {ws}")
+        raise typer.Exit(1)
+
     hunt_filters: list[str] | None = None
     if hunt:
         hunt_filters = [item.strip() for raw in hunt for item in raw.split(",") if item.strip()]
 
-    report = run_purple_exercise(
-        ws,
-        hunt_ids=hunt_filters,
-        include_retired=include_retired,
-        run_replay=run_replay,
-        allowed_techniques=settings.bas_auto_techniques or None,
-    )
+    try:
+        report = run_purple_exercise(
+            ws,
+            hunt_ids=hunt_filters,
+            include_retired=include_retired,
+            run_replay=run_replay,
+            allowed_techniques=settings.bas_auto_techniques or None,
+        )
+    except ValueError as exc:
+        console.print(f"[red]Invalid purple-exercise input:[/red] {exc}")
+        raise typer.Exit(1) from None
 
     markdown_text: str | None = None
     if output_markdown or github_step_summary or output_format == "markdown":
@@ -123,7 +132,6 @@ def purple_exercise_cmd(
             with Path(summary_file).open("a", encoding="utf-8") as fh:
                 fh.write(markdown_text + "\n")
 
-    console = Console()
     summary = report["summary"]
     if output_format == "json":
         typer.echo(json.dumps(report, indent=2))

@@ -21,6 +21,7 @@ from hecate_runner.bas.lifecycle import LabLease, audit_container_tmpfs
 from hecate_runner.bas.sensor import LabProcessSensor
 from hecate_runner.bas.verifier import DetectionVerifier
 from hecate_runner.config import Settings
+from hecate_runner.private_data import shared_read_mode
 
 
 def save_bas_record(settings: Settings, record: dict[str, Any]) -> dict[str, Any]:
@@ -28,10 +29,11 @@ def save_bas_record(settings: Settings, record: dict[str, Any]) -> dict[str, Any
     record.setdefault("run_id", uuid.uuid4().hex)
     record.setdefault("verified_at", datetime.now(UTC).isoformat())
     root = settings.hecate_workspace / ".hecate" / "bas"
+    mode = shared_read_mode(root)
     atomic_write_text(
         root / "runs" / f"{record['run_id']}.json",
         json.dumps(record, indent=2, default=str),
-        mode=0o600,
+        mode=mode,
     )
     atomic_write_text(
         root / "state.json",
@@ -49,7 +51,7 @@ def save_bas_record(settings: Settings, record: dict[str, Any]) -> dict[str, Any
             indent=2,
             default=str,
         ),
-        mode=0o600,
+        mode=mode,
     )
     return record
 
