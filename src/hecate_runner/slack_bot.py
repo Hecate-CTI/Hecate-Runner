@@ -734,6 +734,11 @@ class SlackBotService:
         self._hitl_executor = ThreadPoolExecutor(
             max_workers=2, thread_name_prefix="hecate-slack-hitl"
         )
+        # Two running jobs plus at most six queued jobs. ThreadPoolExecutor's
+        # internal queue is unbounded, so admission is controlled here.
+        self._hitl_admission = threading.BoundedSemaphore(value=8)
+        self._hitl_jobs_lock = threading.Lock()
+        self._hitl_job_keys: set[str] = set()
 
         if self._app is None and self.is_configured:
             self._init_app()
@@ -777,21 +782,50 @@ class SlackBotService:
         work: Callable[[], None],
         *,
         report_error: Callable[[str], None],
+        dedupe_key: str | None = None,
     ) -> None:
         """Ack-safe background work: never block the Socket Mode listener thread."""
 
+        if not self._hitl_admission.acquire(blocking=False):
+            report_error("⚠️ Hecate is busy processing Slack actions. Please retry shortly.")
+            return
+
+        if dedupe_key:
+            with self._hitl_jobs_lock:
+                already_running = dedupe_key in self._hitl_job_keys
+                if not already_running:
+                    self._hitl_job_keys.add(dedupe_key)
+            if already_running:
+                self._hitl_admission.release()
+                report_error("⏳ This action is already being processed.")
+                return
+
+        def _release_admission() -> None:
+            if dedupe_key:
+                with self._hitl_jobs_lock:
+                    self._hitl_job_keys.discard(dedupe_key)
+            self._hitl_admission.release()
+
         def _job() -> None:
             try:
-                work()
-            except DeployBlockedError as exc:
-                report_error(
-                    f"🚫 *Live deploy blocked for `{exc.hunt_id}`:* " + "; ".join(exc.reasons)
-                )
-            except Exception as exc:
-                log.exception("Slack HITL %s failed", label)
-                report_error(f"⚠️ *{label} failed:* {exc}")
+                try:
+                    work()
+                except DeployBlockedError as exc:
+                    report_error(
+                        f"🚫 *Live deploy blocked for `{exc.hunt_id}`:* " + "; ".join(exc.reasons)
+                    )
+                except Exception as exc:
+                    log.exception("Slack HITL %s failed", label)
+                    report_error(f"⚠️ *{label} failed:* {exc}")
+            finally:
+                _release_admission()
 
-        self._hitl_executor.submit(_job)
+        try:
+            self._hitl_executor.submit(_job)
+        except RuntimeError as exc:
+            _release_admission()
+            log.warning("Could not queue Slack HITL %s: %s", label, exc)
+            report_error(f"⚠️ *{label} could not be queued.* Please retry shortly.")
 
     @property
     def is_configured(self) -> bool:
@@ -1169,6 +1203,7 @@ class SlackBotService:
                 f"sweep {sweep_id}",
                 _work,
                 report_error=lambda msg: say(text=msg, thread_ts=thread_ts),
+                dedupe_key=f"approve-sweep:{sweep_id}",
             )
 
         @self._app.action("hecate_reject_sweep")

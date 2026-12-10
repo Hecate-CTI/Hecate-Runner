@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from hecate_runner.config import Settings
 from hecate_runner.execution.safe_gate import SafeExecutionGate, SafeExecutionResult
@@ -233,6 +233,7 @@ class HuntExecutionScheduler:
         time_range_days: int | None = None,
     ) -> list[StagedSweep]:
         """Stage sweeps for eligible active hunts awaiting approval."""
+        self.store.expire_stale_pending_sweeps()
         active_hunts = self.discover_active_hunts()
         staged: list[StagedSweep] = []
         lookback = time_range_days or self.settings.auto_hunt_default_lookback_days
@@ -278,7 +279,7 @@ class HuntExecutionScheduler:
                 build_composite_query_preview(stage_queries) if is_composite else primary_text
             )
 
-            sweep = self.store.stage_sweep(
+            sweep, created = self.store.stage_sweep_once(
                 hunt_id=h_id,
                 target_siem=self.provider.name,
                 query_file=query_file_label,
@@ -291,8 +292,9 @@ class HuntExecutionScheduler:
                 ),
                 composite_queries=stage_queries if is_composite else [],
             )
-            staged.append(sweep)
-            log.info("Staged sweep %s for hunt %s", sweep.sweep_id, h_id)
+            if created:
+                staged.append(sweep)
+                log.info("Staged sweep %s for hunt %s", sweep.sweep_id, h_id)
 
         # One digest for the whole staging batch (not a card per hunt).
         if (
@@ -339,7 +341,8 @@ class HuntExecutionScheduler:
             # If a hunt_id was passed directly, try staging on the fly
             clean_id = sweep_id_or_hunt_id.upper()
             staged_list = self.stage_sweeps(hunt_id=clean_id, force=True)
-            if not staged_list:
+            staged = staged_list[0] if staged_list else self.store.get_staged_sweep(clean_id)
+            if staged is None:
                 return SafeExecutionResult(
                     hunt_id=clean_id,
                     target=self.provider.name,
@@ -347,39 +350,56 @@ class HuntExecutionScheduler:
                     detail=f"No staged sweep found and could not stage sweep for {clean_id}",
                     executed_at=now_dt.isoformat(),
                 )
-            staged = staged_list[0]
-
-        if staged.status == "executed":
+        claimed = self.store.claim_sweep_execution(staged.sweep_id, approver)
+        if claimed is None:
             return SafeExecutionResult(
                 hunt_id=staged.hunt_id,
                 target=staged.target_siem,
                 outcome="error",
-                detail=f"Sweep {staged.sweep_id} has already been executed",
+                detail=(
+                    f"Sweep {staged.sweep_id} is not pending approval or has already "
+                    "been claimed by another worker."
+                ),
                 executed_at=now_dt.isoformat(),
             )
+        staged = claimed
 
         window_start = (now_dt - timedelta(days=staged.time_range_days)).isoformat()
         window_end = now_dt.isoformat()
 
         # Execute via COUNT-FIRST Safe Execution Gate (composite sequence or single query)
-        if staged.composite_queries and len(staged.composite_queries) > 1:
-            result = self.gate.execute_composite_sweep(
-                hunt_id=staged.hunt_id,
-                target=staged.target_siem,
-                composite_queries=staged.composite_queries,
-                time_range_days=staged.time_range_days,
-                force_raw=force_raw,
-            )
-        else:
-            proposed = ProposedQuery(
-                hunt_id=staged.hunt_id,
-                data_source=staged.target_siem,
-                query_text=staged.query_text,
-                time_range_days=staged.time_range_days,
-                limit=self.settings.max_query_limit,
-                justification=staged.justification,
-            )
-            result = self.gate.execute_safely(proposed, force_raw=force_raw)
+        try:
+            if staged.composite_queries and len(staged.composite_queries) > 1:
+                result = self.gate.execute_composite_sweep(
+                    hunt_id=staged.hunt_id,
+                    target=staged.target_siem,
+                    composite_queries=staged.composite_queries,
+                    time_range_days=staged.time_range_days,
+                    force_raw=force_raw,
+                )
+            else:
+                proposed = ProposedQuery(
+                    hunt_id=staged.hunt_id,
+                    data_source=staged.target_siem,
+                    query_text=staged.query_text,
+                    time_range_days=staged.time_range_days,
+                    limit=self.settings.max_query_limit,
+                    justification=staged.justification,
+                )
+                result = self.gate.execute_safely(proposed, force_raw=force_raw)
+        except Exception:
+            self.store.mark_sweep_status(staged.sweep_id, status="failed")
+            raise
+
+        # Record completion immediately after the SIEM call, before local
+        # document enrichment or notification work can fail.
+        self.store.mark_sweep_status(
+            staged.sweep_id,
+            status="executed",
+            actor=approver,
+            outcome=result.outcome,
+            matched_count=result.matched_count,
+        )
 
         # Keep repeated clean results in the durable sweep store rather than
         # appending identical entries to hunt documents on every scheduled run.
@@ -400,15 +420,6 @@ class HuntExecutionScheduler:
             query_file=staged.query_file,
             last_window_start=window_start,
             last_window_end=window_end,
-            outcome=result.outcome,
-            matched_count=result.matched_count,
-        )
-
-        # Mark staged sweep status
-        self.store.mark_sweep_status(
-            staged.sweep_id,
-            status="executed",
-            actor=approver,
             outcome=result.outcome,
             matched_count=result.matched_count,
         )
@@ -628,22 +639,31 @@ class HuntExecutionScheduler:
             log.info("Auto hunt execution is disabled; skipping scheduled sweeps.")
             return []
 
-        staged: list[SafeExecutionResult | StagedSweep] = list(self.stage_sweeps(force=force))
-        if not staged:
-            log.debug("No eligible active hunts found for scheduled sweep.")
-            return []
-
+        staged = list(self.stage_sweeps(force=force))
         if self.settings.auto_hunt_approval_required:
+            if not staged:
+                log.debug("No eligible active hunts found for scheduled sweep.")
+                return []
             log.info(
                 "Staged %d sweeps awaiting analyst approval (HITL enabled).",
                 len(staged),
             )
-            return staged
+            return list(staged)
 
-        # When approval is not required, autonomously execute each staged sweep
+        # When approval is not required, autonomously execute newly staged sweeps
+        # as well as any remaining pending_approval sweeps for this provider.
+        pending = [
+            s
+            for s in self.store.list_staged_sweeps(status="pending_approval")
+            if s.target_siem == self.provider.name
+        ]
+        to_execute = list({s.sweep_id: s for s in [*staged, *pending]}.values())
+        if not to_execute:
+            log.debug("No eligible active hunts found for scheduled sweep.")
+            return []
+
         results: list[SafeExecutionResult | StagedSweep] = []
-        for item in staged:
-            s = cast(StagedSweep, item)
+        for s in to_execute:
             log.info("Autonomously executing scheduled sweep %s for %s...", s.sweep_id, s.hunt_id)
             res = self.execute_sweep(s.sweep_id, approver="daemon")
             results.append(res)

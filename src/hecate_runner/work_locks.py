@@ -17,18 +17,36 @@ except ImportError:
     _fcntl = None
 
 _INPROC_GUARD = threading.Lock()
-_INPROC_LOCKS: dict[Path, threading.RLock] = {}
+_INPROC_LOCKS: dict[Path, tuple[threading.RLock, int]] = {}
 _THREAD_HELD = threading.local()
 
 
 def _inproc_lock(path: Path) -> threading.RLock:
+    """Get a lock and pin its registry entry until the caller releases it."""
     resolved = path.resolve(strict=False)
     with _INPROC_GUARD:
-        lock = _INPROC_LOCKS.get(resolved)
-        if lock is None:
+        entry = _INPROC_LOCKS.get(resolved)
+        if entry is None:
             lock = threading.RLock()
-            _INPROC_LOCKS[resolved] = lock
+            _INPROC_LOCKS[resolved] = (lock, 1)
+        else:
+            lock, users = entry
+            _INPROC_LOCKS[resolved] = (lock, users + 1)
         return lock
+
+
+def _release_inproc_lock(path: Path, lock: threading.RLock) -> None:
+    # Callers pass the already resolved key used to acquire the registry entry.
+    resolved = Path(path)
+    with _INPROC_GUARD:
+        entry = _INPROC_LOCKS.get(resolved)
+        if entry is None or entry[0] is not lock:
+            return
+        users = entry[1] - 1
+        if users <= 0:
+            _INPROC_LOCKS.pop(resolved, None)
+        else:
+            _INPROC_LOCKS[resolved] = (lock, users)
 
 
 def lock_path_for(target: Path) -> Path:
@@ -70,36 +88,39 @@ def exclusive_file_lock(path: Path, *, blocking: bool = True) -> Iterator[None]:
         _THREAD_HELD.locks = held
 
     mem_lock = _inproc_lock(resolved)
-    with mem_lock:
-        existing = held.get(resolved)
-        if existing is not None:
-            handle, depth = existing
-            held[resolved] = (handle, depth + 1)
+    try:
+        with mem_lock:
+            existing = held.get(resolved)
+            if existing is not None:
+                handle, depth = existing
+                held[resolved] = (handle, depth + 1)
+                try:
+                    yield
+                finally:
+                    if depth + 1 <= 1:
+                        held.pop(resolved, None)
+                        handle.close()
+                    else:
+                        held[resolved] = (handle, depth)
+                return
+
+            acquired = acquire_work_lock(path, blocking=blocking)
+            if acquired is None:
+                raise TimeoutError(f"Could not acquire lock {path}")
+            held[resolved] = (acquired, 1)
             try:
                 yield
             finally:
-                if depth + 1 <= 1:
-                    held.pop(resolved, None)
-                    handle.close()
-                else:
-                    held[resolved] = (handle, depth)
-            return
-
-        acquired = acquire_work_lock(path, blocking=blocking)
-        if acquired is None:
-            raise TimeoutError(f"Could not acquire lock {path}")
-        held[resolved] = (acquired, 1)
-        try:
-            yield
-        finally:
-            cur = held.get(resolved)
-            if cur is not None:
-                cur_handle, cur_depth = cur
-                if cur_depth <= 1:
-                    held.pop(resolved, None)
-                    cur_handle.close()
-                else:
-                    held[resolved] = (cur_handle, cur_depth - 1)
+                cur = held.get(resolved)
+                if cur is not None:
+                    cur_handle, cur_depth = cur
+                    if cur_depth <= 1:
+                        held.pop(resolved, None)
+                        cur_handle.close()
+                    else:
+                        held[resolved] = (cur_handle, cur_depth - 1)
+    finally:
+        _release_inproc_lock(resolved, mem_lock)
 
 
 @contextlib.contextmanager
