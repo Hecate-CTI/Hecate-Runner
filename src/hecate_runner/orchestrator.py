@@ -11,6 +11,7 @@ import functools
 import logging
 import os
 import re
+import shutil
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -29,7 +30,7 @@ from hecate_runner.cti import CTIItem, CTIProvider, get_provider
 from hecate_runner.dead_letter import clear_retry
 from hecate_runner.estate_scope import EstateScopeFilter
 from hecate_runner.github_publisher import enqueue_hunt, sync_outbox
-from hecate_runner.hecate_client import HecateClient, HecateError
+from hecate_runner.hecate_client import HecateClient, HecateError, is_llm_upstream_error
 from hecate_runner.hunt_writer import (
     DraftHuntRequest,
     write_draft,
@@ -39,6 +40,11 @@ from hecate_runner.indicator_sweep import (
     parse_indicator_inventory,
     vt_behavior_pivot,
 )
+from hecate_runner.integration_checks import (
+    cached_llm_health_failure,
+    find_missing_llm_credentials,
+)
+from hecate_runner.integration_health import record_health
 from hecate_runner.metrics import CycleMetrics, MetricsStore
 from hecate_runner.misp_publisher import enqueue_misp_hunt, sync_misp_outbox
 from hecate_runner.notifications import notify_draft_created
@@ -355,6 +361,45 @@ class Orchestrator(
         self._vt_pivot_techniques = []
         self._vt_pivot_observables = []
         self._vt_pivot_context = ""
+        self._created_research_path: Path | None = None
+        self._sigma_upstream_error: str | None = None
+
+    def _rollback_incomplete_research(self) -> None:
+        """Delete a research file freshly created in this cycle when the cycle aborts on an LLM failure."""
+        created = getattr(self, "_created_research_path", None)
+        if created is not None:
+            created.unlink(missing_ok=True)
+            self._created_research_path = None
+
+    def _record_llm_unhealthy(self, detail: str) -> None:
+        """Persist bounded LLM integration failure so subsequent cycles back off until recovered."""
+        try:
+            record_health(
+                self.settings.hecate_workspace,
+                "llm",
+                False,
+                detail[:160],
+                enabled=True,
+            )
+        except OSError as exc:
+            log.debug("Could not persist LLM health failure: %s", exc)
+
+    def _check_llm_preflight(self, parked_count: int, *, dry_run: bool) -> RunResult | None:
+        """Abort before consuming quotas or creating drafts when LLM auth/health is known broken."""
+        if dry_run:
+            return None
+        reason = find_missing_llm_credentials(self.settings) or cached_llm_health_failure(
+            self.settings
+        )
+        if not reason:
+            return None
+        log.warning("Skipping cycle before drafting/research because LLM is unhealthy: %s", reason)
+        self.trail.step("llm", "preflight blocked cycle (%s); CTI stays queued", clip(reason, 120))
+        return RunResult(
+            outcome="llm_unhealthy",
+            detail=reason,
+            parked_count=parked_count,
+        )
 
     @staticmethod
     def _is_indicator_sweep_item(item: CTIItem) -> bool:
@@ -1037,6 +1082,8 @@ class Orchestrator(
                     )
                     measured.set_usage(research_result.usage)
             except HecateError as exc:
+                if is_llm_upstream_error(str(exc)):
+                    self._record_llm_unhealthy(str(exc))
                 log.error(
                     "hecate-agent research new failed (%s); refusing to generate without configured research context",
                     exc,
@@ -1056,6 +1103,10 @@ class Orchestrator(
                 return None, [], RunResult(outcome="research_empty", parked_count=parked_count)
 
             research_id = research_result.research_id
+            research_candidate = self.settings.hecate_workspace / "research" / f"{research_id}.md"
+            self._created_research_path = (
+                research_candidate if research_candidate.is_file() else None
+            )
             related_hunts = research_result.related_hunts
             self._research_grounding = research_result.grounding
             self._research_grounding_label = research_result.grounding_label()
@@ -1159,9 +1210,36 @@ class Orchestrator(
                         measured.set_status("partial")
             except HecateError as exc:
                 log.error("hecate hypothesis-generator failed: %s", exc)
+                if is_llm_upstream_error(str(exc)):
+                    self._rollback_incomplete_research()
+                    self._refund_reserved_slot(state)
+                    self._record_llm_unhealthy(str(exc))
+                    return None, RunResult(
+                        outcome="llm_error",
+                        detail=str(exc),
+                        parked_count=parked_count,
+                    )
                 return None, self._handle_item_failure(
                     item, "hecate_error", str(exc), parked_count, state
                 )
+
+        if not sweep_inventory and getattr(hypothesis, "fallback", False):
+            log.warning(
+                "hecate fell back to template hypothesis (LLM unavailable); "
+                "refusing to write degraded draft, refunding quota, and leaving CTI queued."
+            )
+            self.trail.step(
+                "hypothesis",
+                "aborted: template fallback returned (LLM unavailable); quota refunded",
+            )
+            self._rollback_incomplete_research()
+            self._refund_reserved_slot(state)
+            self._record_llm_unhealthy("hypothesis fell back to template (LLM unavailable)")
+            return None, RunResult(
+                outcome="hypothesis_fallback",
+                detail="LLM hypothesis generation fell back to template",
+                parked_count=parked_count,
+            )
 
         repaired = _fill_empty_source_slot(hypothesis.hypothesis, item.title)
         if repaired != hypothesis.hypothesis:
@@ -1532,12 +1610,36 @@ class Orchestrator(
                 req.grounding_section = self._grounding_section(req, item, technique_facts)
                 with self.metrics.measure("draft_write"):
                     path = write_draft(req, self.settings.hunts_root)
-                clear_retry(self.settings.cti_queue_dir_resolved, item)
                 self.trail.step("write", "%s written to %s", hunt_id, path)
         except OSError as exc:
             log.error("Failed to allocate/write draft hunt file: %s", exc)
             return self._handle_item_failure(item, "write_error", str(exc), parked_count, state)
 
+        self._sigma_upstream_error = None
+        if self.settings.sigma_generation_enabled:
+            self._attach_sigma_rules(req, path, item, technique_facts)
+
+        sigma_llm_err = getattr(self, "_sigma_upstream_error", None)
+        if sigma_llm_err:
+            log.warning(
+                "Rolling back %s because Sigma generation failed on an upstream LLM error (%s); "
+                "CTI stays queued and draft quota is refunded.",
+                hunt_id,
+                sigma_llm_err,
+            )
+            path.unlink(missing_ok=True)
+            shutil.rmtree(self.settings.hecate_workspace / "queries" / hunt_id, ignore_errors=True)
+            self._rollback_incomplete_research()
+            self._refund_reserved_slot(state)
+            self._record_llm_unhealthy(sigma_llm_err)
+            self.trail.step("sigma", "rolled back %s due to upstream LLM failure", hunt_id)
+            return RunResult(
+                outcome="llm_error",
+                detail=sigma_llm_err,
+                parked_count=parked_count,
+            )
+
+        clear_retry(self.settings.cti_queue_dir_resolved, item)
         if research_id:
             try:
                 self.hecate.link_research_to_hunt(
@@ -1563,9 +1665,6 @@ class Orchestrator(
                 hunt_id,
                 exc,
             )
-
-        if self.settings.sigma_generation_enabled:
-            self._attach_sigma_rules(req, path, item, technique_facts)
 
         log.info(
             "Draft %s created at %s (research=%s, drafts today: %d/%d, sweeps today: %d/%d)",
@@ -1669,6 +1768,11 @@ class Orchestrator(
                         "activation_gate before enrichment: %s",
                         early_decision.reason,
                     )
+
+        # 1c. Pre-cycle LLM health / credential check — avoid spending quota or
+        # creating partial research before hitting an expired API key or dead provider.
+        if llm_preflight_result := self._check_llm_preflight(parked_count, dry_run=dry_run):
+            return llm_preflight_result
 
         # 2. Spacing and Quota Reservation
         if quota_result := self._check_quotas_and_spacing(

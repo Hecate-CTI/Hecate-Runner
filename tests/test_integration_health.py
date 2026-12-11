@@ -241,3 +241,32 @@ def test_health_query_credentials_are_redacted_even_with_httpx_debug_logging(
     # Prefer the typed replacement; accept a whole-query scrub if another
     # httpx filter already ran earlier in the process.
     assert ("key=[redacted]" in caplog.text) or ("?REDACTED" in caplog.text)
+
+
+def test_complex_litellm_anthropic_tier_failure_marks_llm_unhealthy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-invalid-secret")
+    s = Settings(
+        _env_file=None,
+        hecate_workspace=tmp_path,
+        cti_provider="file",
+        hecate_llm_provider="ollama",
+        hecate_llm_model="qwen3.6:35b-a3b-q4_K_M",
+        hecate_llm_complex_provider="litellm",
+        hecate_llm_complex_model="anthropic/claude-sonnet-4-5-20250929",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "qwen3.6:35b-a3b-q4_K_M"}]})
+        if request.url.host == "api.anthropic.com" and request.url.path == "/v1/models":
+            return httpx.Response(401, json={"error": {"message": "invalid x-api-key"}})
+        return httpx.Response(503)
+
+    results = check_integrations(s, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert results["llm"]["enabled"] is True
+    assert results["llm"]["healthy"] is False
+    assert "complex (anthropic): HTTP 401" in results["llm"]["detail"]
+    assert "sk-ant-invalid-secret" not in results["llm"]["detail"]

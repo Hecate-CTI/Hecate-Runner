@@ -190,6 +190,41 @@ class HecateError(RuntimeError):
         self.usage = usage
 
 
+_LLM_UPSTREAM_ERROR_MARKERS = (
+    "authenticationerror",
+    "authentication_error",
+    "invalid x-api-key",
+    "invalid_api_key",
+    "incorrect api key",
+    "permissiondeniederror",
+    "circuit breaker is open",
+    "circuitbreakeropenerror",
+    "ratelimiterror",
+    "apiconnectionerror",
+    "serviceunavailableerror",
+    "internalservererror",
+    "anthropicexception",
+    "openaiexception",
+    "upstream failure",
+    "missing anthropic_api_key",
+    "missing openai_api_key",
+)
+_LLM_UPSTREAM_STATUS_RE = re.compile(
+    r"\b(?:error code:|http)\s*(?:401|403|429|500|502|503|504)\b", re.IGNORECASE
+)
+
+
+def is_llm_upstream_error(message: str | None) -> bool:
+    """Return True when *message* reflects an LLM provider auth/outage failure rather than rule logic."""
+    text = (message or "").strip()
+    if not text:
+        return False
+    lower = text.lower()
+    if any(marker in lower for marker in _LLM_UPSTREAM_ERROR_MARKERS):
+        return True
+    return bool(_LLM_UPSTREAM_STATUS_RE.search(text))
+
+
 @dataclass
 class SigmaResult:
     success: bool

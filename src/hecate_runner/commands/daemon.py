@@ -388,6 +388,18 @@ def daemon(
                     wait_sec,
                 )
                 stop_event.wait(float(wait_sec))
+            elif result.outcome in ("llm_unhealthy", "llm_error", "hypothesis_fallback"):
+                from hecate_runner.integration_checks import reset_llm_startup_probe
+
+                wait_sec = max(effective_interval, 900)
+                log.warning(
+                    "LLM provider unavailable/degraded (%s: %s). Backing off %ds before retrying...",
+                    result.outcome,
+                    result.detail or "check credentials/provider",
+                    wait_sec,
+                )
+                stop_event.wait(float(wait_sec))
+                reset_llm_startup_probe()
             else:
                 log.info(
                     "Cycle completed with status '%s'. Sleeping for %ds...",
