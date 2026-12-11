@@ -21,10 +21,13 @@ selection favors behavioral checks; limited smoke checks remain separately label
 Actual validation requires independent scoped observations and confirmed cleanup.
 The isolated lab cannot demonstrate physical-host visibility or enterprise coverage.
 
-Native query matches are separate from authoritative SIEM alert firing. Splunk
-proof needs the expected saved search, a post-run fired-alert record and results
-from that alert job correlated to the specific run. Deployment alone does not
-configure alert scheduling. See [the complete BAS contract](BAS_AUTOMATION.md).
+Native query matches are separate from authoritative SIEM alert firing. Hecate
+supports run-correlated fired-alert proof through Splunk's saved-search alert
+records and Elastic Security's Detection Engine alerts. Each path must identify
+the expected deployed rule and correlate marked results to the specific run;
+deployment alone does not configure or enable alert scheduling. Missing
+permissions, incomplete evidence, or unavailable alert records leave proof
+unverified. See [the complete BAS contract](BAS_AUTOMATION.md).
 
 ## Resource use and resumability
 

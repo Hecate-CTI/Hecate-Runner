@@ -123,7 +123,7 @@ For production deployments, 24/7 continuous threat intelligence intake, schedule
 | **`hecate-runner-daemon`** | **Required** | Perpetual CTI intake, hypothesis drafting, active hunt sweeps, and continuous Purple Team verification | `hecate-reader` | `/etc/hecate/reader.env` |
 | **`hecate-runner-maintenance`** | **Required** | SIEM query drift auditing/auto-reconciliation, GitHub PR & MISP outbox publishing, queue maintenance | `hecate-writer` | `/etc/hecate/writer.env` |
 | **`hecate-slack-bot`** | **Recommended** | Interactive Socket Mode bot, slash commands (`/hecate status`, `/hecate hunt`), and multi-channel alerting | `hecate-slack` | `/etc/hecate/slack.env` |
-| **`hecate-bas-broker`** | **Optional** | Unix domain socket broker (`/run/hecate-bas/broker.sock`) for sandboxed Docker adversary emulation | `root` / `docker` | *Supervised socket ACL* |
+| **`hecate-bas-broker`** | **Optional** | Restricted Unix socket broker (`/run/hecate-bas/broker.sock`) for approved containerized BAS inspection and cleanup | `hecate-bas` | *Docker socket ACL scoped to broker account* |
 
 ### Step 1: Initial automated setup
 
@@ -141,7 +141,7 @@ sudo ./scripts/setup-services.sh \
 ```
 
 The installer:
-1. Provisions dedicated non-login system accounts (`hecate-reader`, `hecate-writer`, `hecate-slack`) and group `hecate-data`.
+1. Provisions dedicated non-login system accounts (`hecate-reader`, `hecate-writer`, `hecate-slack`, and `hecate-bas`) and group `hecate-data`.
 2. Compiles and locks the isolated runtime under `/opt/hecate/releases/<timestamp>-runtime` and creates the active symlink `/opt/hecate/runtime`.
 3. Seeds role-separated credential files in `/etc/hecate/` with permissions `0640`.
 4. Hardens and enables the systemd unit files with `NoNewPrivileges=yes`, `ProtectSystem=strict`, and private namespaces.

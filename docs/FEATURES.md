@@ -10,9 +10,10 @@
 | Sigma review/transpilation | Core tooling, Runner rule pipeline | Syntax and compatibility checks do not prove production data coverage |
 | Synthetic purple-team replay | `purple_team.py` | Uses samples/Atomic definitions only; no Atomic command execution or live validation |
 | Replay holdouts/tuning | `purple_team.py`, `rule_tuner.py` | Independent reserved synthetic groups; unavailable with insufficient groups; no production FP estimate |
+| Portfolio purple-team exercise | `purple_exercise.py`, `commands/replay.py` | Diagnoses coverage and ATT&CK gaps from available hunts and evidence; it does not execute techniques or prove detections |
 | Approved Linux BAS | `bas/approved.py`, `bas/runtime.py` | Pinned procedures, compatible rules, allowlists, isolation, sensors, cleanup and fidelity gates |
 | Manual CALDERA / Stratus | `bas/caldera.py`, `bas/stratus.py` | Separate platform/account/identity prerequisites; not unattended Windows/cloud support |
-| SIEM alert verification | `bas/siem_verifier.py` | Native matches and fired-alert proof remain distinct; current authoritative correlation is Splunk-specific |
+| SIEM alert verification | `bas/siem_verifier.py` | Splunk fired-alert records and Elastic Security alerts can provide run-correlated proof; a native query match alone is not alert proof |
 | Native query deployment | Core `query_deployer.py`, Runner commands | Six supported target IDs; explicit live requests without configuration fail; dry-run is not deployment |
 | GitHub and MISP outboxes | `github_publisher.py`, `misp_publisher.py` | Opt-in destinations and review; public snapshots need privacy/redistribution approval |
 | Slack operations | `notifications.py`, `slack_bot.py` | Bot/webhook notifications; Socket Mode credentials/config needed for interactive actions |
