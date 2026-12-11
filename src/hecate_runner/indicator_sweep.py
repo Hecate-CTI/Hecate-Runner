@@ -117,7 +117,12 @@ def _source_label(cti_content: str, title: str | None) -> str:
     return first_line.strip() or "the source feed"
 
 
-def build_indicator_sweep(cti_content: str, title: str | None = None) -> HypothesisResult:
+def build_indicator_sweep(
+    cti_content: str,
+    title: str | None = None,
+    *,
+    inventory: dict[str, int] | None = None,
+) -> HypothesisResult:
     """Build a hunt draft for a narrative-free indicator dump, without an LLM.
 
     Every field is derived from the indicator types the CTI blurb itself
@@ -126,7 +131,8 @@ def build_indicator_sweep(cti_content: str, title: str | None = None) -> Hypothe
     ATT&CK technique, and an empty list is now rendered as an explicit gap
     for the reviewer rather than a "TXXXX" placeholder.
     """
-    inventory = parse_indicator_inventory(cti_content)
+    if inventory is None:
+        inventory = parse_indicator_inventory(cti_content)
     source = _source_label(cti_content, title)
 
     telemetry: list[str] = []
