@@ -751,6 +751,15 @@ class ThreatEntityExtractor:
         return hashes
 
 
+def _hunt_status(text: str) -> str:
+    """Read the status field from a hunt's YAML frontmatter."""
+    frontmatter = re.match(r"\A---\s*\n(.*?)\n---(?:\s*\n|\Z)", text, re.DOTALL)
+    if not frontmatter:
+        return ""
+    match = re.search(r"(?m)^status:\s*[\"']?([A-Za-z_-]+)", frontmatter.group(1))
+    return match.group(1).lower() if match else ""
+
+
 @dataclass
 class HuntEntityProfile:
     """Structured entity inventory of an existing hunt dossier."""
@@ -840,6 +849,10 @@ class ThreatEntityCorrelator:
                     continue
 
                 text = path.read_text(encoding="utf-8")
+                # Retired hunts are historical records. They remain searchable
+                # for reference, but incoming CTI must not mutate them.
+                if _hunt_status(text) == "retired":
+                    continue
                 hunt_id = path.stem
                 title = ""
                 m_title = re.search(r"^title:\s*[\"']?(.*?)[\"']?$", text, re.MULTILINE)
@@ -1046,11 +1059,26 @@ class IncrementalEnricher:
         """
         hunt_path = match.hunt_path
         text = hunt_path.read_text(encoding="utf-8")
+        if _hunt_status(text) == "retired":
+            return EnrichmentResult(
+                hunt_id=match.hunt_id,
+                hunt_path=hunt_path,
+                new_indicators_count=0,
+                new_rules_count=0,
+                added_techniques=[],
+                rule_paths=[],
+                details=f"Skipped enrichment for retired hunt {match.hunt_id}.",
+                changed=False,
+            )
 
         # 1. Discover net-new indicators / techniques
-        item_cves = ThreatEntityExtractor.extract_cves(item.content, item.metadata)
-        item_net = ThreatEntityExtractor.extract_network_iocs(item.content, item.metadata)
-        item_hashes = ThreatEntityExtractor.extract_file_hashes(item.content, item.metadata)
+        # OTX items may include a full reference article in ``content``. Those
+        # articles routinely mention unrelated vulnerabilities and sample IOCs;
+        # only the pulse's typed metadata is attributed to that campaign.
+        source_text = "" if item.source.lower() == "otx" else item.content
+        item_cves = ThreatEntityExtractor.extract_cves(source_text, item.metadata)
+        item_net = ThreatEntityExtractor.extract_network_iocs(source_text, item.metadata)
+        item_hashes = ThreatEntityExtractor.extract_file_hashes(source_text, item.metadata)
         item_techniques = {
             str(t).strip().upper()
             for t in (item.metadata.get("techniques") or [])
@@ -1128,7 +1156,7 @@ class IncrementalEnricher:
             indicator_rows.append(f"| File Hash | `{h}` | {now_iso[:10]} |")
 
         table_text = (
-            "\n| Type | Value | First Observed |\n|---|---|---|\n" + "\n".join(indicator_rows)
+            "\n| Type | Value | Recorded |\n|---|---|---|\n" + "\n".join(indicator_rows)
             if indicator_rows
             else "_No net-new unique indicators in this update._"
         )
