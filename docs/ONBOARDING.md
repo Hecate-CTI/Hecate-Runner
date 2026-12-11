@@ -12,6 +12,8 @@ supplies knowledge and stores results.
 | Run 24/7 isolated background workers on a host | [Setting up background services](#setting-up-background-services-autonomous-node) | Role envs in `/etc/hecate/` |
 | Onboard or roll out to a customer | [Multi-customer rollout](MULTI_CUSTOMER_ROLLOUT.md) | Customer-isolated host + workspace |
 
+For a concise inventory of the platform, see [Features and limits](FEATURES.md).
+
 ## Install once into a shared environment
 
 Use Python 3.11.5+, Git, uv and Bash on Linux/macOS or WSL:
@@ -66,7 +68,11 @@ restart the affected units after changes. For `TAVILY_API_KEY` rotation:
 sudo bash scripts/sync-tavily-to-services.sh
 ```
 
-Seed a private workspace with reviewed Public content. Complete
+For a private workspace, use
+`scripts/init-customer-workspace.sh --workspace /absolute/path --public ../Hecate-Public`.
+The helper creates directories and copies an environment-profile template; it
+does not copy hunts, queries, secrets, or operational state. Import only reviewed
+catalog artifacts through your team's content process. Complete
 `knowledge/environment.md` with verified telemetry and adapt
 `knowledge/hunting-knowledge.md` to local practice. Keep logs, `.hecate/`, private
 findings and evidence there; bundled reference data does not establish coverage.
