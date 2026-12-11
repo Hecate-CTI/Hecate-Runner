@@ -7,6 +7,8 @@ and not still ``readiness: unvalidated``.
 
 from __future__ import annotations
 
+import os
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -193,7 +195,59 @@ def live_deploy_blockers(workspace: Path, hunt_id: str) -> list[str]:
 
     reasons.extend(_hash_telemetry_blockers(Path(workspace), norm_id))
     reasons.extend(evidence_quality_blockers(Path(workspace), norm_id, fm))
+    reasons.extend(backtest_blockers(Path(workspace), norm_id))
     return reasons
+
+
+def backtest_blockers(workspace: Path, hunt_id: str, *, settings: Any | None = None) -> list[str]:
+    """Fail closed when a required backtest is missing/stale or a fresh backtest failed the noise gate."""
+    from hecate_runner.backtest import load_backtest_report
+
+    require_bt = (
+        bool(getattr(settings, "require_backtest", False))
+        if settings is not None
+        else os.getenv("HECATE_RUNNER_REQUIRE_BACKTEST", "").strip().lower() in {"1", "true", "yes"}
+    )
+    max_age_raw = (
+        getattr(settings, "backtest_max_age_days", None)
+        if settings is not None
+        else os.getenv("HECATE_RUNNER_BACKTEST_MAX_AGE_DAYS")
+    )
+    try:
+        max_age_days = max(1, int(max_age_raw or 7))
+    except ValueError:
+        max_age_days = 7
+
+    report = load_backtest_report(Path(workspace), hunt_id)
+    if report is None:
+        if require_bt:
+            return [
+                f"backtest required before live deploy (run `hecate-runner backtest {hunt_id}`)"
+            ]
+        return []
+
+    stale = False
+    if report.executed_at:
+        try:
+            ran = datetime.fromisoformat(report.executed_at)
+            if ran.tzinfo is None:
+                ran = ran.replace(tzinfo=UTC)
+            stale = (datetime.now(UTC) - ran).total_seconds() > max_age_days * 86400
+        except ValueError:
+            stale = True
+
+    if report.verdict == "noisy" and not stale:
+        return [
+            f"backtest failed noise gate (max {report.max_rule_daily_hit_rate}/day > "
+            f"{report.max_daily_hits}/day threshold)"
+        ]
+    if not require_bt:
+        return []
+    if stale:
+        return [f"backtest report is older than {max_age_days}d; re-run before live deploy"]
+    if report.verdict != "clean":
+        return [f"backtest verdict is {report.verdict!r} ({report.detail or 'not clean'})"]
+    return []
 
 
 def assert_live_deploy_allowed(workspace: Path, hunt_id: str) -> None:

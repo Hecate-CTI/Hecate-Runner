@@ -217,6 +217,18 @@ def build_draft_card(result: RunResult, *, interactive: bool = False) -> list[di
                 status_bits.append(f"*BAS:* ✅ {bas_prov.upper()}")
             elif bas_prov and bas_prov.lower() != "mock" and bas_status not in {"", "skipped"}:
                 status_bits.append(f"*BAS:* ⚠️ {bas_prov.upper()} `{bas_status}`")
+
+            from hecate_runner.backtest import format_backtest_slack_summary
+
+            hunt_path_resolved = Path(path_str).resolve()
+            workspace_dir = next(
+                (p.parent for p in hunt_path_resolved.parents if p.name == "hunts"),
+                None,
+            )
+            if workspace_dir is not None and (
+                bt_line := format_backtest_slack_summary(workspace_dir, str(result.hunt_id or ""))
+            ):
+                status_bits.append(bt_line)
         except Exception:
             pass
 
@@ -302,6 +314,7 @@ def build_hunt_completed_card(
     misp_url: str = "",
     content_repo_url: str = "",
     interactive: bool = False,
+    backtest_summary: str = "",
 ) -> list[dict[str, Any]]:
     """Build a completion card using only explicitly supplied destinations."""
     tech_formatted = ", ".join(f"`{t}`" for t in techniques[:6]) or "Unspecified"
@@ -350,6 +363,7 @@ def build_hunt_completed_card(
                     "type": "mrkdwn",
                     "text": f"*Content PR:*\n{pr_text}",
                 },
+                *([{"type": "mrkdwn", "text": backtest_summary}] if backtest_summary else []),
             ],
         },
     ]
