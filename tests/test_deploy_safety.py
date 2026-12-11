@@ -321,3 +321,42 @@ def test_deploy_gate_rejects_string_and_alias_synthetic_bas_claims(
         )
     )
     assert any("BAS is marked verified" in x for x in live_deploy_blockers(ws, "H-0200"))
+
+
+def test_source_review_survives_routine_execution_sweeps_but_not_claims(tmp_path: Path) -> None:
+    from hecate_runner.lifecycle import record_hunt_execution
+    from hecate_runner.source_review import approve_source_review, inspect_source_review
+
+    ws = tmp_path / "ws"
+    hunt = _write_hunt(ws, status="active")
+    hunt.write_text(
+        hunt.read_text().replace("status: active", "status: active\nsource_claims_reviewed: false")
+    )
+    digest = inspect_source_review(ws, "H-0200")
+    approve_source_review(ws, "H-0200", digest=digest, reviewer="analyst")
+
+    recorded = record_hunt_execution(
+        ws,
+        "H-0200",
+        outcome="clean",
+        matched_count=0,
+        target="elastic",
+        detail="Not observed across 4 attack sequence stages on elastic.",
+    )
+    assert recorded["ok"] is True
+    assert live_deploy_blockers(ws, "H-0200") == []
+
+    # Appending unreviewed prose after an execution block must still invalidate review.
+    hunt.write_text(hunt.read_text() + "\nNew unreviewed claim.\n")
+    assert any("stale" in reason for reason in live_deploy_blockers(ws, "H-0200"))
+
+    # Incremental CTI updates must also require a fresh source review.
+    approve_source_review(
+        ws, "H-0200", digest=inspect_source_review(ws, "H-0200"), reviewer="analyst"
+    )
+    assert live_deploy_blockers(ws, "H-0200") == []
+    hunt.write_text(
+        hunt.read_text()
+        + "\n\n## Incremental Threat Intel Update (2026-12-11T00:09:08Z)\n\nNew IOC\n"
+    )
+    assert any("stale" in reason for reason in live_deploy_blockers(ws, "H-0200"))

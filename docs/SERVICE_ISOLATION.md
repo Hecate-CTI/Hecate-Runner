@@ -1,8 +1,11 @@
 # Isolated service installation
 
 The daemon, publication/maintenance worker, and Slack bot run as separate
-nologin system accounts: hecate-reader, hecate-writer, and hecate-slack.
-None belongs to the operator's desktop, sudo, Docker, or LXD groups.
+nologin system accounts: hecate-reader, hecate-writer, and hecate-slack. The
+restricted BAS Docker broker runs as the separate nologin account `hecate-bas`.
+These accounts do not join the operator's desktop, sudo, Docker, or LXD groups;
+the broker receives scoped access to the configured Docker socket through an
+ACL and exposes only its restricted broker API.
 
 Application code and a standalone Python runtime live in administrator-owned
 releases under /opt/hecate. Services execute installed wheels, never editable
@@ -97,7 +100,7 @@ runtime, snapshots installed units/configuration and workspace permissions,
 then stops all existing managed system workers and the desktop Slack service
 before atomically switching runtimes. A fresh host does not need legacy worker
 units to exist. Reinstalling also refreshes an already-isolated system Slack
-worker and broker. It enables system services for all three workers.
+worker and broker. It enables the three application workers and the BAS broker.
 The desktop operator joins only the shared hecate-data group and must open a
 new login session to access new worker-owned files. Existing artifact owners
 are preserved; private .env/key files are excluded
@@ -162,9 +165,9 @@ printing the secret.
 
 Check all four system services and their effective User, Groups, NoNewPrivileges,
 ProtectHome, ProtectSystem, and writable paths. Confirm that the former desktop
-Slack unit is disabled, all three workers can use the shared workspace, the
-reader cannot read writer credentials or the operator's .ssh/.kube/.docker
-directories, and workers cannot modify /opt/hecate.
+Slack unit is disabled, the daemon, maintenance, and Slack workers can use the
+shared workspace, the reader cannot read writer credentials or the operator's
+`.ssh`, `.kube`, or `.docker` directories, and workers cannot modify `/opt/hecate`.
 
 Run the doctor and a reviewed, bounded read-only integration check under each
 appropriate role. Confirm ordinary drafting, publication, Slack operations,

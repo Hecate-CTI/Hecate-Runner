@@ -21,9 +21,9 @@ Hecate supports two primary operating modes:
 | Service Unit | Tier | Purpose | Dedicated User | Env File |
 | :--- | :---: | :--- | :--- | :--- |
 | **`hecate-runner-daemon`** | **Required** | Continuous CTI intake (GitHub PoCs, MISP, RSS), hypothesis generation, automated hunt execution, and continuous Purple Team verification. | `hecate-reader` | `/etc/hecate/reader.env` |
-| **`hecate-runner-maintenance`** | **Recommended** | Queue draining, cooldown management, automated artifact retention, and scheduled downstream publishing (MISP/GitHub/Splunk). | `hecate-writer` | `/etc/hecate/writer.env` |
+| **`hecate-runner-maintenance`** | **Recommended** | Queue draining, cooldown management, automated artifact retention, and scheduled downstream publishing (MISP/GitHub/SIEM). | `hecate-writer` | `/etc/hecate/writer.env` |
 | **`hecate-slack-bot`** | **Optional** | Real-time intake & BAS alerts, draft approval notifications, and interactive Slack slash commands. *(Skip if not using Slack).* | `hecate-slack` | `/etc/hecate/slack.env` |
-| **`hecate-bas-broker`** | **Optional** | Unix domain socket proxy (`/run/hecate-bas/broker.sock`) for containerized adversary emulation (Atomic Red Team / CALDERA). *(Skip if only executing SIEM query verification).* | `root` / `docker` | *None (supervises socket ACL)* |
+| **`hecate-bas-broker`** | **Optional** | Restricted Unix socket proxy (`/run/hecate-bas/broker.sock`) for approved containerized BAS inspection and cleanup. *(Skip if only executing SIEM query verification).* | `hecate-bas` | *None (Docker socket ACL is scoped to this account)* |
 
 ---
 
