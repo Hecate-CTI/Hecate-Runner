@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -19,15 +20,63 @@ _REVIEW_FIELDS = {
     "source_claims_reviewed_at",
 }
 
+# Routine telemetry sweep counters updated by lifecycle.record_execution()
+# must not invalidate an analyst's source-claim attestation.
+_SWEEP_EXECUTION_FIELDS = {
+    "last_executed_at",
+    "latest_execution_outcome",
+    "execution_run_count",
+    "findings_count",
+    "true_positives",
+    "false_positives",
+    "lab_true_positives",
+    "latest_triage_verdict",
+    "latest_triage_confidence",
+    "latest_recommended_action",
+    "pivots_executed",
+    "pivot_hits_detected",
+}
+
+_EXECUTION_HEADING_RE = re.compile(
+    r"^### Automated Hunt Execution(?: & Finding Triage)? \([^)\n]+\)\s*$"
+)
+_EXECUTION_SUBHEADING_RE = re.compile(
+    r"^#### (?:Extracted Security Entities|Automated Investigation Pivots \(\d+ executed\))\s*$"
+)
+_EXECUTION_BULLET_RE = re.compile(r"^- (?:(?:🟢|⚠️|🚨) )?\*\*[^*\n]+:\*\* ")
+
+
+def _strip_execution_logs(body: str) -> str:
+    """Remove structured execution-sweep entries without masking trailing prose."""
+    kept: list[str] = []
+    in_exec_block = False
+    for line in body.splitlines():
+        if _EXECUTION_HEADING_RE.match(line):
+            in_exec_block = True
+            continue
+        if in_exec_block:
+            if (
+                not line.strip()
+                or _EXECUTION_SUBHEADING_RE.match(line)
+                or _EXECUTION_BULLET_RE.match(line)
+            ):
+                continue
+            in_exec_block = False
+        kept.append(line)
+    return "\n".join(kept).strip()
+
 
 def source_review_digest(content: str) -> str:
-    """Hash frontmatter and body, excluding only the review attestation itself."""
+    """Hash reviewed hunt claims, excluding review metadata and routine sweep logs."""
     metadata, raw, body = parse_hunt_frontmatter(content)
     if not raw or not metadata:
         raise ValueError("Valid hunt frontmatter is required")
-    relevant = {str(k): v for k, v in metadata.items() if k not in _REVIEW_FIELDS}
+    ignored = _REVIEW_FIELDS | _SWEEP_EXECUTION_FIELDS
+    relevant = {str(k): v for k, v in metadata.items() if k not in ignored}
     encoded = json.dumps(
-        {"frontmatter": relevant, "body": body}, sort_keys=True, default=str
+        {"frontmatter": relevant, "body": _strip_execution_logs(body)},
+        sort_keys=True,
+        default=str,
     ).encode()
     return hashlib.sha256(encoded).hexdigest()
 
