@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import functools
 import logging
-import os
 import re
 import shutil
 from collections import Counter
@@ -37,7 +36,6 @@ from hecate_runner.hunt_writer import (
 )
 from hecate_runner.indicator_sweep import (
     build_indicator_sweep,
-    parse_indicator_inventory,
     vt_behavior_pivot,
 )
 from hecate_runner.integration_checks import (
@@ -58,7 +56,6 @@ from hecate_runner.orchestrator_derivations import (
     attributed_actor,
     derive_data_sources,
     derive_research_topic,
-    enrichment_trail_lines,
     has_narrative,
     is_actionable,
     merge_techniques,
@@ -72,6 +69,7 @@ from hecate_runner.orchestrator_derivations import (
 from hecate_runner.orchestrator_derivations import (
     research_tradecraft_text as research_tradecraft_text,
 )
+from hecate_runner.orchestrator_enrichment import OrchestratorEnrichmentMixin
 from hecate_runner.orchestrator_grounding import OrchestratorGroundingMixin
 from hecate_runner.orchestrator_intake import OrchestratorIntakeMixin
 from hecate_runner.orchestrator_publishing import OrchestratorPublishingMixin
@@ -154,6 +152,7 @@ class RunResult:
 
 class Orchestrator(
     OrchestratorIntakeMixin,
+    OrchestratorEnrichmentMixin,
     OrchestratorGroundingMixin,
     OrchestratorRulesMixin,
     OrchestratorPublishingMixin,
@@ -401,14 +400,11 @@ class Orchestrator(
             parked_count=parked_count,
         )
 
-    @staticmethod
-    def _is_indicator_sweep_item(item: CTIItem) -> bool:
+    @classmethod
+    def _is_indicator_sweep_item(cls, item: CTIItem) -> bool:
         """Return True when *item* routes to the fast indicator-sweep track."""
-        return item.metadata.get("processing_track") != "deep" and (
-            bool(parse_indicator_inventory(item.content))
-            if not has_narrative(item.content)
-            else False
-        )
+        has_behavior = cls._item_has_narrative(item, _indicator_only_source(item))
+        return bool(cls._sweep_inventory(item, has_behavior))
 
     def _mutate_state(self, state: OrchestratorState, fn: Any) -> Any:
         """Apply *fn* under the workspace state lock when backed by a persistent state file."""
@@ -641,341 +637,6 @@ class Orchestrator(
         )
         return None
 
-    def _execute_enrichment_phase(
-        self,
-        item: CTIItem,
-        *,
-        state: OrchestratorState,
-        parked_count: int,
-    ) -> tuple[str, str, bool, dict[str, int], RunResult | None]:
-        """Aggregate primary source artifacts, OSINT enrichment, catalog lookups, and VT graph."""
-        try:
-            from hecate_runner.notifications import notify_threat_intake
-
-            notify_threat_intake(self.settings, item)
-        except Exception as exc:
-            log.warning("Threat-intake Slack notification failed (%s)", exc)
-
-        source_is_indicator_only = _indicator_only_source(item)
-        intel_has_narrative = not source_is_indicator_only and (
-            item.metadata.get("processing_track") == "deep" or has_narrative(item.content)
-        )
-        if not intel_has_narrative:
-            log.info(
-                "CTI item has no behavior evidence (indicator/sample metadata); disabling web search and "
-                "constraining the hypothesis to indicator presence for this cycle."
-            )
-
-        sweep_inventory = {} if intel_has_narrative else parse_indicator_inventory(item.content)
-        if sweep_inventory:
-            route = (
-                "indicator dump -> deterministic sweep hypothesis (no research or hypothesis LLM)"
-            )
-        elif not self.settings.research_enabled:
-            route = "research disabled -> hypothesis from primary CTI, without research context"
-        elif intel_has_narrative:
-            route = "narrative -> research with web search -> hypothesis"
-        else:
-            route = "no narrative -> research without web search -> indicator-only hypothesis"
-        self.trail.step("route", "%s", route)
-
-        skip_research_quota = bool(item.metadata.get("reference_only")) or item.metadata.get(
-            "evidence_profile"
-        ) in {"vulnerability_template"}
-        if (
-            not sweep_inventory
-            and self.settings.research_enabled
-            and intel_has_narrative
-            and not skip_research_quota
-            and not self._mutate_state(
-                state,
-                lambda s: s.check_and_reserve_research(
-                    self.settings.max_research_runs_per_day,
-                    max_attempts=self.settings.max_research_attempts_per_day,
-                ),
-            )
-        ):
-            log.warning(
-                "Daily research quota reached (%d). Leaving CTI in queue for next cycle.",
-                self.settings.max_research_runs_per_day,
-            )
-            self._refund_reserved_slot(state)
-            return (
-                "",
-                "",
-                intel_has_narrative,
-                sweep_inventory,
-                RunResult(
-                    outcome="research_quota_reached",
-                    detail=f"{state.research_runs_today}/{self.settings.max_research_runs_per_day}",
-                    parked_count=parked_count,
-                ),
-            )
-
-        if source_is_indicator_only:
-            self.trail.step(
-                "source",
-                "provider marks this as sample/indicator metadata; using the feed record only",
-            )
-        else:
-            self._gather_source_evidence(item)
-            self._demote_tooling_artifacts(item)
-        source_block = (
-            self._source_evidence.summary_block()
-            if self._source_evidence is not None and self._source_evidence.artifacts
-            else ""
-        )
-
-        from hecate_agent.api import extract_indicators, generate_enrichment_summary
-
-        log.info(
-            "Extracting sample indicators without secondary OSINT lookups."
-            if source_is_indicator_only
-            else "Enriching CTI observables via OSINT sources..."
-        )
-        norm: dict[str, list[str]] = {}
-        total_obs = 0
-        try:
-            indicators = (
-                {} if item.metadata.get("reference_only") else extract_indicators(item.content)
-            )
-            ips_count = len(indicators.get("ips", []))
-            hashes_count = len(indicators.get("hashes", []))
-            domains_count = len(indicators.get("domains", []))
-            cves_count = len(indicators.get("cves", []))
-            urls_count = len(indicators.get("urls", []))
-            total_obs = ips_count + hashes_count + domains_count + cves_count + urls_count
-            if total_obs:
-                obs_detail = []
-                if ips_count:
-                    obs_detail.append(f"{ips_count} ip")
-                if hashes_count:
-                    obs_detail.append(f"{hashes_count} hash")
-                if domains_count:
-                    obs_detail.append(f"{domains_count} domain")
-                if urls_count:
-                    obs_detail.append(f"{urls_count} url")
-                if cves_count:
-                    obs_detail.append(f"{cves_count} cve")
-                if source_is_indicator_only:
-                    self.trail.step(
-                        "enrichment",
-                        "%d indicator(s) (%s) extracted from sample metadata; secondary OSINT lookup skipped",
-                        total_obs,
-                        ", ".join(obs_detail),
-                    )
-                else:
-                    self.trail.step(
-                        "enrichment",
-                        "%d observable(s) (%s) sent to OSINT lookup",
-                        total_obs,
-                        ", ".join(obs_detail),
-                    )
-                item_inds = item.metadata.setdefault("indicators", {})
-                norm = {
-                    "ipv4": indicators.get("ips", []),
-                    "domain": indicators.get("domains", []),
-                    "url": indicators.get("urls", []),
-                }
-                for h in indicators.get("hashes", []):
-                    htype = "sha256" if len(h) == 64 else ("sha1" if len(h) == 40 else "md5")
-                    norm.setdefault(htype, []).append(h)
-                for k, vs in norm.items():
-                    item_inds.setdefault(k, [])
-                    for v in vs:
-                        if v not in item_inds[k]:
-                            item_inds[k].append(v)
-                if indicators.get("cves"):
-                    item_inds.setdefault("cve", [])
-                    for cve in indicators["cves"]:
-                        if cve not in item_inds["cve"]:
-                            item_inds["cve"].append(cve)
-
-                from hecate_agent.core.provenance import records_from_cti
-
-                cti_records = records_from_cti(norm)
-                for rec in cti_records:
-                    _merge_indicator_record(self._indicator_records, rec)
-            else:
-                self.trail.step("enrichment", "no observable IPs/hashes/domains in source")
-        except Exception as exc:
-            log.warning("Indicator extraction failed before enrichment: %s", exc)
-
-        enrichment_stats: dict[str, dict[str, int]] = {}
-        enrichment_citations: list[dict[str, str]] = []
-        self._enriched_context = (
-            ""
-            if source_is_indicator_only or item.metadata.get("reference_only")
-            else generate_enrichment_summary(item.content, enrichment_stats, enrichment_citations)
-        )
-        self._enrichment_citations = enrichment_citations
-        for service, line in enrichment_trail_lines(enrichment_stats):
-            self.trail.step(
-                "enrichment",
-                "%s: %s",
-                service,
-                line,
-                data={
-                    "kind": "enrichment",
-                    "service": service,
-                    "summary": line,
-                    **enrichment_stats[service],
-                },
-            )
-
-        if self.settings.catalog_enrichment_enabled and not item.metadata.get("reference_only"):
-            import json
-            from concurrent.futures import ThreadPoolExecutor, as_completed
-
-            from hecate_runner import cti
-            from hecate_runner.cti.catalogs import CatalogProvider
-            from hecate_runner.integration_health import record_health
-
-            enabled = (
-                self.settings.cti_multi_provider_names
-                if self.settings.cti_provider == "multi"
-                else [self.settings.cti_provider]
-            )
-            catalogs = [name for name in ("lolbas", "loldrivers", "gtfobins") if name in enabled]
-
-            def _catalog_enrich(catalog: str) -> tuple[str, list[Any] | None, str | None]:
-                provider = cti.get_provider(catalog, settings=self.settings)
-                if not isinstance(provider, CatalogProvider):
-                    return catalog, None, None
-                try:
-                    return catalog, provider.enrich(item.content) or [], None
-                except Exception as exc:
-                    record_health(
-                        self.settings.hecate_workspace,
-                        catalog,
-                        False,
-                        "catalog enrichment fetch/schema failure",
-                    )
-                    return catalog, None, type(exc).__name__
-                finally:
-                    provider.close()
-
-            if catalogs:
-                with ThreadPoolExecutor(max_workers=min(3, len(catalogs))) as pool:
-                    futures = [pool.submit(_catalog_enrich, name) for name in catalogs]
-                    for fut in as_completed(futures):
-                        catalog, matches, err = fut.result()
-                        if err:
-                            log.warning("Catalog enrichment %s unavailable: %s", catalog, err)
-                            continue
-                        if matches:
-                            self._enriched_context += (
-                                "\nSecondary capability reference (not incident evidence):\n"
-                                + json.dumps(matches, default=str)
-                            )
-                            self.trail.step(
-                                "enrichment",
-                                "%s: %d documented capability reference(s)",
-                                catalog,
-                                len(matches),
-                            )
-
-        # VirusTotal v3 Behavioral Graph expansion
-        vt_behavior_blocks: list[str] = []
-        if (
-            self.settings.vt_behavior_enrichment
-            and (self.settings.vt_api_key or os.environ.get("VT_API_KEY"))
-            and total_obs
-        ):
-            try:
-                from concurrent.futures import ThreadPoolExecutor, as_completed
-
-                from hecate_agent.api import extract_vt_behavior_graph
-
-                candidate_hashes = (
-                    norm.get("sha256", []) + norm.get("md5", []) + norm.get("sha1", [])
-                )[:2]
-
-                def _vt_graph(chash: str) -> tuple[str, dict[str, Any] | None]:
-                    return chash, extract_vt_behavior_graph(chash)
-
-                graphs: list[tuple[str, dict[str, Any]]] = []
-                if candidate_hashes:
-                    with ThreadPoolExecutor(max_workers=min(2, len(candidate_hashes))) as pool:
-                        graph_futures = [pool.submit(_vt_graph, ch) for ch in candidate_hashes]
-                        for graph_future in as_completed(graph_futures):
-                            chash, bg = graph_future.result()
-                            if bg:
-                                graphs.append((chash, bg))
-
-                order = {h: i for i, h in enumerate(candidate_hashes)}
-                graphs.sort(key=lambda pair: order.get(pair[0], 0))
-
-                for chash, bg in graphs:
-                    techs = [t["id"] for t in bg.get("mitre_techniques", [])]
-                    c2_ips = bg.get("contacted_ips", [])
-                    c2_domains = bg.get("contacted_domains", [])
-                    tags = bg.get("tags", [])
-                    dropped = bg.get("dropped_files", [])
-
-                    if techs or c2_ips or c2_domains or tags:
-                        self.trail.step(
-                            "enrichment",
-                            "VT behavior graph (%s...): %d technique(s), %d C2 IP(s), %d domain(s), %d tag(s)",
-                            chash[:10],
-                            len(techs),
-                            len(c2_ips),
-                            len(c2_domains),
-                            len(tags),
-                        )
-                        item.metadata.setdefault("vt_behavior_graphs", []).append(
-                            {"sample_hash": chash, "graph": bg}
-                        )
-
-                        bg_lines = [f"#### 🧬 VirusTotal Behavioral Graph ({chash[:12]}...)"]
-                        if techs:
-                            bg_lines.append(
-                                f"- **Sandbox ATT&CK labels (context only):** {', '.join(techs[:6])}"
-                            )
-                        if tags:
-                            bg_lines.append(f"- **Capability Tags:** {', '.join(tags[:6])}")
-                        if c2_ips:
-                            bg_lines.append(
-                                f"- **Sandbox-contacted addresses (unverified role):** {', '.join(c2_ips[:5])}"
-                            )
-                        if c2_domains:
-                            bg_lines.append(
-                                f"- **Resolved Hostnames:** {', '.join(c2_domains[:5])}"
-                            )
-                        if dropped:
-                            bg_lines.append(
-                                f"- **Dropped Artifacts:** {', '.join(Path(p).name for p in dropped[:4])}"
-                            )
-                        vt_behavior_blocks.append("\n".join(bg_lines))
-            except Exception as exc:
-                log.debug("VT behavior graph extraction omitted (%s)", exc)
-
-        if vt_behavior_blocks:
-            vt_section = "\n\n### 🧬 VirusTotal Sandbox Execution Graph\n" + "\n\n".join(
-                vt_behavior_blocks
-            )
-            self._enriched_context = (
-                (self._enriched_context + vt_section) if self._enriched_context else vt_section
-            )
-
-        primary_intel_context = (
-            f"{item.content}\n\n{source_block}" if source_block else item.content
-        )
-        research_context = primary_intel_context
-        if self._enriched_context:
-            research_context += (
-                "\n\nSECONDARY OSINT ENRICHMENT (context lead only; not source evidence):\n"
-                + self._enriched_context
-            )
-
-        return (
-            primary_intel_context,
-            research_context,
-            intel_has_narrative,
-            sweep_inventory,
-            None,
-        )
-
     def _research_depth_for_cycle(self, *, activation_gated: bool = False) -> str:
         """Prefer basic for activation-gated drafts; otherwise use configured depth."""
         if activation_gated:
@@ -1185,7 +846,9 @@ class Orchestrator(
                 sum(sweep_inventory.values()),
                 len(sweep_inventory),
             )
-            hypothesis = build_indicator_sweep(item.content, title=item.title or None)
+            hypothesis = build_indicator_sweep(
+                item.content, title=item.title or None, inventory=sweep_inventory
+            )
         else:
             self.trail.step(
                 "hypothesis",

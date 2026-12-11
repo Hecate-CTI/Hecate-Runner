@@ -22,6 +22,7 @@ import pytest
 from hecate_runner.config import Settings
 from hecate_runner.cti import FileQueueProvider
 from hecate_runner.cti.base import CTIItem
+from hecate_runner.cti.otx import _pulse_to_cti_item
 from hecate_runner.hecate_client import HecateError, HypothesisResult, ResearchResult
 from hecate_runner.orchestrator import Orchestrator
 from hecate_runner.state import OrchestratorState
@@ -132,6 +133,44 @@ def test_check_quotas_and_spacing_enforces_limits(orchestrator: Orchestrator) ->
     assert res_cooldown is not None
     assert res_cooldown.outcome == "spacing_cooldown"
     assert res_cooldown.parked_count == 1
+
+
+def test_bulk_otx_inventory_routes_consistently_without_inline_indicators(
+    orchestrator: Orchestrator,
+) -> None:
+    item = _pulse_to_cti_item(
+        {
+            "id": "bulk-pulse",
+            "name": "Bulk indicator pulse",
+            "indicators": [{"type": "domain", "indicator": f"ioc-{n}.example"} for n in range(201)],
+        }
+    )
+    assert item.metadata["indicator_context"] == ""
+    assert orchestrator._is_indicator_sweep_item(item)
+
+    with (
+        patch.object(orchestrator, "_send_threat_intake_notification"),
+        patch.object(orchestrator, "_prepare_source_evidence", return_value=""),
+    ):
+        primary, _, narrative, inventory, outcome = orchestrator._execute_enrichment_phase(
+            item, state=OrchestratorState(), parked_count=0
+        )
+
+    assert outcome is None
+    assert narrative is False
+    assert inventory == {"domain": 201}
+    hypothesis, outcome = orchestrator._execute_hypothesis_phase(
+        item,
+        primary_intel_context=primary,
+        research_id=None,
+        intel_has_narrative=narrative,
+        sweep_inventory=inventory,
+        state=OrchestratorState(),
+        parked_count=0,
+    )
+    assert outcome is None
+    assert "201 indicator(s)" in hypothesis.justification
+    orchestrator.hecate.hypothesis_generator.assert_not_called()
 
 
 def test_execute_research_phase_handles_errors_and_parks(

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -373,10 +374,38 @@ def _indicator_map(pulse: dict[str, Any]) -> dict[str, list[str]]:
     return grouped
 
 
+def _pulse_indicator_counts(pulse: dict[str, Any]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for indicator in pulse.get("indicators") or []:
+        kind = str(indicator.get("type") or "unknown") if isinstance(indicator, dict) else "unknown"
+        normalized = kind.lower()
+        counts[normalized] = counts.get(normalized, 0) + 1
+    return counts
+
+
 def _pulse_to_cti_item(pulse: dict[str, Any]) -> CTIItem:
     modified = pulse.get("modified", "")
     received_at = _parse_otx_timestamp(modified) or datetime.now(UTC)
     references = pulse.get("references") or []
+    pulse_name = str(pulse.get("name") or "")
+    description = str(pulse.get("description") or "").strip()[:1500]
+    indicators = _indicator_map(pulse)
+    cves = {
+        str(ind.get("indicator") or "").strip().upper()
+        for ind in (pulse.get("indicators") or [])
+        if isinstance(ind, dict) and str(ind.get("type") or "").upper() == "CVE"
+    }
+    cves.update(
+        match.upper()
+        for match in re.findall(r"\bCVE-\d{4}-\d{4,7}\b", f"{pulse_name}\n{description}", re.I)
+    )
+    indicator_context = [f"CVE: {cve}" for cve in sorted(cves)]
+    indicator_context.extend(
+        f"{indicator_type}: {value}"
+        for indicator_type, values in sorted(indicators.items())
+        for value in values
+    )
+    catalog_context = "\n".join([pulse_name, description, *_indicator_detail_lines(pulse)]).strip()
     return CTIItem(
         content=_pulse_to_blurb(pulse),
         source="otx",
@@ -385,11 +414,19 @@ def _pulse_to_cti_item(pulse: dict[str, Any]) -> CTIItem:
         metadata={
             "pulse_id": str(pulse.get("id", "")),
             "pulse_modified": modified,
-            "pulse_name": pulse.get("name", ""),
+            "pulse_name": pulse_name,
+            "pulse_description": description,
             "entry_tags": pulse.get("tags") or [],
             # Structured alongside the blurb, matching the MISP provider, so
             # Sigma drafting gets typed values rather than re-parsing prose.
-            "indicators": _indicator_map(pulse),
+            "indicators": indicators,
+            "indicator_inventory": _pulse_indicator_counts(pulse),
+            # Keep reference-article prose in ``content`` for research and
+            # grounding, but give enrichment stages a compact, pulse-authored
+            # observable list that cannot absorb indicators from the article.
+            "indicator_context": "\n".join(indicator_context),
+            "catalog_context": catalog_context,
+            "cves": sorted(cves),
             "techniques": [
                 a if isinstance(a, str) else a.get("id", "")
                 for a in (pulse.get("attack_ids") or [])
