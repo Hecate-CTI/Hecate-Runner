@@ -120,7 +120,11 @@ supported feeds; `daemon` processes configured intake continuously under quotas.
 
 ## Setting up background services (Autonomous Node)
 
-For production deployments, 24/7 continuous threat intelligence intake, scheduled hunt sweeps, continuous Purple Team replay verification, SIEM drift reconciliation, and Slack operations, Hecate runs as hardened background systemd services.
+For a full host deployment, Hecate runs as hardened Linux systemd services. This
+path requires systemd, sudo access, a working Docker socket (the restricted BAS
+broker is installed with the service set), and the shared Core/Runner runtime.
+Provider credentials, Slack setup, SIEM permissions, and an isolated BAS lab are
+separate prerequisites; starting services does not configure those integrations.
 
 ### Core service architecture
 
@@ -131,18 +135,68 @@ For production deployments, 24/7 continuous threat intelligence intake, schedule
 | **`hecate-slack-bot`** | **Recommended** | Interactive Socket Mode bot, slash commands (`/hecate status`, `/hecate hunt`), and multi-channel alerting | `hecate-slack` | `/etc/hecate/slack.env` |
 | **`hecate-bas-broker`** | **Optional** | Restricted Unix socket broker (`/run/hecate-bas/broker.sock`) for approved containerized BAS inspection and cleanup | `hecate-bas` | *Docker socket ACL scoped to broker account* |
 
-### Step 1: Initial automated setup
+### Step 1: Prepare the workspace and role credentials
 
-From the `Hecate-Runner` repository root, run the guided setup script:
+Create a separate private workspace from the Runner checkout:
+
+```bash
+cd "$HECATE_DEV_ROOT/Hecate-Runner"
+export HECATE_WORKSPACE="$HECATE_DEV_ROOT/workspaces/acme"
+./scripts/init-customer-workspace.sh --workspace "$HECATE_WORKSPACE" --public "$HECATE_DEV_ROOT/Hecate-Public"
+```
+
+The initializer creates directories and copies `knowledge/environment.md`; it
+does not copy hunts, queries, credentials, or runtime state. Import only reviewed
+catalog artifacts through your team's content process. Complete the environment
+profile with verified products, telemetry sources, field mappings, retention,
+and known gaps.
+
+For interactive commands, copy the workspace `.env` template only if it does not
+exist, then edit it and keep it private:
+
+```bash
+if [ ! -f "$HECATE_WORKSPACE/.env" ]; then install -m 0600 .env.example "$HECATE_WORKSPACE/.env"; fi
+chmod 0600 "$HECATE_WORKSPACE/.env"
+```
+
+Systemd services ignore this file. Prepare their role files from the templates:
+
+```bash
+sudo install -d -m 0750 /etc/hecate
+sudo install -m 0600 deploy/service-env/reader.env.example /etc/hecate/reader.env
+sudo install -m 0600 deploy/service-env/writer.env.example /etc/hecate/writer.env
+sudo install -m 0600 deploy/service-env/slack.env.example /etc/hecate/slack.env
+sudoedit /etc/hecate/reader.env
+sudoedit /etc/hecate/writer.env
+sudoedit /etc/hecate/slack.env
+```
+
+The templates default to Splunk. Configure the chosen backend in each role that
+uses it. Splunk requires `SPLUNK_HOST` and distinct read/write tokens. Elastic
+requires `ELASTIC_URL`, `ELASTIC_API_KEY`, and `ELASTIC_INDEX`; add `KIBANA_URL`
+and Kibana privileges for rule deployment or alert verification. Other provider
+settings are in [`.env.example`](../.env.example). Slack Socket Mode requires
+valid `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` values for the bot service to stay up.
+
+Put model/feed credentials in the role files that need them. Put GitHub and MISP
+publishing credentials only in the writer role. Keep deployment dry-run enabled,
+sweep approvals required, auto-reconcile disabled, public publishing disabled,
+and unattended live BAS disabled until their integrations and approvals are ready.
+
+### Step 2: Validate and install the services
+
+Run the setup wrapper as your normal unprivileged account. It builds the isolated
+runtime without root and invokes sudo only for host installation; do not prefix
+the wrapper itself with `sudo`.
 
 ```bash
 # 1. Validate inputs and paths without installing:
-./scripts/setup-services.sh --check
+./scripts/setup-services.sh --check --core "$HECATE_DEV_ROOT/Hecate-Core" --workspace "$HECATE_WORKSPACE" --env-dir /etc/hecate
 
 # 2. Run the guided installer with administrative privileges:
-sudo ./scripts/setup-services.sh \
-  --core ../Hecate-Core \
-  --workspace ../Hecate-Public \
+./scripts/setup-services.sh \
+  --core "$HECATE_DEV_ROOT/Hecate-Core" \
+  --workspace "$HECATE_WORKSPACE" \
   --env-dir /etc/hecate
 ```
 
@@ -155,7 +209,7 @@ The installer:
 > [!NOTE]
 > `setup-services.sh` adds your operator user to the `hecate-data` group so you can inspect worker-created hunt files and logs. Open a new login shell (or run `newgrp hecate-data`) before reading service-owned files under the workspace.
 
-### Step 2: Configure role environment files
+### Role file notes
 
 Populate the required credentials in `/etc/hecate/` (permissions must be `0640` owned by `root:hecate-<role>`):
 
@@ -175,25 +229,32 @@ Populate the required credentials in `/etc/hecate/` (permissions must be `0640` 
 
 Starter templates are available in [`deploy/service-env/`](../deploy/service-env/).
 
-### Step 3: Verify service health
+### Step 3: Verify services and integrations
 
-Verify that all daemons have started cleanly:
+Start a new login session after installation, then verify the four units:
 
 ```bash
-# Check status across all units:
-systemctl status hecate-runner-daemon.service hecate-runner-maintenance.service hecate-slack-bot.service hecate-bas-broker.service
-
-# Follow live orchestrator logs:
-journalctl -u hecate-runner-daemon.service -f
-
-# Follow maintenance and SIEM drift reconciliation logs:
-journalctl -u hecate-runner-maintenance.service -f
-
-# Verify environment and dependency health:
-hecate-runner doctor
+systemctl is-active hecate-runner-daemon.service hecate-runner-maintenance.service hecate-slack-bot.service hecate-bas-broker.service
+systemctl --failed
+HECATE_WORKSPACE="$HECATE_WORKSPACE" hecate-runner doctor
+HECATE_WORKSPACE="$HECATE_WORKSPACE" hecate-runner sources check
+HECATE_WORKSPACE="$HECATE_WORKSPACE" hecate-runner slack-test
 ```
 
-### Step 4: Updating services after code changes
+`doctor` checks local configuration and dependencies; it does not prove live SIEM
+connectivity. After adding reviewed query artifacts, use
+`hecate-runner audit-siem --target <target-id> --live --no-reconcile` to compare
+against the live backend without reconciling it (for example, `splunk_spl` or
+`elastic_eql`). Inspect failures with `journalctl -u <unit> -n 100 --no-pager`.
+
+`hecate-runner bas-check` executes approved procedures in the lab; it is not a
+health check. Run it only after completing the BAS guide's allowlist, isolated
+lab, sensor, approved-procedure, and cleanup requirements. To enable recurring
+hunt execution, set `HECATE_AUTO_HUNT_EXECUTION_ENABLED=true`, keep approval
+required, and review the active hunts. Active units alone do not prove that model,
+feed, SIEM, Slack, publisher, or BAS credentials work.
+
+### Step 4: Update services after code changes
 
 Production background services execute from the standalone isolated runtime at `/opt/hecate/runtime`. When code changes are committed or pulled into `Hecate-Core` or `Hecate-Runner`, do **not** run `pip install` directly. Instead, build and apply an atomic runtime update:
 
