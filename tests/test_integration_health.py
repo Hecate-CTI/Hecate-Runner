@@ -265,9 +265,7 @@ def test_complex_litellm_anthropic_tier_failure_marks_llm_unhealthy(
             return httpx.Response(401, json={"error": {"message": "invalid x-api-key"}})
         return httpx.Response(503)
 
-    results = check_integrations(
-        s, client=httpx.Client(transport=httpx.MockTransport(handler))
-    )
+    results = check_integrations(s, client=httpx.Client(transport=httpx.MockTransport(handler)))
     assert results["llm"]["enabled"] is True
     assert results["llm"]["healthy"] is False
     assert "complex (anthropic): HTTP 401" in results["llm"]["detail"]

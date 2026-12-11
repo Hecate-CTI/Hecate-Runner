@@ -315,9 +315,7 @@ class TestDaemonCommand:
             def run_once(self, dry_run: bool = False) -> RunResult:
                 return RunResult(outcome="llm_unhealthy", detail="complex (anthropic): HTTP 401")
 
-        monkeypatch.setattr(
-            cli, "build_default_orchestrator", lambda s, **kwargs: FakeOrch()
-        )
+        monkeypatch.setattr(cli, "build_default_orchestrator", lambda s, **kwargs: FakeOrch())
 
         def count_reset() -> None:
             nonlocal reset_calls

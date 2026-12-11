@@ -123,7 +123,9 @@ def _probe_single_llm_tier(
 ) -> tuple[bool, str, bool]:
     """Execute one read-only LLM endpoint check without logging credentials."""
     if vendor == "ollama":
-        url = (base_url or _env_token(env, "OLLAMA_HOST") or "http://localhost:11434").rstrip("/") + "/api/tags"
+        url = (base_url or _env_token(env, "OLLAMA_HOST") or "http://localhost:11434").rstrip(
+            "/"
+        ) + "/api/tags"
         r = client.get(url, headers={"Accept": "application/json"})
         r.raise_for_status()
         models = [m.get("name") for m in r.json().get("models", [])]
