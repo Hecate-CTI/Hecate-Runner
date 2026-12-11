@@ -20,18 +20,19 @@ from hecate_agent.core.sqlite_utils import connect_sqlite, connect_sqlite_ro
 
 from hecate_runner.deploy_safety import live_deploy_blockers
 from hecate_runner.lifecycle import get_hunt_lifecycle, set_hunt_lifecycle
-from hecate_runner.siem_targets import (
-    QUERY_TARGET_BY_SUFFIX,
-    should_filter_wildcard_targets,
-    target_has_credentials,
+from hecate_runner.siem_deployment import (
+    deploy_query_snapshot,
+    load_hunt_queries,
+    sync_queries_for_hunt,
+    sync_query_snapshot,
+    undeploy_queries_for_hunt,
 )
-from hecate_runner.slack_bot import sync_queries_for_hunt, undeploy_queries_for_hunt
+from hecate_runner.siem_targets import should_filter_wildcard_targets, target_has_credentials
 from hecate_runner.workspace_paths import (
     is_valid_hunt_id,
     list_query_hunt_ids,
     normalize_hunt_id,
     query_directory,
-    read_artifact,
 )
 
 log = logging.getLogger(__name__)
@@ -343,96 +344,67 @@ def reconcile_hunt_queries(
     Returns:
         List of reconciliation outcomes for each query.
     """
-    from hecate_agent.api import (
-        deploy_transpiled_query,
-        get_query_deployer,
-        sync_transpiled_query,
-    )
+    from hecate_agent.api import get_query_deployer
 
-    query_dir = query_directory(workspace, hunt_id)
-    if not query_dir.exists():
-        log.warning("Query directory not found for %s at %s", hunt_id, query_dir)
-        return []
-
-    # First check hunt lifecycle: if retired, do not reconcile
-    lifecycle = get_hunt_lifecycle(workspace, hunt_id)
-    if lifecycle.get("is_retired"):
-        log.info("Skipping reconciliation for retired hunt %s", hunt_id)
-        return []
-
-    # Live reconcile is a deploy: refuse blocked/parked/unvalidated/planning hunts.
-    # Dry-run stays allowed so operators can preview drift repair.
-    if not dry_run:
-        from hecate_runner.deploy_safety import assert_live_deploy_allowed
-
-        assert_live_deploy_allowed(workspace, hunt_id)
-
+    from hecate_runner.deploy_safety import assert_live_deploy_allowed
     from hecate_runner.work_locks import siem_mutate_lock
 
+    reconciliation_results: list[dict[str, Any]] = []
     with siem_mutate_lock(workspace, dry_run=dry_run):
-        # Discover current sync status under lock before deciding which queries need push.
-        current_sync = sync_queries_for_hunt(workspace, hunt_id, dry_run=dry_run, target=target)
-        sync_map = {f"{item['file']}:{item['target']}": item for item in current_sync}
+        query_dir = query_directory(workspace, hunt_id)
+        if not query_dir.exists():
+            log.warning("Query directory not found for %s at %s", hunt_id, query_dir)
+            return []
 
-        reconciliation_results: list[dict[str, Any]] = []
-        filter_configured = (
-            not dry_run and target is None and should_filter_wildcard_targets(role="write")
+        if get_hunt_lifecycle(workspace, hunt_id).get("is_retired"):
+            log.info("Skipping reconciliation for retired hunt %s", hunt_id)
+            return []
+
+        if not dry_run:
+            assert_live_deploy_allowed(workspace, hunt_id)
+
+        # Capture the query text and deployment identity before issuing any requests.
+        queries = load_hunt_queries(
+            workspace, hunt_id, dry_run=dry_run, target=target, role="write"
+        )
+        if not queries:
+            return []
+        filter_reads = (
+            not dry_run and target is None and should_filter_wildcard_targets(role="read")
         )
 
         with get_query_deployer() as deployer:
-            for q_file in sorted(query_dir.iterdir()):
-                tgt = QUERY_TARGET_BY_SUFFIX.get(q_file.suffix.lower())
-                if not tgt:
-                    continue
-                if target and target.lower() != tgt.lower():
-                    continue
-                if filter_configured and not target_has_credentials(tgt, role="write"):
-                    continue
+            repairs = []
+            for query in queries:
+                prev_status = "unknown"
+                if not filter_reads or target_has_credentials(query.target, role="read"):
+                    current = sync_query_snapshot(
+                        query, hunt_id, dry_run=dry_run, deployer=deployer
+                    )
+                    prev_status = current.get("status", "unknown")
+                if force or prev_status not in {"in_sync", "dry_run", "decommissioned"}:
+                    repairs.append((query, prev_status))
 
-                key = f"{q_file.name}:{tgt}"
-                current = sync_map.get(key)
-                prev_status = current.get("status") if current else "unknown"
-
-                # Only reconcile if drifted, missing, or force is requested
-                if not force and prev_status in {"in_sync", "dry_run", "decommissioned"}:
-                    continue
-
-                q_text = read_artifact(q_file, workspace).strip()
-                title = q_file.stem.replace("__", " - ").replace("_", " ").title()
-
-                # Deploy git-authoritative query
-                deploy_res = deploy_transpiled_query(
-                    target=tgt,
-                    query=q_text,
-                    hunt_id=hunt_id,
-                    title=title,
-                    dry_run=dry_run,
-                    deployer=deployer,
+            for query, prev_status in repairs:
+                deploy_res = deploy_query_snapshot(
+                    query, hunt_id, dry_run=dry_run, deployer=deployer
                 )
-
-                remote_id = deploy_res.get("remote_id")
                 post_status = "in_sync" if dry_run else "reconciled"
                 detail = deploy_res.get("detail", "")
                 ok = deploy_res.get("ok", False)
 
                 if not dry_run and ok:
-                    # Re-verify sync status live
-                    sync_check = sync_transpiled_query(
-                        target=tgt,
-                        query=q_text,
-                        hunt_id=hunt_id,
-                        title=title,
-                        dry_run=False,
-                        deployer=deployer,
+                    sync_check = sync_query_snapshot(
+                        query, hunt_id, dry_run=False, deployer=deployer
                     )
                     post_status = sync_check.get("status", "in_sync")
                     if sync_check.get("ok"):
-                        detail = f"Successfully reconciled and verified in sync with {tgt}"
+                        detail = f"Successfully reconciled and verified in sync with {query.target}"
 
                 rec_outcome = {
-                    "file": q_file.name,
-                    "target": tgt,
-                    "remote_id": remote_id,
+                    "file": query.path.name,
+                    "target": query.target,
+                    "remote_id": deploy_res.get("remote_id"),
                     "previous_status": prev_status,
                     "status": post_status,
                     "ok": ok and (post_status in {"in_sync", "dry_run", "reconciled"}),
@@ -447,7 +419,7 @@ def reconcile_hunt_queries(
                             workspace=workspace,
                             hunt_id=hunt_id,
                             rec_result=rec_outcome,
-                            query_content=q_text,
+                            query_content=query.text,
                             actor=actor,
                         )
                     except Exception as exc:
@@ -1046,7 +1018,7 @@ def record_query_version(
         with conn:
             cur = conn.execute(
                 """
-                SELECT version, query_hash FROM query_versions
+                SELECT version, query_hash, remote_id, status FROM query_versions
                 WHERE hunt_id = ? AND target = ? AND file_name = ?
                 ORDER BY version DESC LIMIT 1
                 """,
@@ -1054,8 +1026,13 @@ def record_query_version(
             )
             row = cur.fetchone()
             if row:
-                latest_version, latest_hash = int(row[0]), row[1]
-                if latest_hash == q_hash:
+                version, latest_hash, latest_remote_id, latest_status = row
+                latest_version = int(version)
+                if (
+                    latest_hash == q_hash
+                    and latest_remote_id == remote_id
+                    and latest_status == "active"
+                ):
                     return latest_version
                 new_version = latest_version + 1
             else:

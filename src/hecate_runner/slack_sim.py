@@ -19,9 +19,9 @@ from rich.syntax import Syntax
 
 from hecate_runner.config import Settings
 from hecate_runner.rule_tuner import RuleTuner
+from hecate_runner.siem_deployment import deploy_queries_for_hunt
 from hecate_runner.slack_blocks import build_runner_status_card, build_slash_help_card
 from hecate_runner.slack_bot import (
-    deploy_queries_for_hunt,
     execute_adhoc_hunt,
     park_hunt,
     promote_hunt,
@@ -61,7 +61,9 @@ class SlackBotSimulator:
         elif action_id == "hecate_deploy_queries":
             is_dry_run = getattr(self.settings, "siem_deploy_dry_run", True)
             mode_str = "Simulated (Dry-Run)" if is_dry_run else "Live API Push"
-            deployments = deploy_queries_for_hunt(self.workspace, hunt_id, dry_run=is_dry_run)
+            deployments = deploy_queries_for_hunt(
+                self.workspace, hunt_id, dry_run=is_dry_run, deployed_by="slack-sim"
+            )
             if not deployments:
                 msg = f"⚠️ *No queries found for `{hunt_id}`* under `queries/{hunt_id}`."
                 return {"ok": False, "action": action_id, "message": msg, "deployments": []}
@@ -234,6 +236,7 @@ class SlackBotSimulator:
                 hunt_id,
                 dry_run=is_dry_run,
                 target=target,
+                deployed_by="slack-sim",
             )
             if not deployments:
                 msg = f"⚠️ *No queries found for `{hunt_id}`* under `queries/{hunt_id}`."
