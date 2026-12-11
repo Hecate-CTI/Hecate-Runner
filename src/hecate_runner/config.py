@@ -366,6 +366,31 @@ class Settings(BaseSettings):
         alias="HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE",
         description="Automatically reconcile drifted/missing SIEM queries without requiring manual analyst approval.",
     )
+    require_backtest: bool = Field(
+        default=False,
+        alias="HECATE_RUNNER_REQUIRE_BACKTEST",
+        description="Require a fresh clean historical backtest before allowing live SIEM query deployment.",
+    )
+    backtest_default_days: int = Field(
+        default=7,
+        ge=1,
+        le=90,
+        alias="HECATE_RUNNER_BACKTEST_DEFAULT_DAYS",
+        description="Default historical lookback window (days) for `hecate-runner backtest`.",
+    )
+    backtest_max_daily_hits: float = Field(
+        default=25.0,
+        ge=0.0,
+        alias="HECATE_RUNNER_BACKTEST_MAX_DAILY_HITS",
+        description="Maximum average hits per day allowed before a rule is marked noisy.",
+    )
+    backtest_max_age_days: int = Field(
+        default=7,
+        ge=1,
+        le=90,
+        alias="HECATE_RUNNER_BACKTEST_MAX_AGE_DAYS",
+        description="Maximum age (days) of a persisted backtest report before deploy gating treats it as stale.",
+    )
 
     # --- Live Adversary Emulation & Breach Simulation (BAS) -----------------
     bas_enabled: bool = Field(

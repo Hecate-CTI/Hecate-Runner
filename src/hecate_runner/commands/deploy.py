@@ -579,3 +579,160 @@ def sync_queries_cmd(
                         f"\n[bold cyan]── Sync Request: {res.get('target')} ({res.get('file')}) ──[/bold cyan]"
                     )
                     _print_jsonable(summary)
+
+
+def backtest_cmd(
+    hunt_id: Annotated[
+        str,
+        typer.Argument(help="Hunt ID (e.g. H-0042) or 'all' to backtest all hunts with queries."),
+    ],
+    days: Annotated[
+        int | None,
+        typer.Option("--days", "-d", min=1, max=90, help="Historical lookback window in days."),
+    ] = None,
+    max_daily_hits: Annotated[
+        float | None,
+        typer.Option(
+            "--max-daily-hits",
+            min=0.0,
+            help="Maximum average hits/day allowed before flagging a rule as noisy.",
+        ),
+    ] = None,
+    provider: Annotated[
+        str | None,
+        typer.Option(
+            "--provider",
+            "-p",
+            help="SIEM provider override (splunk, elastic, sentinel, crowdstrike, mock).",
+        ),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run/--live",
+            help="Validate query contracts only (--dry-run) or execute live read-only COUNT/sample backtests (--live).",
+        ),
+    ] = False,
+    format: Annotated[
+        str,
+        typer.Option("--format", "-f", help="Output format: table, json, or markdown."),
+    ] = "table",
+    output_json: Annotated[
+        Path | None,
+        typer.Option("--output-json", help="Optional path to write JSON backtest report(s)."),
+    ] = None,
+    output_markdown: Annotated[
+        Path | None,
+        typer.Option("--output-markdown", "-o", help="Optional path to write Markdown report."),
+    ] = None,
+    fail_on_noisy: Annotated[
+        bool,
+        typer.Option(
+            "--fail-on-noisy",
+            help="Exit with code 1 if any evaluated hunt exceeds max_daily_hits or errors.",
+        ),
+    ] = False,
+) -> None:
+    """Run bounded historical production dry-run backtests and noise-gate checks."""
+    from hecate_runner.backtest import backtest_hunt, render_backtest_markdown
+
+    settings = _get_settings()
+    queries_root = settings.hecate_workspace / "queries"
+    if not queries_root.exists():
+        console.print(f"[red]Queries root directory not found:[/red] {queries_root}")
+        raise typer.Exit(code=1)
+
+    if hunt_id.lower() == "all":
+        target_hunts = list_query_hunt_ids(queries_root)
+    else:
+        clean_id = _require_hunt_id(hunt_id)
+        target_hunts = [clean_id]
+
+    if not target_hunts:
+        console.print("[yellow]No hunts with queries found to backtest.[/yellow]")
+        return
+
+    reports = [
+        backtest_hunt(
+            hid,
+            settings.hecate_workspace,
+            settings=settings,
+            provider_name=provider,
+            days=days,
+            max_daily_hits=max_daily_hits,
+            dry_run=dry_run,
+            allow_mock=(provider or "").strip().lower() == "mock",
+        )
+        for hid in target_hunts
+    ]
+
+    if output_json is not None:
+        payload = reports[0].to_dict() if len(reports) == 1 else [r.to_dict() for r in reports]
+        output_json.parent.mkdir(parents=True, exist_ok=True)
+        output_json.write_text(
+            json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+
+    md = render_backtest_markdown(reports)
+    if output_markdown is not None:
+        output_markdown.parent.mkdir(parents=True, exist_ok=True)
+        output_markdown.write_text(md, encoding="utf-8")
+
+    fmt = format.strip().lower()
+    if fmt == "json":
+        payload = reports[0].to_dict() if len(reports) == 1 else [r.to_dict() for r in reports]
+        _print_jsonable(payload)
+    elif fmt == "markdown":
+        console.print(md)
+    else:
+        table = Table(
+            title="Production Dry-Run Backtest & Noise Gate",
+            show_header=True,
+            header_style="bold cyan",
+            box=box.ROUNDED,
+        )
+        table.add_column("Hunt ID", style="bold")
+        table.add_column("Provider")
+        table.add_column("Window", justify="right")
+        table.add_column("Queries", justify="right")
+        table.add_column("Total Hits", justify="right")
+        table.add_column("Max Hits/Day", justify="right")
+        table.add_column("Verdict")
+        table.add_column("Detail")
+
+        colors = {
+            "clean": "green",
+            "noisy": "yellow",
+            "dry_run": "cyan",
+            "no_queries": "dim",
+            "unconfigured": "magenta",
+            "error": "red",
+        }
+        for rep in reports:
+            color = colors.get(rep.verdict, "white")
+            table.add_row(
+                rep.hunt_id,
+                rep.provider,
+                f"{rep.window_days}d",
+                str(rep.queries_evaluated),
+                str(rep.total_hits),
+                str(rep.max_rule_daily_hit_rate),
+                f"[{color}]{rep.verdict}[/{color}]",
+                rep.detail,
+            )
+        console.print(table)
+
+        for rep in reports:
+            proposals = [(r.query_file, s) for r in rep.rules for s in r.exclusion_suggestions]
+            if proposals:
+                console.print(
+                    f"\n[bold yellow]Exclusion proposals for {rep.hunt_id}:[/bold yellow]"
+                )
+                for q_file, sug in proposals:
+                    console.print(
+                        f"  • {q_file}: {sug.field} != {sug.value!r} "
+                        f"({sug.sample_hits} hits, {sug.sample_share:.0%})"
+                    )
+
+    if fail_on_noisy and any(r.verdict in {"noisy", "error", "unconfigured"} for r in reports):
+        raise typer.Exit(code=1)

@@ -48,6 +48,7 @@ from hecate_runner.commands.bas import (
 )
 from hecate_runner.commands.daemon import daemon_cmd
 from hecate_runner.commands.deploy import (
+    backtest_cmd,
     decommission_queries_cmd,
     deploy_queries_cmd,
     hunt_lifecycle_cmd,
@@ -716,6 +717,7 @@ def publish_sync(
 
 
 # --- SIEM & Detection Deployment Commands -----------------------------------
+app.command("backtest")(backtest_cmd)
 app.command("deploy-queries")(deploy_queries_cmd)
 app.command("decommission-queries")(decommission_queries_cmd)
 app.command("undeploy-queries")(undeploy_queries_cmd)
