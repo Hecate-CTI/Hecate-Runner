@@ -304,3 +304,37 @@ class TestDaemonCommand:
         assert result.exit_code == 0
         # Sweep worker executed on its 0.1s interval while the 0.5s slow cycle ran
         assert sweep_count >= 2
+
+    def test_daemon_backs_off_on_llm_unhealthy_and_resets_probe(
+        self, cli_env: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        slept_durations: list[float] = []
+        reset_calls = 0
+
+        class FakeOrch:
+            def run_once(self, dry_run: bool = False) -> RunResult:
+                return RunResult(outcome="llm_unhealthy", detail="complex (anthropic): HTTP 401")
+
+        monkeypatch.setattr(
+            cli, "build_default_orchestrator", lambda s, **kwargs: FakeOrch()
+        )
+
+        def count_reset() -> None:
+            nonlocal reset_calls
+            reset_calls += 1
+
+        monkeypatch.setattr(
+            "hecate_runner.integration_checks.reset_llm_startup_probe",
+            count_reset,
+        )
+        monkeypatch.setattr(
+            "threading.Event.wait",
+            lambda self, timeout=None: (
+                slept_durations.append(timeout) if timeout is not None else None
+            ),
+        )
+
+        result = runner.invoke(app, ["daemon", "--max-cycles", "2", "--interval", "60"])
+        assert result.exit_code == 0
+        assert slept_durations == [900.0]
+        assert reset_calls == 1

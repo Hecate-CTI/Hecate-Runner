@@ -11,7 +11,9 @@ import logging
 import os
 import re
 import time
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -22,12 +24,226 @@ from hecate_runner.integration_health import protect_request_logs, record_health
 
 log = logging.getLogger(__name__)
 
+_LLM_CACHE_TTL_SEC = 3600
+_LLM_STARTUP_PROBED = False
 
-def check_integrations(settings: Settings, *, client: httpx.Client | None = None) -> dict[str, Any]:
-    protect_request_logs()
+
+def resolve_integration_env(settings: Settings) -> dict[str, str | None]:
+    """Load runtime env, respecting isolated service mode (PYTHON_DOTENV_DISABLED)."""
     env: dict[str, str | None] = dict(os.environ)
     if os.environ.get("HECATE_SERVICE_ISOLATED") != "1":
         env = {**dotenv_values(settings.hecate_workspace / ".env"), **dotenv_values(".env"), **env}
+    return env
+
+
+def _env_token(env: Mapping[str, str | None], *names: str) -> str:
+    return next((str(env[n]) for n in names if env.get(n)), "")
+
+
+def _normalize_llm_vendor(provider: str, model: str) -> tuple[str, str]:
+    """Resolve vendor and stripped model ID across direct and litellm backends."""
+    prov = (provider or "").strip().lower()
+    mod = (model or "").strip()
+    if prov == "litellm" and "/" in mod:
+        prefix, rest = mod.split("/", 1)
+        return prefix.strip().lower(), rest.strip()
+    return prov or "ollama", mod
+
+
+def configured_llm_tiers(
+    settings: Settings, env: Mapping[str, str | None] | None = None
+) -> list[tuple[str, str, str, str]]:
+    """Return unique configured LLM tiers as ``(tier, vendor, model, base_url)``."""
+    resolved = env if env is not None else resolve_integration_env(settings)
+    raw_tiers: list[tuple[str, str, str, str]] = [
+        (
+            "default",
+            settings.hecate_llm_provider or _env_token(resolved, "HECATE_LLM_PROVIDER") or "ollama",
+            settings.hecate_llm_model or _env_token(resolved, "HECATE_LLM_MODEL"),
+            _env_token(resolved, "OLLAMA_HOST"),
+        )
+    ]
+    for tier_name, p_attr, m_attr, b_attr, p_env, m_env, b_env in (
+        (
+            "simple",
+            "hecate_llm_simple_provider",
+            "hecate_llm_simple_model",
+            "hecate_llm_simple_base_url",
+            "HECATE_LLM_SIMPLE_PROVIDER",
+            "HECATE_LLM_SIMPLE_MODEL",
+            "HECATE_LLM_SIMPLE_BASE_URL",
+        ),
+        (
+            "complex",
+            "hecate_llm_complex_provider",
+            "hecate_llm_complex_model",
+            "hecate_llm_complex_base_url",
+            "HECATE_LLM_COMPLEX_PROVIDER",
+            "HECATE_LLM_COMPLEX_MODEL",
+            "HECATE_LLM_COMPLEX_BASE_URL",
+        ),
+    ):
+        prov = getattr(settings, p_attr, None) or _env_token(resolved, p_env)
+        mod = getattr(settings, m_attr, None) or _env_token(resolved, m_env)
+        base = getattr(settings, b_attr, None) or _env_token(resolved, b_env)
+        if prov or mod:
+            raw_tiers.append((tier_name, prov or raw_tiers[0][1], mod, base))
+
+    deduped: list[tuple[str, str, str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for tier_name, prov, mod, base in raw_tiers:
+        vendor, clean_mod = _normalize_llm_vendor(prov, mod)
+        eff_base = base or (_env_token(resolved, "OLLAMA_HOST") if vendor == "ollama" else "")
+        sig = (vendor, clean_mod, eff_base.rstrip("/"))
+        if sig in seen:
+            continue
+        seen.add(sig)
+        deduped.append((tier_name, vendor, clean_mod, eff_base))
+    return deduped
+
+
+def find_missing_llm_credentials(settings: Settings) -> str | None:
+    """Offline check for missing API keys on configured remote LLM tiers."""
+    env = resolve_integration_env(settings)
+    for tier_name, vendor, _model, _base in configured_llm_tiers(settings, env):
+        if vendor == "anthropic" and not _env_token(env, "ANTHROPIC_API_KEY"):
+            return f"{tier_name} (anthropic): missing ANTHROPIC_API_KEY"
+        if vendor == "openai" and not _env_token(env, "OPENAI_API_KEY"):
+            return f"{tier_name} (openai): missing OPENAI_API_KEY"
+    return None
+
+
+def _probe_single_llm_tier(
+    client: httpx.Client,
+    env: Mapping[str, str | None],
+    tier_name: str,
+    vendor: str,
+    model: str,
+    base_url: str,
+) -> tuple[bool, str, bool]:
+    """Execute one read-only LLM endpoint check without logging credentials."""
+    if vendor == "ollama":
+        url = (base_url or _env_token(env, "OLLAMA_HOST") or "http://localhost:11434").rstrip("/") + "/api/tags"
+        r = client.get(url, headers={"Accept": "application/json"})
+        r.raise_for_status()
+        models = [m.get("name") for m in r.json().get("models", [])]
+        if not models or (model and model not in models):
+            return False, f"{tier_name} (ollama): configured model unavailable", True
+        return True, "read-only endpoint confirmed", True
+    if vendor == "openai":
+        key = _env_token(env, "OPENAI_API_KEY")
+        if not key:
+            return False, f"{tier_name} (openai): missing OPENAI_API_KEY", False
+        r = client.get(
+            "https://api.openai.com/v1/models",
+            headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+        )
+        r.raise_for_status()
+        return True, "read-only endpoint confirmed", True
+    if vendor == "anthropic":
+        key = _env_token(env, "ANTHROPIC_API_KEY")
+        if not key:
+            return False, f"{tier_name} (anthropic): missing ANTHROPIC_API_KEY", False
+        r = client.get(
+            "https://api.anthropic.com/v1/models",
+            headers={
+                "x-api-key": key,
+                "anthropic-version": "2023-06-01",
+                "Accept": "application/json",
+            },
+        )
+        r.raise_for_status()
+        return True, "read-only endpoint confirmed", True
+    return False, f"{tier_name} ({vendor}): no confirmed read-only probe", True
+
+
+def verify_llm_health(
+    settings: Settings,
+    *,
+    client: httpx.Client | None = None,
+    env: Mapping[str, str | None] | None = None,
+) -> dict[str, Any]:
+    """Probe all configured LLM tiers and persist consolidated ``llm`` health."""
+    protect_request_logs()
+    resolved = env if env is not None else resolve_integration_env(settings)
+    tiers = configured_llm_tiers(settings, resolved)
+    own = client is None
+    c = client or httpx.Client(timeout=8, follow_redirects=True)
+    failures: list[str] = []
+    any_enabled = False
+    try:
+        for tier_name, vendor, model, base_url in tiers:
+            try:
+                ok, detail, enabled = _probe_single_llm_tier(
+                    c, resolved, tier_name, vendor, model, base_url
+                )
+            except httpx.HTTPStatusError as exc:
+                ok, enabled = False, True
+                detail = f"{tier_name} ({vendor}): HTTP {exc.response.status_code}"
+            except httpx.TimeoutException:
+                ok, enabled = False, True
+                detail = f"{tier_name} ({vendor}): Timeout"
+            except Exception as exc:
+                ok, enabled = False, True
+                detail = f"{tier_name} ({vendor}): {type(exc).__name__}"
+            any_enabled = any_enabled or enabled
+            if not ok:
+                failures.append(detail)
+    finally:
+        if own:
+            c.close()
+    if failures:
+        return record_health(
+            settings.hecate_workspace,
+            "llm",
+            False,
+            "; ".join(failures),
+            enabled=any_enabled,
+        )
+    return record_health(
+        settings.hecate_workspace,
+        "llm",
+        True,
+        "read-only endpoint confirmed",
+        enabled=any_enabled,
+    )
+
+
+def cached_llm_health_failure(
+    settings: Settings, *, max_age_sec: int = _LLM_CACHE_TTL_SEC
+) -> str | None:
+    """Return cached LLM health failure detail if fresh and workspace ``.env`` has not changed."""
+    health_path = settings.hecate_workspace / ".hecate" / "integrations" / "llm.json"
+    if not health_path.is_file():
+        return None
+    try:
+        data = json.loads(health_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not data.get("enabled") or data.get("healthy", True):
+        return None
+    checked_raw = str(data.get("checked_at") or "").strip()
+    if checked_raw:
+        try:
+            checked_at = datetime.fromisoformat(checked_raw)
+            if checked_at.tzinfo is None:
+                checked_at = checked_at.replace(tzinfo=UTC)
+            age = (datetime.now(UTC) - checked_at).total_seconds()
+            if age > max_age_sec:
+                return None
+            # Invalidate stale cached failures whenever an operator edits .env.
+            if os.environ.get("HECATE_SERVICE_ISOLATED") != "1":
+                env_file = settings.hecate_workspace / ".env"
+                if env_file.is_file() and env_file.stat().st_mtime > checked_at.timestamp():
+                    return None
+        except (OSError, ValueError):
+            pass
+    return str(data.get("detail") or "LLM integration health check failed")
+
+
+def check_integrations(settings: Settings, *, client: httpx.Client | None = None) -> dict[str, Any]:
+    protect_request_logs()
+    env = resolve_integration_env(settings)
     active = set(
         settings.cti_multi_provider_names
         if settings.cti_provider == "multi"
@@ -57,37 +273,9 @@ def check_integrations(settings: Settings, *, client: httpx.Client | None = None
     def token(*names: str) -> str:
         return next((str(env[n]) for n in names if env.get(n)), "")
 
-    llm_provider = settings.hecate_llm_provider or token("HECATE_LLM_PROVIDER") or "ollama"
-    llm_model = settings.hecate_llm_model or token("HECATE_LLM_MODEL")
-    add(
-        "llm",
-        (token("OLLAMA_HOST") or "http://localhost:11434").rstrip("/") + "/api/tags",
-        enabled=llm_provider == "ollama",
-    )
-    if llm_provider != "ollama":
-        if llm_provider == "openai":
-            key = token("OPENAI_API_KEY")
-            add(
-                "llm",
-                "https://api.openai.com/v1/models",
-                enabled=bool(key),
-                key="Bearer " + key,
-                header="Authorization",
-            )
-        elif llm_provider == "anthropic":
-            key = token("ANTHROPIC_API_KEY")
-            add(
-                "llm",
-                "https://api.anthropic.com/v1/models",
-                enabled=bool(key),
-                key=key,
-                header="x-api-key",
-            )
-        else:
-            add("llm", "", enabled=True)
-    if probes["llm"][2].endswith(":11434"):
-        p = probes["llm"]
-        probes["llm"] = (p[0], p[1], p[2] + "/api/tags", p[3], p[4])
+    from hecate_agent.integration_registry import require_integration
+
+    require_integration("llm")
     tavily = token("TAVILY_API_KEY")
     add(
         "tavily",
@@ -332,8 +520,6 @@ def check_integrations(settings: Settings, *, client: httpx.Client | None = None
                 from hecate_runner.cti.cisa_advisories import BROWSER_UA
 
                 headers["User-Agent"] = BROWSER_UA
-            if name == "llm" and llm_provider == "anthropic":
-                headers["anthropic-version"] = "2023-06-01"
             for attempt in range(2 if name == "crtsh" else 1):
                 try:
                     r = (
@@ -364,10 +550,6 @@ def check_integrations(settings: Settings, *, client: httpx.Client | None = None
                     for permission in ("perm_add", "perm_modify")
                 ):
                     raise ValueError("writer permissions unavailable")
-            if name == "llm" and llm_provider == "ollama":
-                models = [m.get("name") for m in r.json().get("models", [])]
-                if not models or (llm_model and llm_model not in models):
-                    raise ValueError("configured model unavailable")
             if name in {"rss", "cisa_narrative", "dfir_report", "cloud_threat"}:
                 import feedparser
 
@@ -455,6 +637,7 @@ def check_integrations(settings: Settings, *, client: httpx.Client | None = None
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = dict(pool.map(run, probes.items()))
+    results["llm"] = verify_llm_health(settings, client=client, env=env)
     certstream_enabled = "certstream" in active
     if client is not None:
         results["certstream"] = record_health(
@@ -576,10 +759,23 @@ def maybe_check_integrations(settings: Settings) -> None:
 _refresh_thread = None
 
 
+def reset_llm_startup_probe() -> None:
+    """Allow the next ``start_health_refresh`` call to re-verify LLM health immediately."""
+    global _LLM_STARTUP_PROBED
+    _LLM_STARTUP_PROBED = False
+
+
 def start_health_refresh(settings: Settings) -> None:
-    """Refresh off the polling path so slow services cannot delay hunt intake."""
-    global _refresh_thread
+    """Refresh off the polling path, verifying LLM tier health immediately on startup."""
+    global _LLM_STARTUP_PROBED, _refresh_thread
     from threading import Thread
+
+    if not _LLM_STARTUP_PROBED:
+        _LLM_STARTUP_PROBED = True
+        try:
+            verify_llm_health(settings)
+        except Exception as exc:
+            log.debug("Startup LLM health check failed: %s", exc)
 
     stamp = settings.hecate_workspace / ".hecate" / "integrations" / "last-refresh"
     if _refresh_thread is not None and _refresh_thread.is_alive():

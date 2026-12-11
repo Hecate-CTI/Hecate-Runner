@@ -17,7 +17,7 @@ from hecate_agent.core.sigma_semantics import repair_sigma_semantics, semantic_p
 from hecate_runner.context_metrics import log_payload_metrics
 from hecate_runner.cti import CTIItem
 from hecate_runner.cti.reference_rules import reference_candidates
-from hecate_runner.hecate_client import HecateError
+from hecate_runner.hecate_client import HecateError, is_llm_upstream_error
 from hecate_runner.hunt_writer import DraftHuntRequest, render_draft
 from hecate_runner.native_queries import transpile_and_write_native
 from hecate_runner.orchestrator_derivations import _RULE_IOC_RE
@@ -460,6 +460,7 @@ class OrchestratorRulesMixin:
         """Draft Sigma rules for the hunt and rewrite the draft to include them."""
         import json
 
+        self._sigma_upstream_error = None
         techniques = list(req.hypothesis.techniques)
         indicators = dict(item.metadata.get("indicators") or {})
         from hecate_agent.core.provenance import mark_placeholders, mark_source_pages
@@ -560,6 +561,8 @@ class OrchestratorRulesMixin:
                 if not result.success or not result.rules:
                     measured.set_status("partial")
         except HecateError as exc:
+            if is_llm_upstream_error(str(exc)):
+                self._sigma_upstream_error = str(exc)
             self.trail.step(
                 "sigma",
                 "no rules after %.0fs: %s",
@@ -604,6 +607,19 @@ class OrchestratorRulesMixin:
         self._log_rule_review(result.rules or [], result.review_gaps)
 
         if not result.success or not result.rules:
+            upstream_reasons = [
+                reason
+                for reason in [result.error or "", *result.rejected]
+                if is_llm_upstream_error(reason)
+            ]
+            if upstream_reasons:
+                self._sigma_upstream_error = upstream_reasons[0]
+                log.warning(
+                    "Sigma drafting hit upstream LLM error for %s (%s); aborting draft persistence.",
+                    req.hunt_id,
+                    upstream_reasons[0],
+                )
+                return
             log.warning(
                 "Sigma drafting produced no usable rules for %s (%s); draft keeps its placeholder query section.",
                 req.hunt_id,
