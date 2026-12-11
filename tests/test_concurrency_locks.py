@@ -234,10 +234,9 @@ def test_siem_mutate_lock_serializes_live_operations_and_allows_reentrant_decomm
     monkeypatch.setattr(
         "hecate_runner.siem_targets.target_has_credentials", lambda *_a, **_kw: True
     )
-    monkeypatch.setattr("hecate_runner.slack_bot.target_has_credentials", lambda *_a, **_kw: True)
     monkeypatch.setattr("hecate_runner.siem_drift.target_has_credentials", lambda *_a, **_kw: True)
     monkeypatch.setattr(
-        "hecate_runner.slack_bot.should_filter_wildcard_targets", lambda **_kw: False
+        "hecate_runner.siem_targets.should_filter_wildcard_targets", lambda **_kw: False
     )
     monkeypatch.setattr(
         "hecate_runner.siem_drift.should_filter_wildcard_targets", lambda **_kw: False

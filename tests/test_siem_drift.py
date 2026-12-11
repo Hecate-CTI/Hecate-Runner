@@ -245,7 +245,17 @@ def test_reconcile_hunt_queries_dry_run(mock_workspace: Path):
         assert r["target"] in {"splunk_spl", "sentinel_kql"}
 
 
-def test_reconcile_all_drifted_queries_mocked(mock_workspace: Path):
+def test_reconcile_all_drifted_queries_mocked(
+    mock_workspace: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(
+        "hecate_agent.api.sync_transpiled_query",
+        lambda **kwargs: (
+            {"ok": False, "status": "drift_detected"}
+            if kwargs["target"] == "splunk_spl"
+            else {"ok": True, "status": "dry_run"}
+        ),
+    )
     with mock.patch("hecate_runner.siem_drift.sync_queries_for_hunt") as mock_sync:
         mock_sync.return_value = [
             {
@@ -1114,12 +1124,6 @@ def test_reconcile_hunt_queries_deployer_reuse(
         lambda **kwargs: sync_calls.append(kwargs) or {"ok": True, "status": "in_sync"},
     )
     monkeypatch.setattr(
-        "hecate_runner.siem_drift.sync_queries_for_hunt",
-        lambda *args, **kwargs: [
-            {"file": "process__chmod.spl", "target": "splunk_spl", "status": "drifted", "ok": False}
-        ],
-    )
-    monkeypatch.setattr(
         "hecate_runner.siem_drift.get_hunt_lifecycle",
         lambda workspace, hunt_id: {"status": "active", "is_retired": False, "path": None},
     )
@@ -1130,10 +1134,51 @@ def test_reconcile_hunt_queries_deployer_reuse(
     assert len(results) == 1
     assert len(deploy_calls) == 1
     assert deploy_calls[0].get("deployer") is fake_deployer
-    assert len(sync_calls) == 1
-    assert sync_calls[0].get("deployer") is fake_deployer
+    assert len(sync_calls) == 2
+    assert all(call.get("deployer") is fake_deployer for call in sync_calls)
     assert fake_deployer.entered == 1
     assert fake_deployer.exited == 1
+
+
+def test_reconcile_reuses_checked_snapshot_after_workspace_edit(
+    mock_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hecate_runner.siem_drift import get_drift_history, get_query_versions
+
+    query_file = mock_workspace / "queries" / "H-0007" / "process__chmod.spl"
+    original = query_file.read_text(encoding="utf-8")
+    edited = 'Image="*/updated"'
+    calls: list[tuple[str, str]] = []
+
+    def sync(*, query: str, **_kwargs: object) -> dict[str, object]:
+        calls.append(("sync", query))
+        if len(calls) == 1:
+            query_file.write_text(edited, encoding="utf-8")
+            query_file.with_name("new.spl").write_text("search index=new", encoding="utf-8")
+            return {"ok": False, "status": "drift_detected"}
+        return {"ok": True, "status": "in_sync"}
+
+    def deploy(*, query: str, **_kwargs: object) -> dict[str, object]:
+        calls.append(("deploy", query))
+        return {"ok": True, "status": "deployed", "remote_id": "saved-search"}
+
+    monkeypatch.setattr("hecate_agent.api.sync_transpiled_query", sync)
+    monkeypatch.setattr("hecate_agent.api.deploy_transpiled_query", deploy)
+
+    (result,) = reconcile_hunt_queries(
+        mock_workspace, "H-0007", target="splunk_spl", dry_run=False, actor="analyst"
+    )
+
+    assert result["ok"] is True
+    assert result["previous_status"] == "drift_detected"
+    assert calls == [("sync", original), ("deploy", original), ("sync", original)]
+    assert query_file.read_text(encoding="utf-8") == edited
+    (event,) = get_drift_history(mock_workspace, hunt_id="H-0007")
+    assert event["local_query"] == original
+    (version,) = get_query_versions(mock_workspace, hunt_id="H-0007")
+    assert version["query_content"] == original
+    assert version["deployed_by"] == "analyst"
 
 
 def test_audit_workspace_splits_planning_hunts_from_missing_remote(

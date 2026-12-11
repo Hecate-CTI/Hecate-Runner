@@ -23,10 +23,14 @@ from typing import Any
 
 from hecate_runner.config import Settings
 from hecate_runner.deploy_safety import DeployBlockedError
-from hecate_runner.siem_targets import (
-    QUERY_TARGET_BY_SUFFIX,
-    should_filter_wildcard_targets,
-    target_has_credentials,
+from hecate_runner.siem_deployment import (
+    deploy_queries_for_hunt as deploy_queries_for_hunt,
+)
+from hecate_runner.siem_deployment import (
+    sync_queries_for_hunt as sync_queries_for_hunt,
+)
+from hecate_runner.siem_deployment import (
+    undeploy_queries_for_hunt as undeploy_queries_for_hunt,
 )
 from hecate_runner.slack_auth import SlackAction, SlackAuthorizer
 from hecate_runner.slack_blocks import (
@@ -39,7 +43,6 @@ from hecate_runner.slack_blocks import (
 )
 from hecate_runner.workspace_paths import (
     is_valid_hunt_id,
-    query_directory,
     read_artifact,
     workspace_path,
     write_artifact,
@@ -127,204 +130,6 @@ def extract_tuning_instruction(text: str) -> str | None:
             return cleaned
 
     return None
-
-
-def _load_workspace_dotenv(workspace: Path) -> None:
-    try:
-        from dotenv import load_dotenv
-
-        load_dotenv(override=False)
-        load_dotenv(workspace / ".env", override=False)
-    except ImportError:
-        pass
-
-
-def _iter_hunt_query_files(
-    workspace: Path,
-    hunt_id: str,
-    *,
-    dry_run: bool,
-    target: str | None,
-    role: str,
-) -> list[tuple[Path, str, str, str]]:
-    """Resolve safe query files for ``hunt_id``, skipping unconfigured live wildcard targets."""
-    _load_workspace_dotenv(workspace)
-    query_dir = query_directory(Path(workspace), hunt_id)
-
-    if not query_dir.exists() or query_dir.is_symlink() or not query_dir.is_dir():
-        log.warning("Query directory not found or unsafe for %s at %s", hunt_id, query_dir)
-        return []
-
-    expected_root = workspace_path(Path(workspace), "queries").resolve()
-    if not query_dir.resolve().is_relative_to(expected_root):
-        raise ValueError(f"Query directory escapes queries root: {query_dir}")
-
-    entries: list[tuple[Path, str, str, str]] = []
-    filter_configured = not dry_run and target is None and should_filter_wildcard_targets(role=role)
-    for q_file in sorted(query_dir.iterdir()):
-        if q_file.is_symlink():
-            raise ValueError(f"Refusing symlinked query file: {q_file}")
-        if not q_file.is_file():
-            continue
-        tgt = QUERY_TARGET_BY_SUFFIX.get(q_file.suffix.lower())
-        if not tgt:
-            continue
-        if target and target.lower() != tgt.lower():
-            continue
-        if filter_configured and not target_has_credentials(tgt, role=role):
-            continue
-
-        q_text = read_artifact(q_file, workspace).strip()
-        title = q_file.stem.replace("__", " - ").replace("_", " ").title()
-        entries.append((q_file, tgt, title, q_text))
-
-    return entries
-
-
-def deploy_queries_for_hunt(
-    workspace: Path,
-    hunt_id: str,
-    dry_run: bool = True,
-    target: str | None = None,
-) -> list[dict[str, Any]]:
-    """Deploy or simulate deployment of hunt queries to target SIEM/EDR platforms."""
-    if not dry_run:
-        from hecate_runner.deploy_safety import assert_live_deploy_allowed
-
-        assert_live_deploy_allowed(Path(workspace), hunt_id)
-
-    entries = _iter_hunt_query_files(
-        workspace, hunt_id, dry_run=dry_run, target=target, role="write"
-    )
-    if not entries:
-        return []
-
-    from hecate_agent.api import deploy_transpiled_query, get_query_deployer
-
-    from hecate_runner.work_locks import siem_mutate_lock
-
-    results: list[dict[str, Any]] = []
-    with siem_mutate_lock(Path(workspace), dry_run=dry_run), get_query_deployer() as deployer:
-        for q_file, tgt, title, q_text in entries:
-            res = deploy_transpiled_query(
-                target=tgt,
-                query=q_text,
-                hunt_id=hunt_id,
-                title=title,
-                dry_run=dry_run,
-                deployer=deployer,
-            )
-            results.append(
-                {
-                    "file": q_file.name,
-                    "target": tgt,
-                    "status": res.get("status"),
-                    "ok": res.get("ok", False),
-                    "remote_id": res.get("remote_id"),
-                    "detail": res.get("detail", ""),
-                    "request_summary": res.get("request_summary", {}),
-                }
-            )
-
-    return results
-
-
-def undeploy_queries_for_hunt(
-    workspace: Path,
-    hunt_id: str,
-    dry_run: bool = True,
-    target: str | None = None,
-) -> list[dict[str, Any]]:
-    """Undeploy or simulate teardown of hunt queries from target SIEM/EDR platforms."""
-    entries = _iter_hunt_query_files(
-        workspace, hunt_id, dry_run=dry_run, target=target, role="write"
-    )
-    if not entries:
-        return []
-
-    from hecate_agent.api import get_query_deployer, undeploy_transpiled_query
-
-    from hecate_runner.work_locks import siem_mutate_lock
-
-    results: list[dict[str, Any]] = []
-    with siem_mutate_lock(Path(workspace), dry_run=dry_run):
-        with get_query_deployer() as deployer:
-            for q_file, tgt, title, q_text in entries:
-                res = undeploy_transpiled_query(
-                    target=tgt,
-                    hunt_id=hunt_id,
-                    title=title,
-                    query=q_text,
-                    dry_run=dry_run,
-                    deployer=deployer,
-                )
-                results.append(
-                    {
-                        "file": q_file.name,
-                        "target": tgt,
-                        "status": res.get("status"),
-                        "ok": res.get("ok", False),
-                        "remote_id": res.get("remote_id"),
-                        "detail": res.get("detail", ""),
-                        "request_summary": res.get("request_summary", {}),
-                    }
-                )
-
-        # Live undeploy does not touch local query files; drop the hunt's watermark so
-        # audit-siem cannot reuse a stale in_sync cache for remotes that are now gone.
-        if not dry_run and any(r.get("ok") for r in results):
-            try:
-                from hecate_runner.siem_drift import invalidate_hunt_drift_watermark
-
-                invalidate_hunt_drift_watermark(workspace, hunt_id)
-            except Exception as exc:
-                log.warning("Could not invalidate drift watermark for %s: %s", hunt_id, exc)
-
-    return results
-
-
-def sync_queries_for_hunt(
-    workspace: Path,
-    hunt_id: str,
-    dry_run: bool = True,
-    target: str | None = None,
-) -> list[dict[str, Any]]:
-    """Verify synchronization and detect drift for hunt queries against target SIEM/EDR."""
-    entries = _iter_hunt_query_files(
-        workspace, hunt_id, dry_run=dry_run, target=target, role="read"
-    )
-    if not entries:
-        return []
-
-    from hecate_agent.api import get_query_deployer, sync_transpiled_query
-
-    results: list[dict[str, Any]] = []
-    with get_query_deployer() as deployer:
-        for q_file, tgt, title, q_text in entries:
-            res = sync_transpiled_query(
-                target=tgt,
-                query=q_text,
-                hunt_id=hunt_id,
-                title=title,
-                dry_run=dry_run,
-                deployer=deployer,
-            )
-            results.append(
-                {
-                    "file": q_file.name,
-                    "target": tgt,
-                    "status": res.get("status"),
-                    "ok": res.get("ok", False),
-                    "remote_id": res.get("remote_id"),
-                    "detail": res.get("detail", ""),
-                    "local_query": res.get("local_query", ""),
-                    "remote_query": res.get("remote_query"),
-                    "drift_diff": res.get("drift_diff"),
-                    "request_summary": res.get("request_summary", {}),
-                }
-            )
-
-    return results
 
 
 def promote_hunt(workspace: Path, hunt_id: str) -> dict[str, Any]:
@@ -924,6 +729,7 @@ class SlackBotService:
                     self.settings.hecate_workspace,
                     hunt_id,
                     dry_run=is_dry_run,
+                    deployed_by=f"slack:{actor}",
                 )
                 if not deployments:
                     say(
@@ -940,7 +746,8 @@ class SlackBotService:
                     target = d.get("target")
                     status = d.get("status")
                     rem_id = f" (`{d.get('remote_id')}`)" if d.get("remote_id") else ""
-                    rows.append(f"{status_icon} *{target}:* `{status}`{rem_id}")
+                    warning = f" ⚠️ {d['audit_warning']}" if d.get("audit_warning") else ""
+                    rows.append(f"{status_icon} *{target}:* `{status}`{rem_id}{warning}")
                 say(
                     text=(
                         f"🔍 *SIEM & EDR Query Deployment for `{hunt_id}`*\n"
@@ -1719,6 +1526,7 @@ class SlackBotService:
                         hunt_id,
                         dry_run=is_dry_run,
                         target=target,
+                        deployed_by=f"slack:{user_id}",
                     )
                     if not deployments:
                         respond(
@@ -1731,7 +1539,8 @@ class SlackBotService:
                         tgt = d.get("target")
                         st = d.get("status")
                         rem_id = f" (`{d.get('remote_id')}`)" if d.get("remote_id") else ""
-                        rows.append(f"{icon} *{tgt}:* `{st}`{rem_id}")
+                        warning = f" ⚠️ {d['audit_warning']}" if d.get("audit_warning") else ""
+                        rows.append(f"{icon} *{tgt}:* `{st}`{rem_id}{warning}")
                     respond(
                         text=(
                             f"🔍 *SIEM & EDR Query Deployment for `{hunt_id}`*\n"

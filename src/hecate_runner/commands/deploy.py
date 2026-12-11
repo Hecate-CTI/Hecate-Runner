@@ -16,8 +16,8 @@ from rich.table import Table
 
 from hecate_runner.config import Settings
 from hecate_runner.lifecycle import get_hunt_lifecycle, set_hunt_lifecycle
-from hecate_runner.siem_drift import decommission_hunt_queries, record_query_version
-from hecate_runner.slack_bot import deploy_queries_for_hunt, sync_queries_for_hunt
+from hecate_runner.siem_deployment import deploy_queries_for_hunt, sync_queries_for_hunt
+from hecate_runner.siem_drift import decommission_hunt_queries
 from hecate_runner.workspace_paths import list_query_hunt_ids, normalize_hunt_id, query_directory
 
 log = logging.getLogger(__name__)
@@ -140,6 +140,7 @@ def deploy_queries_cmd(
                 h_id,
                 dry_run=dry_run,
                 target=target,
+                deployed_by="cli",
             )
         except DeployBlockedError as exc:
             console.print(f"[red]Live deploy blocked for {h_id}:[/red] {'; '.join(exc.reasons)}")
@@ -158,19 +159,6 @@ def deploy_queries_cmd(
             )
             if res.get("ok"):
                 total_deployed += 1
-                if not dry_run:
-                    q_file = settings.hecate_workspace / "queries" / h_id / str(res.get("file", ""))
-                    q_content = q_file.read_text(encoding="utf-8") if q_file.exists() else ""
-                    if q_content:
-                        record_query_version(
-                            settings.hecate_workspace,
-                            hunt_id=h_id,
-                            target=str(res.get("target", "")),
-                            file_name=str(res.get("file", "")),
-                            query_content=q_content,
-                            remote_id=str(res.get("remote_id") or ""),
-                            deployed_by="cli",
-                        )
 
     console.print(table)
     mode_str = "simulated (dry-run)" if dry_run else "live"
