@@ -23,7 +23,7 @@ from hecate_runner.bas.approved import (
 from hecate_runner.bas.rule_selection import is_incremental_stub
 from hecate_runner.continuous_replay import evaluate_hunt_replay
 from hecate_runner.lifecycle import parse_hunt_frontmatter
-from hecate_runner.siem_drift import get_tracked_query_statuses
+from hecate_runner.siem_history import get_tracked_query_statuses
 from hecate_runner.siem_targets import QUERY_TARGET_BY_SUFFIX
 from hecate_runner.workspace_paths import (
     is_valid_hunt_id,

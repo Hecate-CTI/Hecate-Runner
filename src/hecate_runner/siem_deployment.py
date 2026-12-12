@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from hecate_runner import deploy_safety, siem_targets
+from hecate_runner import deploy_safety, siem_history, siem_targets
 from hecate_runner.work_locks import siem_mutate_lock
 from hecate_runner.workspace_paths import (
     normalize_hunt_id,
@@ -137,10 +137,8 @@ def _record_deployed_query(
     deployed_by: str,
     result: dict[str, Any],
 ) -> None:
-    from hecate_runner.siem_drift import record_query_version
-
     try:
-        result["query_version"] = record_query_version(
+        result["query_version"] = siem_history.record_query_version(
             workspace,
             hunt_id=normalize_hunt_id(hunt_id),
             target=result["target"],
@@ -192,9 +190,7 @@ def undeploy_queries_for_hunt(
         # audit-siem cannot reuse a stale in_sync cache for remotes that are now gone.
         if not dry_run and any(r.get("ok") for r in results):
             try:
-                from hecate_runner.siem_drift import invalidate_hunt_drift_watermark
-
-                invalidate_hunt_drift_watermark(workspace, hunt_id)
+                siem_history.invalidate_hunt_drift_watermark(workspace, hunt_id)
             except Exception as exc:
                 log.warning("Could not invalidate drift watermark for %s: %s", hunt_id, exc)
 

@@ -14,7 +14,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from hecate_runner import drift_alerts, notifications, siem_drift
+from hecate_runner import drift_alerts, notifications, siem_drift, siem_history
 from hecate_runner.config import Settings
 from hecate_runner.workspace_paths import normalize_hunt_id, query_directory
 
@@ -362,7 +362,7 @@ def drift_history_cmd(
         console.print(f"[red]Invalid --limit:[/red] {limit} (must be >= 0).")
         raise typer.Exit(code=1)
 
-    events = siem_drift.get_drift_history(
+    events = siem_history.get_drift_history(
         settings.hecate_workspace, hunt_id=clean_hunt, target=target, limit=limit
     )
     if not events:
@@ -432,8 +432,8 @@ def siem_status_cmd(
         console.print(f"[red]Invalid --days:[/red] {days} (must be >= 1).")
         raise typer.Exit(code=1)
 
-    metrics = siem_drift.get_siem_drift_metrics(settings.hecate_workspace, days=days)
-    history = siem_drift.get_drift_history(settings.hecate_workspace, limit=5)
+    metrics = siem_history.get_siem_drift_metrics(settings.hecate_workspace, days=days)
+    history = siem_history.get_drift_history(settings.hecate_workspace, limit=5)
 
     health_pct = metrics.get("sync_health_pct", 100.0)
     in_sync = metrics.get("in_sync_count", 0)
@@ -524,7 +524,7 @@ def query_versions_cmd(
         console.print(f"[red]Invalid --limit:[/red] {limit} (must be >= 0).")
         raise typer.Exit(code=1)
 
-    versions = siem_drift.get_query_versions(
+    versions = siem_history.get_query_versions(
         settings.hecate_workspace, hunt_id=clean_hunt, target=target, limit=limit
     )
     if not versions:

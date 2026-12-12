@@ -83,7 +83,7 @@ def test_reporting_a_version_write_failure_preserves_remote_success(
     def unavailable(*_args: object, **_kwargs: object) -> int:
         raise OSError("database unavailable")
 
-    monkeypatch.setattr("hecate_runner.siem_drift.record_query_version", unavailable)
+    monkeypatch.setattr("hecate_runner.siem_history.record_query_version", unavailable)
     monkeypatch.setattr(
         "hecate_agent.api.deploy_transpiled_query",
         lambda **_kwargs: {"ok": True, "status": "deployed", "remote_id": "search-1"},
