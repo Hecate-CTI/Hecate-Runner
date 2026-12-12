@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -15,6 +16,10 @@ from hecate_runner.cti.github_delta import GitHubDeltaProvider
 from hecate_runner.integration_health import record_health
 
 BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36"
+_ICS_ADVISORY_PATH_RE = re.compile(
+    r"^https://www\.cisa\.gov/news-events/ics-(?:medical-)?advisories/",
+    re.IGNORECASE,
+)
 
 
 class CisaAdvisoryProvider(GitHubDeltaProvider):
@@ -43,13 +48,18 @@ class CisaAdvisoryProvider(GitHubDeltaProvider):
                 )
                 r.raise_for_status()
                 feed = feedparser.parse(r.text)
-                entries = [
+                valid_entries = [
                     dict(e)
                     for e in feed.entries
                     if str(e.get("link", "")).startswith("https://www.cisa.gov/")
                 ]
-                if not entries:
+                if not valid_entries:
                     raise ValueError("CISA feed returned no valid advisory entries")
+                entries = [
+                    e
+                    for e in valid_entries
+                    if not _ICS_ADVISORY_PATH_RE.search(str(e.get("link", "")))
+                ]
                 for entry in entries:
                     entry["_hecate_id"] = (
                         entry["link"]

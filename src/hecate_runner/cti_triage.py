@@ -259,12 +259,16 @@ def _has_non_cve_indicators(item: CTIItem) -> bool:
 
 
 _KEV_CATALOG_ADDITION_RE = re.compile(
-    r"^(?:CISA\s+)?Adds\b.{0,80}\bKnown Exploited Vulnerabilities\b",
+    r"^(?:CISA\s+)?Adds\b.{0,80}\bKnown Exploited Vulnerabilit(?:y|ies)\b",
     re.IGNORECASE,
 )
 _ACTIVE_EXPLOITATION_RE = re.compile(
     r"\b(?:actively\s+exploited|exploited\s+in\s+the\s+wild|in-the-wild\s+exploitation|"
     r"post-exploitation|lateral\s+movement|persistence|webshell|reverse\s+shell)\b",
+    re.IGNORECASE,
+)
+_CISA_ICS_ADVISORY_URL_RE = re.compile(
+    r"cisa\.gov/news-events/ics-(?:medical-)?advisories/",
     re.IGNORECASE,
 )
 
@@ -283,7 +287,18 @@ def _is_vendor_vulnerability_bulletin(item: CTIItem) -> bool:
     return "aws.amazon.com/security/security-bulletins" in (item.content or "").lower()
 
 
-def _bulletin_lacks_adversary_behavior(item: CTIItem) -> bool:
+def _is_out_of_scope_cisa_ics_advisory(item: CTIItem) -> bool:
+    if item.metadata.get("is_ics") or str(item.source or "").strip().lower() == "cisa_ics":
+        return False
+    return any(
+        _CISA_ICS_ADVISORY_URL_RE.search(str(val or ""))
+        for val in (item.source_url, item.metadata.get("link"), item.metadata.get("feed_url"))
+    )
+
+
+def _bulletin_lacks_adversary_behavior(
+    item: CTIItem, *, check_active_exploitation: bool = True
+) -> bool:
     if _has_non_cve_indicators(item):
         return False
     if item.metadata.get("iam_actions") or item.metadata.get("k8s_terms"):
@@ -293,7 +308,7 @@ def _bulletin_lacks_adversary_behavior(item: CTIItem) -> bool:
     blob = f"{title}\n{body}"
     return not (
         _OBSERVED_ATTACK_RE.search(blob)
-        or _ACTIVE_EXPLOITATION_RE.search(blob)
+        or (check_active_exploitation and _ACTIVE_EXPLOITATION_RE.search(blob))
         or _TECHNIQUE_RE.search(blob)
         or _COMMAND_RE.search(blob)
         or _PATH_RE.search(blob)
@@ -548,6 +563,12 @@ def triage(
                 True, f"title matches a recurring commentary shape ({pattern.pattern[:44]}...)"
             )
 
+    if _is_out_of_scope_cisa_ics_advisory(item):
+        return TriageVerdict(
+            True,
+            "CISA ICS/medical advisory from non-ICS feed (enable cisa_ics to ingest OT advisories)",
+        )
+
     if _is_vendor_vulnerability_bulletin(item) and _bulletin_lacks_adversary_behavior(item):
         return TriageVerdict(
             True, "vendor vulnerability disclosure bulletin without observed adversary behavior"
@@ -555,7 +576,7 @@ def triage(
 
     if any(
         _KEV_CATALOG_ADDITION_RE.search(c) for c in title_candidates
-    ) and _bulletin_lacks_adversary_behavior(item):
+    ) and _bulletin_lacks_adversary_behavior(item, check_active_exploitation=False):
         return TriageVerdict(
             True, "KEV catalog addition announcement without observed adversary behavior"
         )

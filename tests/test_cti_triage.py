@@ -516,3 +516,41 @@ def test_kev_catalog_addition_announcement_without_behavior_is_parked() -> None:
     verdict = triage(item)
     assert verdict.park is True
     assert "KEV catalog addition" in verdict.reason
+
+
+def test_kev_singular_addition_with_bod_boilerplate_is_parked() -> None:
+    item = CTIItem(
+        content=(
+            "Title: CISA Adds One Known Exploited Vulnerability to Catalog\nSource: CISA\n\n"
+            "CISA has added one new vulnerability to its Known Exploited Vulnerabilities (KEV) Catalog, "
+            "based on evidence of active exploitation. CVE-2026-140097 Vite Improper Encoding Vulnerability. "
+            "BOD 26-04 prioritizes CVEs that grant total control of the asset post-exploitation."
+        ),
+        source="cisa_advisories",
+        source_url="https://www.cisa.gov/news-events/alerts/2026/12/11/cisa-adds-one-known-exploited-vulnerability-catalog",
+        title="CISA Adds One Known Exploited Vulnerability to Catalog",
+        metadata={"evidence_profile": "narrative_advisory"},
+    )
+    verdict = triage(item)
+    assert verdict.park is True
+    assert "KEV catalog addition" in verdict.reason
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.cisa.gov/news-events/ics-advisories/icsa-26-344-06",
+        "https://www.cisa.gov/news-events/ics-medical-advisories/icsma-26-344-01",
+    ],
+)
+def test_cisa_ics_and_medical_advisories_from_narrative_feed_are_parked(url: str) -> None:
+    item = CTIItem(
+        content="Title: Systerel S2OPC\nSource: CISA\nView CSAF. CVE-2026-142466 affects PLC devices.",
+        source="cisa_advisories",
+        source_url=url,
+        title="Systerel S2OPC",
+        metadata={"evidence_profile": "narrative_advisory", "cisa_feed": True},
+    )
+    verdict = triage(item)
+    assert verdict.park is True
+    assert "ICS/medical advisory" in verdict.reason
