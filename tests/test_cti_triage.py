@@ -450,3 +450,69 @@ def test_legacy_software_with_modern_cloud_context_passes_platform_gate() -> Non
     )
     verdict = triage(item, min_cve_year=0)
     assert verdict.park is False
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "ANY.RUN Threat Intel: 2026 Cyber Threat Landscape: Global Trends and Insights Across Six Industries",
+        "Cloud Threat Intel: Preventing Active NemesIIS (CVE-2026-142748) Exploitation with the Wiz Runtime Sensor",
+    ],
+)
+def test_trend_landscape_and_sensor_pitch_titles_are_parked(title: str) -> None:
+    verdict = triage(_item(title))
+    assert verdict.park is True
+
+
+def test_aws_vendor_cve_bulletin_without_intrusion_is_parked() -> None:
+    item = CTIItem(
+        content=(
+            "Cloud Threat Intelligence: CVE-2026-135614 - Sensitive data redaction bypass in Amazon ECS MCP Server\n"
+            "Feed Source: https://aws.amazon.com/security/security-bulletins/feed/\n"
+            "Associated CVEs: CVE-2026-135614\n"
+            "Executive Summary: We identified an issue affecting ECS MCP Server < 1.2. Upgrade to 1.2."
+        ),
+        source="cloud_threat",
+        source_url="https://aws.amazon.com/security/security-bulletins/rss/2026-200-aws/",
+        title="Cloud Threat Intel: CVE-2026-135614 - Sensitive data redaction bypass in Amazon ECS MCP Server",
+        metadata={
+            "feed_url": "https://aws.amazon.com/security/security-bulletins/feed/",
+            "cves": ["CVE-2026-135614"],
+            "indicators": {"cve": ["CVE-2026-135614"]},
+        },
+    )
+    verdict = triage(item)
+    assert verdict.park is True
+    assert "vendor vulnerability disclosure bulletin" in verdict.reason
+
+
+def test_aws_bulletin_with_container_escape_behavior_is_not_parked() -> None:
+    item = CTIItem(
+        content=(
+            "Feed Source: https://aws.amazon.com/security/security-bulletins/feed/\n"
+            "Associated CVEs: CVE-2026-103505\n"
+            "Executive Summary: Privileged container escape using hostPath volume injection."
+        ),
+        source="cloud_threat",
+        source_url="https://aws.amazon.com/security/security-bulletins/2026-103505/",
+        title="Cloud Threat Intel: CVE-2026-103505 - Mount Option Injection",
+        metadata={
+            "feed_url": "https://aws.amazon.com/security/security-bulletins/feed/",
+            "cves": ["CVE-2026-103505"],
+            "k8s_terms": ["container escape", "hostPath"],
+            "indicators": {"cve": ["CVE-2026-103505"]},
+        },
+    )
+    assert triage(item).park is False
+
+
+def test_kev_catalog_addition_announcement_without_behavior_is_parked() -> None:
+    item = CTIItem(
+        content="Title: CISA Adds Three Known Exploited Vulnerabilities to Catalog\nSource: CISA\nCISA added three CVEs.",
+        source="cisa_advisories",
+        title="CISA Adds Three Known Exploited Vulnerabilities to Catalog",
+        metadata={"evidence_profile": "narrative_advisory"},
+    )
+    verdict = triage(item)
+    assert verdict.park is True
+    assert "KEV catalog addition" in verdict.reason

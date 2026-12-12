@@ -121,7 +121,8 @@ _COMMENTARY_TITLE_PATTERNS = (
     ),
     re.compile(
         r"\b(?:state of (?:cloud|application|ai|container|cyber) security|"
-        r"threat landscape report|year in review|predictions for 20\d\d|what we're reading)\b",
+        r"threat landscape report|year in review|predictions for 20\d\d|what we're reading)\b|"
+        r"\b(?:\d{4}\s+)?cyber\s+threat\s+landscape\b.{0,40}\b(?:trends|insights|report|review)\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -132,7 +133,8 @@ _COMMENTARY_TITLE_PATTERNS = (
     re.compile(r"^(?:overview of|introduction to|understanding the basics of)\b", re.IGNORECASE),
     re.compile(
         r"\b(?:workstation sensor|green agent|agentic endpoint)\b.{0,40}"
-        r"\b(?:enter(?:s|ing)?|available|remediate|securing)\b",
+        r"\b(?:enter(?:s|ing)?|available|remediate|securing)\b|"
+        r"\b(?:preventing|blocking|stopping)\b.{0,80}\bwith\s+the\s+\w+\s+(?:runtime\s+)?sensor\b",
         re.IGNORECASE,
     ),
 )
@@ -244,6 +246,60 @@ def _has_indicators(item: CTIItem) -> bool:
     if isinstance(indicators, dict):
         return any(bool(values) for values in indicators.values())
     return bool(indicators)
+
+
+def _has_non_cve_indicators(item: CTIItem) -> bool:
+    indicators = item.metadata.get("indicators") or {}
+    if not isinstance(indicators, dict):
+        return bool(indicators)
+    return any(
+        bool(values) and str(key).strip().lower() not in {"cve", "cves", "cve_id"}
+        for key, values in indicators.items()
+    )
+
+
+_KEV_CATALOG_ADDITION_RE = re.compile(
+    r"^(?:CISA\s+)?Adds\b.{0,80}\bKnown Exploited Vulnerabilities\b",
+    re.IGNORECASE,
+)
+_ACTIVE_EXPLOITATION_RE = re.compile(
+    r"\b(?:actively\s+exploited|exploited\s+in\s+the\s+wild|in-the-wild\s+exploitation|"
+    r"post-exploitation|lateral\s+movement|persistence|webshell|reverse\s+shell)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_vendor_vulnerability_bulletin(item: CTIItem) -> bool:
+    urls = " ".join(
+        str(val or "")
+        for val in (
+            item.source_url,
+            item.metadata.get("feed_url"),
+            item.metadata.get("link"),
+        )
+    ).lower()
+    if "aws.amazon.com/security/security-bulletins" in urls:
+        return True
+    return "aws.amazon.com/security/security-bulletins" in (item.content or "").lower()
+
+
+def _bulletin_lacks_adversary_behavior(item: CTIItem) -> bool:
+    if _has_non_cve_indicators(item):
+        return False
+    if item.metadata.get("iam_actions") or item.metadata.get("k8s_terms"):
+        return False
+    body = _scannable_prose_body(item)
+    title = _TITLE_PREFIX_RE.sub("", (item.title or "").strip())
+    blob = f"{title}\n{body}"
+    return not (
+        _OBSERVED_ATTACK_RE.search(blob)
+        or _ACTIVE_EXPLOITATION_RE.search(blob)
+        or _TECHNIQUE_RE.search(blob)
+        or _COMMAND_RE.search(blob)
+        or _PATH_RE.search(blob)
+        or _MALWARE_TERMS_RE.search(blob)
+        or _EXECUTABLE_RE.search(blob)
+    )
 
 
 def _names_an_intrusion(title: str) -> bool:
@@ -491,6 +547,16 @@ def triage(
             return TriageVerdict(
                 True, f"title matches a recurring commentary shape ({pattern.pattern[:44]}...)"
             )
+
+    if _is_vendor_vulnerability_bulletin(item) and _bulletin_lacks_adversary_behavior(item):
+        return TriageVerdict(
+            True, "vendor vulnerability disclosure bulletin without observed adversary behavior"
+        )
+
+    if any(_KEV_CATALOG_ADDITION_RE.search(c) for c in title_candidates) and _bulletin_lacks_adversary_behavior(item):
+        return TriageVerdict(
+            True, "KEV catalog addition announcement without observed adversary behavior"
+        )
 
     if reason := topic_without_intrusion(item):
         return TriageVerdict(True, reason)
