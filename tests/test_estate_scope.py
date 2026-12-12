@@ -591,3 +591,161 @@ def test_orchestrator_estate_scope_mode_off_allows_foreign_product(
 
     assert result.outcome == "draft_created"
     assert not list_parked(settings.cti_queue_dir_resolved)
+
+
+@pytest.mark.parametrize(
+    ("item", "platforms", "expected_in_scope", "expected_basis"),
+    [
+        (
+            CTIItem(
+                source="otx",
+                identifier="party-android",
+                title="Inside the 'Party' Panel: How Fraudsters Rent Android Banking Trojans to Target Banking Apps",
+                content=(
+                    "Threat actors deploy APK payloads from a Linux-hosted panel to infect Android devices "
+                    "using accessibility abuse and DEX payload loading."
+                ),
+                metadata={},
+            ),
+            (),
+            False,
+            "unavailable_platform",
+        ),
+        (
+            CTIItem(
+                source="rss",
+                identifier="ios-spyware",
+                title="Commercial Spyware Targeting Mobile Endpoints",
+                content="Campaign delivers iOS spyware implants exclusively targeting mobile phones.",
+                metadata={},
+            ),
+            ("iOS",),
+            False,
+            "unavailable_platform",
+        ),
+        (
+            CTIItem(
+                source="rss",
+                identifier="wsl2-host",
+                title="Adversaries abuse wslc.exe / container.exe host bind-mounts on Windows 11 WSL2",
+                content="Attackers mount C:\\Users inside an Ubuntu WSL container on Windows 11 hosts.",
+                metadata={},
+            ),
+            ("windows", "linux"),
+            False,
+            "unavailable_platform",
+        ),
+        (
+            CTIItem(
+                source="rss",
+                identifier="node-red-flow",
+                title="Unauthenticated HTTP POST Exploits Node-RED Flows",
+                content="Attackers abuse Node-RED /flows API to execute OS commands on industrial hosts.",
+                metadata={},
+            ),
+            (),
+            False,
+            "foreign_product",
+        ),
+        (
+            CTIItem(
+                source="rss",
+                identifier="freeswitch-sip",
+                title="Crafted SIP MESSAGE Payloads Target FreeSWITCH Servers",
+                content="Unauthenticated FreeSWITCH exploitation allows arbitrary shell commands.",
+                metadata={},
+            ),
+            (),
+            False,
+            "foreign_product",
+        ),
+        (
+            CTIItem(
+                source="rss",
+                identifier="wp-body-with-splunk",
+                title="Unauthenticated File Disclosure Flaw Actively Exploited",
+                content=(
+                    "Attackers exploit WordPress Yoast SEO plugin flaws in wild attacks. "
+                    "Defenders can monitor web requests using Splunk or Docker container logs."
+                ),
+                metadata={},
+            ),
+            (),
+            False,
+            "foreign_product",
+        ),
+        (
+            CTIItem(
+                source="cisa_advisories",
+                identifier="teamcity-rce",
+                title="CVE-2026-136858 JetBrains TeamCity Authorization Bypass",
+                content="Adversaries exploit JetBrains TeamCity authentication bypass.",
+                metadata={},
+            ),
+            (),
+            False,
+            "foreign_product",
+        ),
+        (
+            CTIItem(
+                source="rss",
+                identifier="docker-runc-escape",
+                title="Container Escape via runc Vulnerability in Docker Runtime",
+                content="Adversaries escape Linux Docker containers using leaked file descriptors.",
+                metadata={},
+            ),
+            ("Linux", "Containers"),
+            True,
+            "matched_estate_asset",
+        ),
+    ],
+)
+def test_tuned_estate_scope_gates(
+    tmp_path: Path,
+    item: CTIItem,
+    platforms: tuple[str, ...],
+    expected_in_scope: bool,
+    expected_basis: str,
+) -> None:
+    _write_verified_env(tmp_path)
+    filt = EstateScopeFilter.from_workspace(tmp_path)
+    decision = filt.evaluate(item, platforms=platforms)
+    assert decision.in_scope is expected_in_scope
+    assert decision.check_basis == expected_basis
+
+
+def test_mobile_os_declared_in_environment_md_allows_mobile_threats(tmp_path: Path) -> None:
+    mobile_env = _VERIFIED_ENV_MD.replace(
+        "macOS 15 (Sequoia / Mach-O)",
+        "macOS 15 (Sequoia / Mach-O), Android 15",
+    )
+    _write_verified_env(tmp_path, mobile_env)
+    filt = EstateScopeFilter.from_workspace(tmp_path)
+    assert filt.profile.explicit_non_mobile is False
+    item = CTIItem(
+        source="otx",
+        identifier="android-allowed",
+        title="Android Banking Trojan Uses Malicious APK Dropper",
+        content="Deploys DEX payload on Android devices.",
+        metadata={},
+    )
+    assert filt.evaluate(item).in_scope is True
+
+
+def test_saas_audit_unavailable_telemetry_gates_saas_platforms(tmp_path: Path) -> None:
+    saas_env = (
+        _VERIFIED_ENV_MD
+        + "| SaaS audit | unavailable | N/A | N/A | Out of scope for current keeper hunts | N/A | Scope |\n"
+    )
+    _write_verified_env(tmp_path, saas_env)
+    filt = EstateScopeFilter.from_workspace(tmp_path)
+    item = CTIItem(
+        source="rss",
+        identifier="saas-only",
+        title="Identity Session Hijacking Campaign",
+        content="Adversaries replay SSO cookies against SaaS tenants.",
+        metadata={},
+    )
+    decision = filt.evaluate(item, platforms=("SaaS", "Office 365"))
+    assert decision.in_scope is False
+    assert decision.check_basis == "unavailable_telemetry"
