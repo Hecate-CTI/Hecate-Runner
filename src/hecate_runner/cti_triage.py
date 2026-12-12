@@ -271,6 +271,10 @@ _CISA_ICS_ADVISORY_URL_RE = re.compile(
     r"cisa\.gov/news-events/ics-(?:medical-)?advisories/",
     re.IGNORECASE,
 )
+_CISA_BOD_BOILERPLATE_RE = re.compile(
+    r"[^.!?\n]*\b(?:Binding Operational Directive|BOD\s+\d{2}-\d{2})\b[^.!?\n]*[.!?]?",
+    re.IGNORECASE,
+)
 
 
 def _is_vendor_vulnerability_bulletin(item: CTIItem) -> bool:
@@ -303,7 +307,7 @@ def _bulletin_lacks_adversary_behavior(
         return False
     if item.metadata.get("iam_actions") or item.metadata.get("k8s_terms"):
         return False
-    body = _scannable_prose_body(item)
+    body = _CISA_BOD_BOILERPLATE_RE.sub("", _scannable_prose_body(item))
     title = _TITLE_PREFIX_RE.sub("", (item.title or "").strip())
     blob = f"{title}\n{body}"
     return not (
@@ -395,7 +399,7 @@ def _has_specific_intrusion(item: CTIItem) -> bool:
     """A named intrusion, an exploit procedure, or an indicator list."""
     if _has_indicators(item):
         return True
-    body = _scannable_prose_body(item)
+    body = _CISA_BOD_BOILERPLATE_RE.sub("", _scannable_prose_body(item))
     title = _TITLE_PREFIX_RE.sub("", (item.title or "").strip())
     blob = f"{title}\n{body}"
     if _TECHNIQUE_RE.search(blob) or _CVE_RE.search(blob) or _HASH_RE.search(blob):
