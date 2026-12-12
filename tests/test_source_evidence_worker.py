@@ -324,3 +324,79 @@ def test_socket_egress_filter_allows_configured_llm_endpoints(monkeypatch):
             _check_socket_destination(("169.254.169.254", 80))
     finally:
         uninstall_socket_egress_filter()
+
+
+def test_sanitize_worker_env_preserves_service_isolation_flags():
+    from hecate_runner.hecate_client import sanitize_worker_env
+
+    clean = sanitize_worker_env(
+        {
+            "PATH": "/usr/bin",
+            "HECATE_SERVICE_ISOLATED": "1",
+            "PYTHON_DOTENV_DISABLED": "1",
+            "HECATE_STRICT_CREDENTIAL_ROLES": "1",
+            "HECATE_OLLAMA_THINK": "false",
+            "SLACK_BOT_TOKEN": "xoxb-secret",
+        }
+    )
+    assert clean["HECATE_SERVICE_ISOLATED"] == "1"
+    assert clean["PYTHON_DOTENV_DISABLED"] == "1"
+    assert clean["HECATE_STRICT_CREDENTIAL_ROLES"] == "1"
+    assert clean["HECATE_OLLAMA_THINK"] == "false"
+    assert "SLACK_BOT_TOKEN" not in clean
+
+
+def test_source_evidence_worker_skips_unreadable_dotenv_when_isolated(tmp_path):
+    """Isolated workers must preserve HECATE_SERVICE_ISOLATED=1 so .env is not read."""
+    import os
+    import subprocess
+
+    from hecate_runner.hecate_client import sanitize_worker_env
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    dotenv_file = ws / ".env"
+    dotenv_file.write_text("SECRET_SHOULD_NOT_READ=1\n", encoding="utf-8")
+    dotenv_file.chmod(0o000)
+
+    bootstrap = tmp_path / "bootstrap"
+    bootstrap.mkdir()
+    (bootstrap / "sitecustomize.py").write_text(
+        """
+import os
+from hecate_agent.core import source_evidence as source
+
+def _fake_extract(url, **kwargs):
+    assert os.environ.get("HECATE_SERVICE_ISOLATED") == "1"
+    return source.SourceEvidence(url=url, text="ok", artifacts=[], indicators=[], usage={"llm_calls": 0})
+
+source.extract_source_evidence = _fake_extract
+""",
+        encoding="utf-8",
+    )
+
+    try:
+        src_root = Path(__file__).resolve().parents[1] / "src"
+        env = sanitize_worker_env(
+            {
+                "PATH": os.environ.get("PATH", "/usr/bin"),
+                "PYTHONPATH": f"{bootstrap}{os.pathsep}{src_root}",
+                "HECATE_WORKSPACE": str(ws),
+                "HECATE_SERVICE_ISOLATED": "1",
+                "PYTHON_DOTENV_DISABLED": "1",
+                "HECATE_RUNNER_SOURCE_EVIDENCE_CACHE_ENABLED": "false",
+            }
+        )
+        res = subprocess.run(
+            [sys.executable, "-m", "hecate_runner.source_evidence_worker"],
+            input=json.dumps({"url": "https://example.org/report", "indicators": {}}),
+            text=True,
+            capture_output=True,
+            cwd=ws,
+            env=env,
+            timeout=15,
+        )
+        assert res.returncode == 0, res.stderr
+        assert json.loads(res.stdout)["evidence"]["text"] == "ok"
+    finally:
+        dotenv_file.chmod(0o600)
