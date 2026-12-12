@@ -292,7 +292,12 @@ def test_cisa_dedicated_browser_feed_baseline_then_full_advisory(tmp_path: Path)
         if request.url.path.endswith(".xml"):
             return httpx.Response(
                 200,
-                text=f"<rss><channel><item><title>CISA AA</title><link>https://www.cisa.gov/news-events/cybersecurity-advisories/aa-test</link><pubDate>{phase[0]}</pubDate></item></channel></rss>",
+                text=(
+                    "<rss><channel>"
+                    f"<item><title>ICS Advisory</title><link>https://www.cisa.gov/news-events/ics-advisories/icsa-26-344-06</link><pubDate>{phase[0]}</pubDate></item>"
+                    f"<item><title>CISA AA</title><link>https://www.cisa.gov/news-events/cybersecurity-advisories/aa-test</link><pubDate>{phase[0]}</pubDate></item>"
+                    "</channel></rss>"
+                ),
             )
         return httpx.Response(
             200,
@@ -308,6 +313,7 @@ def test_cisa_dedicated_browser_feed_baseline_then_full_advisory(tmp_path: Path)
     phase[0] = 2
     item = provider.next_item()
     assert item and item.metadata["cisa_feed"]
+    assert item.source_url == "https://www.cisa.gov/news-events/cybersecurity-advisories/aa-test"
     assert "Detailed adversary" in item.content and "html" not in item.content
     provider.acknowledge(item)
     assert provider.next_item() is None
