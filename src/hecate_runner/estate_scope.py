@@ -294,6 +294,10 @@ _MOBILE_ONLY_RE = re.compile(
     r"dex\s+payloads?|dalvik|adb\s+(?:shell|connect))\b|\.apk\b",
     re.IGNORECASE,
 )
+_SAAS_TENANT_RE = re.compile(
+    r"\b(?:microsoft\s+365|office\s+365|m365|o365|entra\s+id|azure\s+ad|google\s+workspace)\b",
+    re.IGNORECASE,
+)
 _UNIX_OR_MAC_RE = re.compile(
     r"\b(?:linux|ubuntu|debian|rhel|centos|macos|darwin|unix|/bin/sh|/bin/bash|container|docker)\b",
     re.IGNORECASE,
@@ -803,13 +807,41 @@ class EstateScopeFilter:
         norm_platforms = {p.strip().lower() for p in platforms if str(p).strip()}
         saas_unavailable = any("saas" in cat for cat in self.profile.unavailable_categories)
 
-        if saas_unavailable and norm_platforms and norm_platforms <= _SAAS_PLATFORMS:
-            return EstateScopeDecision(
-                in_scope=False,
-                reason="targets SaaS platforms only; SaaS audit telemetry is unavailable in environment.md",
-                check_basis="unavailable_telemetry",
-                detected_targets=tuple(sorted(norm_platforms)),
-            )
+        if saas_unavailable:
+            if norm_platforms and norm_platforms <= _SAAS_PLATFORMS:
+                return EstateScopeDecision(
+                    in_scope=False,
+                    reason="targets SaaS platforms only; SaaS audit telemetry is unavailable in environment.md",
+                    check_basis="unavailable_telemetry",
+                    detected_targets=tuple(sorted(norm_platforms)),
+                )
+            if not norm_platforms:
+                primary_saas = _SAAS_TENANT_RE.search(primary_text)
+                if (
+                    primary_saas
+                    and not _word_match(primary_saas.group(0), self.profile.raw_scope_text)
+                    and not _UNIX_OR_MAC_RE.search(primary_text)
+                ):
+                    tenant = primary_saas.group(0)
+                    return EstateScopeDecision(
+                        in_scope=False,
+                        reason=f"targets {tenant}; SaaS audit telemetry is unavailable in environment.md",
+                        check_basis="unavailable_telemetry",
+                        detected_targets=(tenant,),
+                    )
+                lead_saas = _SAAS_TENANT_RE.search(lead_text)
+                if (
+                    lead_saas
+                    and not _word_match(lead_saas.group(0), self.profile.raw_scope_text)
+                    and not _UNIX_OR_MAC_RE.search(lead_text)
+                ):
+                    tenant = lead_saas.group(0)
+                    return EstateScopeDecision(
+                        in_scope=False,
+                        reason=f"targets {tenant}; SaaS audit telemetry is unavailable in environment.md",
+                        check_basis="unavailable_telemetry",
+                        detected_targets=(tenant,),
+                    )
 
         if self.profile.explicit_non_windows:
             if item.source == "msrc":
