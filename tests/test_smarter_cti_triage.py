@@ -385,6 +385,7 @@ def test_orchestrator_vt_pivot_promotes_behavioral_sigma_without_mutating_metada
     draft_text = result.draft_path.read_text(encoding="utf-8")
     assert "T1059.001" in draft_text
     assert "PowerShell Execution Following Sample Drop" in draft_text
+    assert "UNSUPPORTED" not in draft_text
 
 
 # ---------------------------------------------------------------------------
