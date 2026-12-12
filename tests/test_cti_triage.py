@@ -524,7 +524,9 @@ def test_kev_singular_addition_with_bod_boilerplate_is_parked() -> None:
             "Title: CISA Adds One Known Exploited Vulnerability to Catalog\nSource: CISA\n\n"
             "CISA has added one new vulnerability to its Known Exploited Vulnerabilities (KEV) Catalog, "
             "based on evidence of active exploitation. CVE-2026-140097 Vite Improper Encoding Vulnerability. "
-            "BOD 26-04 prioritizes CVEs that grant total control of the asset post-exploitation."
+            "BOD 26-04 prioritizes CVEs that grant total control of the asset post-exploitation. "
+            "BOD 26-04 further establishes basic expectations for when agencies must check whether "
+            "threat actors compromised the system before the patch was applied."
         ),
         source="cisa_advisories",
         source_url="https://www.cisa.gov/news-events/alerts/2026/12/11/cisa-adds-one-known-exploited-vulnerability-catalog",
