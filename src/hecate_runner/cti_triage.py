@@ -553,7 +553,9 @@ def triage(
             True, "vendor vulnerability disclosure bulletin without observed adversary behavior"
         )
 
-    if any(_KEV_CATALOG_ADDITION_RE.search(c) for c in title_candidates) and _bulletin_lacks_adversary_behavior(item):
+    if any(
+        _KEV_CATALOG_ADDITION_RE.search(c) for c in title_candidates
+    ) and _bulletin_lacks_adversary_behavior(item):
         return TriageVerdict(
             True, "KEV catalog addition announcement without observed adversary behavior"
         )
