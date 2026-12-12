@@ -41,14 +41,28 @@ from hecate_runner.slack_blocks import (
     build_slash_help_card,
     format_release_diff_message,
 )
+from hecate_runner.slack_siem_actions import (
+    ACTION_MESSAGES,
+    QueryAction,
+    format_query_result,
+    run_query_action,
+)
 from hecate_runner.workspace_paths import (
     is_valid_hunt_id,
+    normalize_hunt_id,
     read_artifact,
     workspace_path,
     write_artifact,
 )
 
 log = logging.getLogger(__name__)
+
+_SLASH_QUERY_ACTIONS: dict[str, QueryAction] = {
+    "deploy": "deploy",
+    "reconcile": "reconcile",
+    "reconcile-queries": "reconcile",
+    "undeploy": "undeploy",
+}
 
 
 def extract_tuning_instruction(text: str) -> str | None:
@@ -632,6 +646,82 @@ class SlackBotService:
             log.warning("Could not queue Slack HITL %s: %s", label, exc)
             report_error(f"⚠️ *{label} could not be queued.* Please retry shortly.")
 
+    def _submit_query_button(
+        self,
+        operation: QueryAction,
+        body: dict[str, Any],
+        say: Any,
+    ) -> None:
+        action = (body.get("actions") or [{}])[0]
+        thread_ts = (body.get("message") or {}).get("ts") or (body.get("container") or {}).get(
+            "message_ts"
+        )
+        self._submit_query_action(
+            operation,
+            body,
+            hunt_id=str(action.get("value") or "").strip(),
+            target=None,
+            reply=lambda message: say(text=message, thread_ts=thread_ts),
+        )
+
+    def _submit_query_action(
+        self,
+        operation: QueryAction,
+        body: dict[str, Any],
+        *,
+        hunt_id: str,
+        target: str | None,
+        reply: Callable[[str], None],
+    ) -> None:
+        """Authorize one Slack request and hand the SIEM work to the existing worker pool."""
+        actor, username, team_id, channel_id = self.authorizer.extract_identity(body)
+        channel = body.get("channel")
+        channel_name = body.get("channel_name") or (
+            channel.get("name") if isinstance(channel, dict) else None
+        )
+        decision = self.authorizer.authorize(
+            SlackAction.DEPLOY,
+            actor,
+            team_id=team_id,
+            channel_id=channel_id,
+            channel_name=channel_name,
+            target=hunt_id or None,
+            username=username,
+        )
+        if not decision.allowed:
+            reply(f"🚫 *Access Denied:* {decision.reason}")
+            return
+
+        messages = ACTION_MESSAGES[operation]
+        if not hunt_id:
+            reply(
+                f"⚠️ *Usage:* `/hecate {operation} <hunt_id> [target]`\n"
+                f"• Example: `/hecate {operation} H-0868 {messages.example_target}`"
+            )
+            return
+        try:
+            hunt_id = normalize_hunt_id(hunt_id)
+        except ValueError:
+            reply("⚠️ *Invalid hunt ID.* Choose a valid Hecate hunt ID.")
+            return
+
+        dry_run = self.settings.siem_deploy_dry_run
+        mode = messages.mode(dry_run)
+        reply(f"⏳ {messages.progress} for `{hunt_id}` ({mode})…")
+
+        def work() -> None:
+            results = run_query_action(
+                operation,
+                self.settings.hecate_workspace,
+                hunt_id,
+                dry_run=dry_run,
+                target=target,
+                actor=actor,
+            )
+            reply(format_query_result(operation, hunt_id, mode=mode, actor=actor, results=results))
+
+        self._run_hitl(f"{operation} {hunt_id}", work, report_error=reply)
+
     @property
     def is_configured(self) -> bool:
         """True when both Slack Bot and App tokens are present."""
@@ -682,173 +772,12 @@ class SlackBotService:
         @self._app.action("hecate_deploy_queries")
         def handle_deploy(ack: Any, body: dict[str, Any], say: Any) -> None:
             ack()
-            action = body.get("actions", [{}])[0]
-            hunt_id = str(action.get("value") or "").strip()
-            thread_ts = body.get("message", {}).get("ts") or body.get("container", {}).get(
-                "message_ts"
-            )
-            actor, username, team_id, channel_id = self.authorizer.extract_identity(body)
-            decision = self.authorizer.authorize(
-                SlackAction.DEPLOY,
-                actor,
-                team_id=team_id,
-                channel_id=channel_id,
-                target=hunt_id,
-                username=username,
-            )
-            if not decision.allowed:
-                say(
-                    text=f"🚫 *Access Denied:* <@{actor}> is not authorized to deploy queries ({decision.reason}).",
-                    thread_ts=thread_ts,
-                )
-                return
-
-            if not is_valid_hunt_id(hunt_id):
-                say(text=f"⚠️ *Invalid hunt ID:* `{hunt_id}`", thread_ts=thread_ts)
-                return
-
-            user_info = body.get("user", {})
-            user_name = user_info.get("username") or user_info.get("name") or "analyst"
-
-            is_dry_run = getattr(self.settings, "siem_deploy_dry_run", True)
-            mode_str = "Simulated (Dry-Run)" if is_dry_run else "Live API Push"
-            log.info(
-                "Slack HITL action: deploy queries for %s by %s (mode=%s)",
-                hunt_id,
-                user_name,
-                mode_str,
-            )
-            say(
-                text=f"⏳ Deploying queries for `{hunt_id}` ({mode_str})…",
-                thread_ts=thread_ts,
-            )
-            actor_mention = user_info.get("id", user_name)
-
-            def _work() -> None:
-                deployments = deploy_queries_for_hunt(
-                    self.settings.hecate_workspace,
-                    hunt_id,
-                    dry_run=is_dry_run,
-                    deployed_by=f"slack:{actor}",
-                )
-                if not deployments:
-                    say(
-                        text=(
-                            f"⚠️ *No transpiled query files found for `{hunt_id}`* "
-                            f"under `queries/{hunt_id}`."
-                        ),
-                        thread_ts=thread_ts,
-                    )
-                    return
-                rows = []
-                for d in deployments:
-                    status_icon = "✅" if d.get("ok") else "❌"
-                    target = d.get("target")
-                    status = d.get("status")
-                    rem_id = f" (`{d.get('remote_id')}`)" if d.get("remote_id") else ""
-                    warning = f" ⚠️ {d['audit_warning']}" if d.get("audit_warning") else ""
-                    rows.append(f"{status_icon} *{target}:* `{status}`{rem_id}{warning}")
-                say(
-                    text=(
-                        f"🔍 *SIEM & EDR Query Deployment for `{hunt_id}`*\n"
-                        f"*Mode:* `{mode_str}` | *Initiated by:* <@{actor_mention}>\n\n"
-                        + "\n".join(rows)
-                    ),
-                    thread_ts=thread_ts,
-                )
-
-            self._run_hitl(
-                f"deploy {hunt_id}",
-                _work,
-                report_error=lambda msg: say(text=msg, thread_ts=thread_ts),
-            )
+            self._submit_query_button("deploy", body, say)
 
         @self._app.action("hecate_reconcile_drift")
         def handle_reconcile_drift(ack: Any, body: dict[str, Any], say: Any) -> None:
             ack()
-            action = body.get("actions", [{}])[0]
-            hunt_id = str(action.get("value") or "").strip()
-            thread_ts = body.get("message", {}).get("ts") or body.get("container", {}).get(
-                "message_ts"
-            )
-            actor, username, team_id, channel_id = self.authorizer.extract_identity(body)
-            decision = self.authorizer.authorize(
-                SlackAction.DEPLOY,
-                actor,
-                team_id=team_id,
-                channel_id=channel_id,
-                target=hunt_id,
-                username=username,
-            )
-            if not decision.allowed:
-                say(
-                    text=f"🚫 *Access Denied:* <@{actor}> is not authorized to reconcile queries ({decision.reason}).",
-                    thread_ts=thread_ts,
-                )
-                return
-
-            if not is_valid_hunt_id(hunt_id):
-                say(text=f"⚠️ *Invalid hunt ID:* `{hunt_id}`", thread_ts=thread_ts)
-                return
-
-            user_info = body.get("user", {})
-            user_name = user_info.get("username") or user_info.get("name") or "analyst"
-
-            is_dry_run = getattr(self.settings, "siem_deploy_dry_run", True)
-            mode_str = "Simulated (Dry-Run)" if is_dry_run else "Live Push"
-            log.info(
-                "Slack HITL action: reconcile SIEM drift for %s by %s (mode=%s)",
-                hunt_id,
-                user_name,
-                mode_str,
-            )
-            say(
-                text=f"⏳ Reconciling SIEM drift for `{hunt_id}` ({mode_str})…",
-                thread_ts=thread_ts,
-            )
-            actor_mention = user_info.get("id", user_name)
-
-            def _work() -> None:
-                from hecate_runner.siem_drift import reconcile_hunt_queries
-
-                results = reconcile_hunt_queries(
-                    self.settings.hecate_workspace,
-                    hunt_id,
-                    dry_run=is_dry_run,
-                    actor=f"slack:{user_name}",
-                )
-                if not results:
-                    say(
-                        text=(
-                            f"ℹ️ *No drifted queries to reconcile for `{hunt_id}`* "  # noqa: RUF001
-                            "(already in sync)."
-                        ),
-                        thread_ts=thread_ts,
-                    )
-                    return
-                rows = []
-                for r in results:
-                    icon = "✅" if r.get("ok") else "❌"
-                    target = r.get("target")
-                    fname = r.get("file")
-                    rem_id = f" (`{r.get('remote_id')}`)" if r.get("remote_id") else ""
-                    prev = r.get("previous_status")
-                    st = r.get("status")
-                    rows.append(f"{icon} *{target}* (`{fname}`): `{prev}` ➔ `{st}`{rem_id}")
-                say(
-                    text=(
-                        f"🔄 *SIEM Detection Reconciliation for `{hunt_id}`*\n"
-                        f"*Mode:* `{mode_str}` | *Initiated by:* <@{actor_mention}>\n\n"
-                        + "\n".join(rows)
-                    ),
-                    thread_ts=thread_ts,
-                )
-
-            self._run_hitl(
-                f"reconcile {hunt_id}",
-                _work,
-                report_error=lambda msg: say(text=msg, thread_ts=thread_ts),
-            )
+            self._submit_query_button("reconcile", body, say)
 
         @self._app.action("hecate_rerun_purple")
         def handle_purple(ack: Any, body: dict[str, Any], say: Any) -> None:
@@ -1439,6 +1368,17 @@ class SlackBotService:
 
             log.info("Slack slash command /hecate '%s' from %s in %s", text, user_id, channel_id)
 
+            operation = _SLASH_QUERY_ACTIONS.get(subcmd)
+            if operation is not None:
+                self._submit_query_action(
+                    operation,
+                    body,
+                    hunt_id=tokens[1] if len(tokens) > 1 else "",
+                    target=tokens[2].lower() if len(tokens) > 2 else None,
+                    reply=lambda message: respond(text=message),
+                )
+                return
+
             if subcmd in {
                 "help",
                 "-h",
@@ -1453,11 +1393,7 @@ class SlackBotService:
             }:
                 action = SlackAction.READ
             elif subcmd in {
-                "deploy",
-                "undeploy",
                 "sync",
-                "reconcile",
-                "reconcile-queries",
                 "audit-siem",
                 "siem-audit",
             }:
@@ -1495,122 +1431,6 @@ class SlackBotService:
 
             if subcmd in {"pending", "review"}:
                 respond(attachments=pending_review_attachments(self.settings))
-                return
-
-            if subcmd == "deploy":
-                if len(tokens) < 2:
-                    respond(
-                        text=(
-                            "⚠️ *Usage:* `/hecate deploy <hunt_id> [target]`\n"
-                            "• Example: `/hecate deploy H-0868`\n"
-                            "• Example: `/hecate deploy H-0868 sentinel_kql`"
-                        )
-                    )
-                    return
-
-                hunt_id = tokens[1].upper()
-                if not is_valid_hunt_id(hunt_id):
-                    respond(
-                        text=f"⚠️ *Invalid hunt ID:* `{hunt_id}`. Hunt IDs must match `H-<digits>` or `HNT-<digits>`."
-                    )
-                    return
-
-                target = tokens[2].lower() if len(tokens) > 2 else None
-                is_dry_run = getattr(self.settings, "siem_deploy_dry_run", True)
-                mode_str = "Simulated (Dry-Run)" if is_dry_run else "Live API Push"
-                respond(text=f"⏳ Deploying queries for `{hunt_id}` ({mode_str})…")
-
-                def _deploy_work() -> None:
-                    deployments = deploy_queries_for_hunt(
-                        self.settings.hecate_workspace,
-                        hunt_id,
-                        dry_run=is_dry_run,
-                        target=target,
-                        deployed_by=f"slack:{user_id}",
-                    )
-                    if not deployments:
-                        respond(
-                            text=f"⚠️ *No queries found for `{hunt_id}`* under `queries/{hunt_id}`."
-                        )
-                        return
-                    rows = []
-                    for d in deployments:
-                        icon = "✅" if d.get("ok") else "❌"
-                        tgt = d.get("target")
-                        st = d.get("status")
-                        rem_id = f" (`{d.get('remote_id')}`)" if d.get("remote_id") else ""
-                        warning = f" ⚠️ {d['audit_warning']}" if d.get("audit_warning") else ""
-                        rows.append(f"{icon} *{tgt}:* `{st}`{rem_id}{warning}")
-                    respond(
-                        text=(
-                            f"🔍 *SIEM & EDR Query Deployment for `{hunt_id}`*\n"
-                            f"*Mode:* `{mode_str}` | *Initiated by:* <@{user_id}>\n\n"
-                            + "\n".join(rows)
-                        )
-                    )
-
-                self._run_hitl(
-                    f"deploy {hunt_id}",
-                    _deploy_work,
-                    report_error=lambda msg: respond(text=msg),
-                )
-                return
-
-            if subcmd == "undeploy":
-                if len(tokens) < 2:
-                    respond(
-                        text=(
-                            "⚠️ *Usage:* `/hecate undeploy <hunt_id> [target]`\n"
-                            "• Example: `/hecate undeploy H-0868`\n"
-                            "• Example: `/hecate undeploy H-0868 splunk_spl`"
-                        )
-                    )
-                    return
-
-                hunt_id = tokens[1].upper()
-                if not is_valid_hunt_id(hunt_id):
-                    respond(
-                        text=f"⚠️ *Invalid hunt ID:* `{hunt_id}`. Hunt IDs must match `H-<digits>` or `HNT-<digits>`."
-                    )
-                    return
-
-                target = tokens[2].lower() if len(tokens) > 2 else None
-                is_dry_run = getattr(self.settings, "siem_deploy_dry_run", True)
-                mode_str = "Simulated (Dry-Run)" if is_dry_run else "Live Teardown"
-                respond(text=f"⏳ Undeploying queries for `{hunt_id}` ({mode_str})…")
-
-                def _undeploy_work() -> None:
-                    undeployments = undeploy_queries_for_hunt(
-                        self.settings.hecate_workspace,
-                        hunt_id,
-                        dry_run=is_dry_run,
-                        target=target,
-                    )
-                    if not undeployments:
-                        respond(
-                            text=f"⚠️ *No queries found for `{hunt_id}`* under `queries/{hunt_id}`."
-                        )
-                        return
-                    rows = []
-                    for d in undeployments:
-                        icon = "✅" if d.get("ok") else "❌"
-                        tgt = d.get("target")
-                        st = d.get("status")
-                        rem_id = f" (`{d.get('remote_id')}`)" if d.get("remote_id") else ""
-                        rows.append(f"{icon} *{tgt}:* `{st}`{rem_id}")
-                    respond(
-                        text=(
-                            f"🗑️ *SIEM & EDR Query Undeployment for `{hunt_id}`*\n"
-                            f"*Mode:* `{mode_str}` | *Initiated by:* <@{user_id}>\n\n"
-                            + "\n".join(rows)
-                        )
-                    )
-
-                self._run_hitl(
-                    f"undeploy {hunt_id}",
-                    _undeploy_work,
-                    report_error=lambda msg: respond(text=msg),
-                )
                 return
 
             if subcmd == "sync":
@@ -1670,60 +1490,6 @@ class SlackBotService:
                 self._run_hitl(
                     f"sync {hunt_id}",
                     _sync_work,
-                    report_error=lambda msg: respond(text=msg),
-                )
-                return
-
-            if subcmd in {"reconcile", "reconcile-queries"}:
-                if len(tokens) < 2:
-                    respond(
-                        text=(
-                            "⚠️ *Usage:* `/hecate reconcile <hunt_id> [target]`\n"
-                            "• Example: `/hecate reconcile H-0007`\n"
-                            "• Example: `/hecate reconcile H-0007 splunk_spl`"
-                        )
-                    )
-                    return
-
-                hunt_id = tokens[1].upper()
-                if not is_valid_hunt_id(hunt_id):
-                    respond(
-                        text=f"⚠️ *Invalid hunt ID:* `{hunt_id}`. Hunt IDs must match `H-<digits>` or `HNT-<digits>`."
-                    )
-                    return
-
-                target = tokens[2].lower() if len(tokens) > 2 else None
-                is_dry_run = getattr(self.settings, "siem_deploy_dry_run", True)
-                mode_str = "Simulated (Dry-Run)" if is_dry_run else "Live Push"
-                respond(text=f"⏳ Reconciling SIEM drift for `{hunt_id}` ({mode_str})…")
-
-                def _reconcile_work() -> None:
-                    from hecate_runner.siem_drift import reconcile_hunt_queries
-
-                    results = reconcile_hunt_queries(
-                        self.settings.hecate_workspace,
-                        hunt_id,
-                        target=target,
-                        dry_run=is_dry_run,
-                        actor=f"slack:{user_id}",
-                    )
-                    reconciled = [r for r in results if r.get("ok")]
-                    rows = [
-                        f"• `{r.get('target')}` ({r.get('file')}): `{r.get('previous_status')}` ➔ `in_sync`"
-                        for r in reconciled
-                    ]
-                    rows_text = "\n".join(rows) if rows else "No drifted or missing queries found."
-                    respond(
-                        text=(
-                            f"🔄 *SIEM Reconciliation for `{hunt_id}`*\n"
-                            f"*Mode:* `{mode_str}` | *Initiated by:* <@{user_id}>\n\n"
-                            f"{rows_text}"
-                        )
-                    )
-
-                self._run_hitl(
-                    f"reconcile {hunt_id}",
-                    _reconcile_work,
                     report_error=lambda msg: respond(text=msg),
                 )
                 return

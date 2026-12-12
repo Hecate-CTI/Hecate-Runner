@@ -201,16 +201,16 @@ class SlackAuthorizer:
                 return decision
 
         # 3. Channel check
-        if self.allowed_channels and channel_id:
+        if self.allowed_channels and (channel_id or action == SlackAction.DEPLOY):
             cand_channels = {channel_id}
             if channel_name:
                 cand_channels.add(channel_name)
                 cand_channels.add(f"#{channel_name.lstrip('#')}")
                 cand_channels.add(channel_name.lstrip("#"))
-            if not cand_channels.intersection(self.allowed_channels):
+            if not channel_id or not cand_channels.intersection(self.allowed_channels):
                 decision = AuthorizationDecision(
                     allowed=False,
-                    reason=f"Channel '{channel_id}' is not in allowed channels",
+                    reason=f"Channel '{channel_id or 'unknown'}' is not in allowed channels",
                     action=action,
                     actor=actor,
                     target=target,
