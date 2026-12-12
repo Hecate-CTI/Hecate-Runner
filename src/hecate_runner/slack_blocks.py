@@ -1326,7 +1326,7 @@ def build_reject_hunt_modal(hunt_id: str, private_metadata: str) -> dict[str, An
 def build_runner_status_card(settings: Settings) -> list[dict[str, Any]]:
     """Build an operational status card for /hecate status."""
     from hecate_runner.parked_store import list_parked
-    from hecate_runner.siem_drift import load_drift_state
+    from hecate_runner.siem_history import load_drift_state
     from hecate_runner.state import OrchestratorState
 
     state, quota_issue = OrchestratorState.load_or_explain(settings.state_file)

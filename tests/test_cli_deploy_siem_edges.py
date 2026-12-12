@@ -48,7 +48,7 @@ def test_siem_status_reflects_days_window(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("HECATE_WORKSPACE", str(tmp_path))
     with (
         patch(
-            "hecate_runner.commands.siem.siem_drift.get_siem_drift_metrics",
+            "hecate_runner.commands.siem.siem_history.get_siem_drift_metrics",
             return_value={
                 "sync_health_pct": 100.0,
                 "in_sync_count": 0,
@@ -62,7 +62,7 @@ def test_siem_status_reflects_days_window(tmp_path: Path, monkeypatch) -> None:
                 "target_drift_breakdown": {"splunk_spl": 3},
             },
         ),
-        patch("hecate_runner.commands.siem.siem_drift.get_drift_history", return_value=[]),
+        patch("hecate_runner.commands.siem.siem_history.get_drift_history", return_value=[]),
     ):
         result = runner.invoke(app, ["siem-status", "--days", "14"])
     assert result.exit_code == 0

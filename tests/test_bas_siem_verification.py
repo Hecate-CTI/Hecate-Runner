@@ -498,13 +498,9 @@ def test_historical_unproven_successes_do_not_inflate_alert_metrics(mock_siem_wo
 def test_legacy_alert_history_schema_migrates_without_granting_proof(tmp_path):
     import sqlite3
 
-    from hecate_runner.siem_drift import (
-        get_detection_validations,
-        get_drift_db_path,
-        get_siem_drift_metrics,
-    )
+    from hecate_runner import siem_drift, siem_history
 
-    db = get_drift_db_path(tmp_path)
+    db = siem_history.get_drift_db_path(tmp_path)
     db.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.closing(sqlite3.connect(db)) as connection, connection:
         connection.execute(
@@ -513,12 +509,13 @@ def test_legacy_alert_history_schema_migrates_without_granting_proof(tmp_path):
         connection.execute(
             "INSERT INTO detection_validations (hunt_id, technique_id, status, detection_latency_sec) VALUES ('H-OLD', 'T1033', 'verified_true_positive', 0.5)"
         )
-    init_drift_db(tmp_path).close()
-    row = get_detection_validations(tmp_path)[0]
+    siem_history.init_drift_db(tmp_path).close()
+    row = siem_history.get_detection_validations(tmp_path)[0]
     assert row["hunt_id"] == "H-OLD"
     assert row["siem_alert_fired"] == 0
     assert row["alert_search_id"] == ""
-    assert get_siem_drift_metrics(tmp_path)["bas_verified_alerts_count"] == 0
+    assert siem_history.get_siem_drift_metrics(tmp_path)["bas_verified_alerts_count"] == 0
+    assert siem_drift.get_detection_validations(tmp_path) == [row]
 
 
 def test_verify_detonation_alert_gracefully_handles_none_timestamps(

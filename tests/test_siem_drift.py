@@ -221,7 +221,7 @@ def test_undeploy_queries_for_hunt_live_invalidates_watermark(
         return True
 
     monkeypatch.setattr(
-        "hecate_runner.siem_drift.invalidate_hunt_drift_watermark",
+        "hecate_runner.siem_history.invalidate_hunt_drift_watermark",
         _track,
     )
 

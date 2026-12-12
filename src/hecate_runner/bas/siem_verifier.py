@@ -33,7 +33,7 @@ from hecate_runner.bas.siem_adapters import (
 from hecate_runner.bas.siem_elastic import ElasticVerificationAdapter
 from hecate_runner.bas.siem_splunk import SplunkVerificationAdapter
 from hecate_runner.private_data import shared_read_mode
-from hecate_runner.siem_drift import record_detection_validation
+from hecate_runner.siem_history import record_detection_validation
 
 log = logging.getLogger(__name__)
 
