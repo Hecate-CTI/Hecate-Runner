@@ -145,6 +145,24 @@ _NON_TARGET_METADATA_TAGS = frozenset(
     }
 )
 
+_GENERIC_INFRA_ASSETS = frozenset(
+    {"splunk", "splunk enterprise", "docker", "container runtime", "elasticsearch", "kibana"}
+)
+_MOBILE_PLATFORMS = frozenset({"android", "ios", "ipados", "mobile"})
+_SAAS_PLATFORMS = frozenset(
+    {
+        "saas",
+        "office 365",
+        "microsoft 365",
+        "azure ad",
+        "entra id",
+        "google workspace",
+        "okta",
+        "salesforce",
+        "servicenow",
+    }
+)
+
 # Curated catalog of recognizable third-party enterprise software / CMS / appliance targets
 # used when CTI items arrive without structured vendor/product metadata (e.g. RSS/OTX).
 # Each entry is checked against the declared estate profile before flagging out-of-scope,
@@ -154,13 +172,18 @@ _FOREIGN_PRODUCT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "WordPress",
         re.compile(
             r"\b(?:wordpress|wp-content|wp-admin|wp-login|wp-plugin|w3[\s_-]*total[\s_-]*cache|"
-            r"wp[\s_-]*maps[\s_-]*pro|avada[\s_-]*builder|elementor|woocommerce)\b",
+            r"wp[\s_-]*maps[\s_-]*pro|avada[\s_-]*builder|elementor|woocommerce|"
+            r"contact[\s_-]*form[\s_-]*7|yoast[\s_-]*seo|litespeed[\s_-]*cache|wpbakery)\b",
             re.IGNORECASE,
         ),
     ),
     ("Joomla", re.compile(r"\bjoomla\b", re.IGNORECASE)),
     ("Magento", re.compile(r"\bmagento\b", re.IGNORECASE)),
     ("SOGo", re.compile(r"\bsogo\b", re.IGNORECASE)),
+    ("Node-RED", re.compile(r"\bnode[\s_-]?red\b", re.IGNORECASE)),
+    ("FreeSWITCH", re.compile(r"\bfreeswitch\b", re.IGNORECASE)),
+    ("JetBrains TeamCity", re.compile(r"\b(?:jetbrains\s+)?teamcity\b", re.IGNORECASE)),
+    ("Flowise", re.compile(r"\bflowise\b", re.IGNORECASE)),
     (
         "Citrix NetScaler",
         re.compile(r"\b(?:netscaler|citrix\s+(?:adc|gateway|netscaler))\b", re.IGNORECASE),
@@ -181,7 +204,8 @@ _FOREIGN_PRODUCT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "Cisco",
         re.compile(
-            r"\b(?:cisco\s+(?:expressway|telepresence|ios\s+xe|asa|ftd|anyconnect|ise|cucm))\b",
+            r"\b(?:cisco\s+(?:expressway|telepresence|ios\s+xe|asa|ftd|anyconnect|ise|cucm|"
+            r"secure\s+email|ucs|catalyst))\b",
             re.IGNORECASE,
         ),
     ),
@@ -211,10 +235,23 @@ _FOREIGN_PRODUCT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("SonicWall", re.compile(r"\bsonicwall\b", re.IGNORECASE)),
     ("Barracuda", re.compile(r"\bbarracuda\b", re.IGNORECASE)),
     (
+        "Check Point",
+        re.compile(
+            r"\bcheck\s*point\s+(?:security\s+gateway|quantum|harmony|cloudguard)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    ("pfSense / OPNsense", re.compile(r"\b(?:pfsense|opnsense)\b", re.IGNORECASE)),
+    (
         "MOVEit / GoAnywhere / CrushFTP",
         re.compile(r"\b(?:moveit|goanywhere|crushftp)\b", re.IGNORECASE),
     ),
     ("SolarWinds", re.compile(r"\bsolarwinds\b", re.IGNORECASE)),
+    (
+        "ConnectWise / ScreenConnect",
+        re.compile(r"\b(?:connectwise|screenconnect)\b", re.IGNORECASE),
+    ),
+    ("ManageEngine", re.compile(r"\bmanageengine\b", re.IGNORECASE)),
     ("ColdFusion / Lucee", re.compile(r"\b(?:coldfusion|lucee)\b", re.IGNORECASE)),
     ("DrayTek", re.compile(r"\bdraytek\b", re.IGNORECASE)),
     ("Jellyfin", re.compile(r"\bjellyfin\b", re.IGNORECASE)),
@@ -224,15 +261,37 @@ _FOREIGN_PRODUCT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "Apache Struts / Tomcat",
         re.compile(r"\b(?:apache\s+struts|apache\s+tomcat)\b", re.IGNORECASE),
     ),
+    ("SAP NetWeaver", re.compile(r"\bsap\s+netweaver\b", re.IGNORECASE)),
+    (
+        "Oracle WebLogic / E-Business",
+        re.compile(
+            r"\b(?:oracle\s+weblogic|weblogic\s+server|oracle\s+e-business)\b", re.IGNORECASE
+        ),
+    ),
     ("Nextcloud / OwnCloud", re.compile(r"\b(?:nextcloud|owncloud)\b", re.IGNORECASE)),
     ("Zabbix", re.compile(r"\bzabbix\b", re.IGNORECASE)),
     ("Grafana", re.compile(r"\bgrafana\b", re.IGNORECASE)),
+    ("ServiceNow", re.compile(r"\bservicenow\b", re.IGNORECASE)),
+    ("Okta", re.compile(r"\bokta\b", re.IGNORECASE)),
 )
 
+_WINDOWS_HOST_SUBSYSTEM_RE = re.compile(
+    r"\b(?:windows\s+(?:10|11)\s+wsl2?|wslc?\.exe|windows\s+subsystem\s+for\s+linux|container\.exe)\b",
+    re.IGNORECASE,
+)
 _WINDOWS_ONLY_RE = re.compile(
-    r"\b(?:windows\s+(?:server|10|11|xp|7|8|defender|registry)|microsoft\s+windows|"
-    r"active\s+directory|ntlm|lsass|win32k|mshtml|powershell\.exe|regsvr32|rundll32|"
-    r"wmic|schtasks|msiexec|hklm\\|hkcu\\)\b",
+    r"\b(?:windows\s+(?:server|10|11|xp|7|8|defender|registry|kernel|event\s+id)|microsoft\s+windows|"
+    r"active\s+directory|ntlm|lsass(?:\.exe)?|win32k?|ntoskrnl|svchost\.exe|explorer\.exe|"
+    r"mshtml|powershell\.exe|cmd\.exe|certutil\.exe|bitsadmin\.exe|regsvr32|rundll32|"
+    r"wmic|schtasks|msiexec|mshta(?:\.exe)?|cscript(?:\.exe)?|wscript(?:\.exe)?|"
+    r"hklm\\|hkcu\\|hkey_local_machine|hkey_current_user|"
+    r"[a-z]:\\(?:users|windows|programdata)\\)\b|\.(?:msi|lnk)\b",
+    re.IGNORECASE,
+)
+_MOBILE_ONLY_RE = re.compile(
+    r"\b(?:android\s+(?:banking\s+)?(?:trojans?|malware|rats?|stealers?|spyware|loaders?|backdoors?|botnets?|apks?)|"
+    r"(?:ios|iphone|ipad)\s+(?:spyware|malware|implants?|jailbreaks?|exploits?)|"
+    r"dex\s+payloads?|dalvik|adb\s+(?:shell|connect))\b|\.apk\b",
     re.IGNORECASE,
 )
 _UNIX_OR_MAC_RE = re.compile(
@@ -299,6 +358,10 @@ def _extract_os_tokens(raw: str) -> list[str]:
             "macos",
             "darwin",
             "windows",
+            "android",
+            "ios",
+            "ipados",
+            "mobile",
         ):
             if re.search(rf"\b{re.escape(candidate)}\b", norm) and candidate not in tokens:
                 tokens.append(candidate)
@@ -363,6 +426,7 @@ class EstateProfile:
     application_phrases: tuple[str, ...] = ()
     priority_cves: tuple[str, ...] = ()
     explicit_non_windows: bool = False
+    explicit_non_mobile: bool = False
     unavailable_categories: tuple[str, ...] = ()
     raw_scope_text: str = ""
 
@@ -457,6 +521,7 @@ class EstateProfile:
             return cls(is_verified=False, profile_status=profile_status)
 
         explicit_non_windows = mentions_non_windows or (bool(os_list) and "windows" not in os_list)
+        explicit_non_mobile = bool(os_list) and not any(m in _MOBILE_PLATFORMS for m in os_list)
         all_apps = tuple(dict.fromkeys([*app_tokens, *app_phrases]))
         return cls(
             is_verified=True,
@@ -466,6 +531,7 @@ class EstateProfile:
             application_phrases=tuple(app_phrases),
             priority_cves=tuple(priority_cves),
             explicit_non_windows=explicit_non_windows,
+            explicit_non_mobile=explicit_non_mobile,
             unavailable_categories=tuple(unavailable),
             raw_scope_text=" ".join(raw_parts).lower(),
         )
@@ -694,15 +760,16 @@ class EstateScopeFilter:
             )
 
         matched_lead = self._matches_estate_asset(lead_text)
-        if matched_lead:
+        foreign_hits = _find_foreign(lead_text)
+        specific_lead = [m for m in matched_lead if m not in _GENERIC_INFRA_ASSETS]
+        if specific_lead:
             return EstateScopeDecision(
                 in_scope=True,
-                reason=f"matches verified estate asset {', '.join(matched_lead)}",
+                reason=f"matches verified estate asset {', '.join(specific_lead)}",
                 check_basis="matched_estate_asset",
-                matched_assets=tuple(matched_lead),
+                matched_assets=tuple(specific_lead),
             )
 
-        foreign_hits = _find_foreign(lead_text)
         if foreign_hits:
             return EstateScopeDecision(
                 in_scope=False,
@@ -711,6 +778,14 @@ class EstateScopeFilter:
                 ),
                 check_basis="foreign_product",
                 detected_targets=tuple(foreign_hits),
+            )
+
+        if matched_lead:
+            return EstateScopeDecision(
+                in_scope=True,
+                reason=f"matches verified estate asset {', '.join(matched_lead)}",
+                check_basis="matched_estate_asset",
+                matched_assets=tuple(matched_lead),
             )
 
         # If Nuclei template had structured tags/name that matched neither estate nor base OS,
@@ -724,7 +799,18 @@ class EstateScopeFilter:
                 detected_targets=(label,),
             )
 
-        # 4. OS / platform availability check (e.g., Windows-only threats on a Linux/macOS estate).
+        # 4. OS / platform & telemetry availability checks.
+        norm_platforms = {p.strip().lower() for p in platforms if str(p).strip()}
+        saas_unavailable = any("saas" in cat for cat in self.profile.unavailable_categories)
+
+        if saas_unavailable and norm_platforms and norm_platforms <= _SAAS_PLATFORMS:
+            return EstateScopeDecision(
+                in_scope=False,
+                reason="targets SaaS platforms only; SaaS audit telemetry is unavailable in environment.md",
+                check_basis="unavailable_telemetry",
+                detected_targets=tuple(sorted(norm_platforms)),
+            )
+
         if self.profile.explicit_non_windows:
             if item.source == "msrc":
                 return EstateScopeDecision(
@@ -733,11 +819,22 @@ class EstateScopeFilter:
                     check_basis="unavailable_platform",
                     detected_targets=("Windows",),
                 )
-            norm_platforms = {p.strip().lower() for p in platforms if str(p).strip()}
-            if norm_platforms == {"windows"}:
+            if (
+                norm_platforms
+                and "windows" in norm_platforms
+                and norm_platforms
+                <= ({"windows"} | (_SAAS_PLATFORMS if saas_unavailable else set()))
+            ):
                 return EstateScopeDecision(
                     in_scope=False,
                     reason="targets Windows platform only; verified environment.md is non-Windows",
+                    check_basis="unavailable_platform",
+                    detected_targets=("Windows",),
+                )
+            if _WINDOWS_HOST_SUBSYSTEM_RE.search(lead_text):
+                return EstateScopeDecision(
+                    in_scope=False,
+                    reason="targets Windows host subsystem (WSL2); verified environment.md is non-Windows",
                     check_basis="unavailable_platform",
                     detected_targets=("Windows",),
                 )
@@ -751,6 +848,37 @@ class EstateScopeFilter:
                     reason="targets Windows-specific components; verified environment.md is non-Windows",
                     check_basis="unavailable_platform",
                     detected_targets=("Windows",),
+                )
+
+        if self.profile.explicit_non_mobile:
+            if norm_platforms and norm_platforms <= _MOBILE_PLATFORMS:
+                return EstateScopeDecision(
+                    in_scope=False,
+                    reason="targets mobile OS only; verified environment.md is non-mobile",
+                    check_basis="unavailable_platform",
+                    detected_targets=("Mobile",),
+                )
+            if (
+                not norm_platforms
+                and _MOBILE_ONLY_RE.search(primary_text)
+                and not _UNIX_OR_MAC_RE.search(primary_text)
+            ):
+                return EstateScopeDecision(
+                    in_scope=False,
+                    reason="targets Android/iOS mobile threats; verified environment.md is non-mobile",
+                    check_basis="unavailable_platform",
+                    detected_targets=("Mobile",),
+                )
+            if (
+                not norm_platforms
+                and _MOBILE_ONLY_RE.search(lead_text)
+                and not _UNIX_OR_MAC_RE.search(lead_text)
+            ):
+                return EstateScopeDecision(
+                    in_scope=False,
+                    reason="targets Android/iOS mobile threats; verified environment.md is non-mobile",
+                    check_basis="unavailable_platform",
+                    detected_targets=("Mobile",),
                 )
 
         _ = research_text  # reserved for future research-evidence heuristics
