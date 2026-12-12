@@ -579,11 +579,19 @@ class OrchestratorGroundingMixin:
             req.grounding_section = previous_section
 
         try:
+            research_context = self._evidence_research_text(req.research_id)
+            vt_pivot_context = str(getattr(self, "_vt_pivot_context", "") or "")
+            if vt_pivot_context:
+                research_context = (
+                    f"{research_context}\n\n{vt_pivot_context}"
+                    if research_context
+                    else vt_pivot_context
+                )
             with self.metrics.measure("grounding_audit"):
                 report = audit_draft(
                     draft_text=draft_text,
                     cti_text=self._primary_evidence_text(item),
-                    research_text=self._evidence_research_text(req.research_id),
+                    research_text=research_context,
                     cti_techniques=[str(t) for t in (item.metadata.get("techniques") or [])],
                     technique_facts=technique_facts,
                     hunt_platforms=list(req.platforms),

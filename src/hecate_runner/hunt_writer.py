@@ -167,18 +167,24 @@ _COMMON_TLDS = frozenset(
 )
 _NON_DOMAIN_SUFFIXES = frozenset(
     [
+        "apk",
         "bat",
         "bin",
+        "bz2",
         "cache",
         "cmd",
         "conf",
         "config",
+        "cpl",
         "css",
         "csv",
         "dat",
+        "deb",
         "dll",
         "docx",
         "drv",
+        "dylib",
+        "elf",
         "exe",
         "gz",
         "htm",
@@ -188,6 +194,7 @@ _NON_DOMAIN_SUFFIXES = frozenset(
         "jsx",
         "json",
         "log",
+        "macho",
         "md",
         "ocx",
         "pdf",
@@ -198,6 +205,7 @@ _NON_DOMAIN_SUFFIXES = frozenset(
         "py",
         "pyc",
         "registry",
+        "rpm",
         "scr",
         "security",
         "so",
@@ -212,9 +220,11 @@ _NON_DOMAIN_SUFFIXES = frozenset(
         "wsf",
         "xlsx",
         "xml",
+        "xz",
         "yaml",
         "yml",
         "zip",
+        "7z",
     ]
 )
 
