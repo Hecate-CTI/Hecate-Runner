@@ -246,6 +246,35 @@ def test_forward_events_to_elastic_bulk_and_partial_errors(monkeypatch, tmp_path
     assert first_doc["process"]["executable"] == "/usr/bin/whoami"
 
 
+def test_elastic_bulk_requires_an_acknowledgment_for_each_input(tmp_path, monkeypatch):
+    import httpx
+
+    from hecate_runner.bas.forwarder import forward_events_to_elastic
+
+    monkeypatch.setenv("ELASTIC_API_KEY", "elastic-secret")
+    success = {"index": {"status": 201}}
+    for payload, expected in [
+        ({"errors": False}, 0),
+        ({"items": [success]}, 0),
+        ({"items": [success, success, success]}, 0),
+        ({"items": [None, success]}, 1),
+        ({"items": [success, success]}, 2),
+    ]:
+        response = httpx.Response(
+            200, json=payload, request=httpx.Request("POST", "http://localhost")
+        )
+        with mock.patch("httpx.Client.post", return_value=response):
+            assert (
+                forward_events_to_elastic(
+                    [{}, {}],
+                    elastic_url="http://localhost",
+                    index="test",
+                    workspace=tmp_path,
+                )
+                == expected
+            )
+
+
 def test_forward_events_to_elastic_rejects_wildcard_or_missing_credentials(monkeypatch):
     from hecate_runner.bas.forwarder import forward_events_to_elastic
 

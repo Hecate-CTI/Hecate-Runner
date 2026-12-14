@@ -524,14 +524,14 @@ def forward_events_to_elastic(
             resp.raise_for_status()
             payload = resp.json()
         items = payload.get("items") if isinstance(payload, dict) else None
-        if not isinstance(items, list):
-            if isinstance(payload, dict) and payload.get("errors") is False:
-                return len(events)
+        if not isinstance(items, list) or len(items) != len(events):
             log.warning("Unexpected Elasticsearch _bulk response payload")
             return 0
         accepted = 0
         for item in items:
-            op = item.get("index") or item.get("create") or {}
+            op = item.get("index") if isinstance(item, dict) else None
+            if not isinstance(op, dict):
+                continue
             status = op.get("status", 0)
             if isinstance(status, int) and 200 <= status < 300 and "error" not in op:
                 accepted += 1
