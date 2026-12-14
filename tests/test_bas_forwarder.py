@@ -246,11 +246,12 @@ def test_forward_events_to_elastic_bulk_and_partial_errors(monkeypatch, tmp_path
     assert first_doc["process"]["executable"] == "/usr/bin/whoami"
 
 
-def test_elastic_bulk_requires_an_acknowledgment_for_each_input(tmp_path):
+def test_elastic_bulk_requires_an_acknowledgment_for_each_input(tmp_path, monkeypatch):
     import httpx
 
     from hecate_runner.bas.forwarder import forward_events_to_elastic
 
+    monkeypatch.setenv("ELASTIC_API_KEY", "elastic-secret")
     success = {"index": {"status": 201}}
     for payload, expected in [
         ({"errors": False}, 0),
@@ -267,7 +268,6 @@ def test_elastic_bulk_requires_an_acknowledgment_for_each_input(tmp_path):
                 forward_events_to_elastic(
                     [{}, {}],
                     elastic_url="http://localhost",
-                    api_key="test",
                     index="test",
                     workspace=tmp_path,
                 )
