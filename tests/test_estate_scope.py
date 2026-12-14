@@ -749,3 +749,23 @@ def test_saas_audit_unavailable_telemetry_gates_saas_platforms(tmp_path: Path) -
     decision = filt.evaluate(item, platforms=("SaaS", "Office 365"))
     assert decision.in_scope is False
     assert decision.check_basis == "unavailable_telemetry"
+
+    m365_intake = CTIItem(
+        source="otx",
+        identifier="device-code-m365",
+        title="Device Code Phishing in Microsoft 365: Attack Analysis",
+        content="Attackers send device code OAuth lures against Microsoft 365 and Entra ID tenants.",
+        metadata={},
+    )
+    d2 = filt.evaluate(m365_intake)
+    assert d2.in_scope is False
+    assert d2.check_basis == "unavailable_telemetry"
+
+    mixed = CTIItem(
+        source="otx",
+        identifier="mixed-linux-entra",
+        title="Adversaries Abuse Entra ID Tokens and Linux Container Escape",
+        content="Attackers pivot from Entra ID to Kubernetes containers on Linux.",
+        metadata={},
+    )
+    assert filt.evaluate(mixed).in_scope is True
