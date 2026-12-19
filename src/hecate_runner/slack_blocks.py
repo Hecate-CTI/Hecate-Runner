@@ -6,7 +6,6 @@ MITRE ATT&CK badges, MISP links, and multi-column telemetry summaries.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import re
 from pathlib import Path
@@ -114,32 +113,9 @@ def sanitize_slack_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _frontmatter_lab_probe(frontmatter: dict[str, Any]) -> dict[str, Any] | None:
     """Rebuild a lab probe dict from hunt frontmatter fields."""
-    status = str(frontmatter.get("lab_probe") or "").strip().lower()
-    if not status:
-        return None
-    results = frontmatter.get("lab_probe_results") or []
-    if isinstance(results, str) and results.strip():
-        try:
-            results = json.loads(results)
-        except json.JSONDecodeError:
-            results = []
-    detail = frontmatter.get("lab_probe_detail") or ""
-    if isinstance(detail, str) and detail.startswith('"'):
-        with contextlib.suppress(json.JSONDecodeError):
-            detail = json.loads(detail)
-    provider = frontmatter.get("lab_probe_provider") or ""
-    if isinstance(provider, str) and provider.startswith('"'):
-        with contextlib.suppress(json.JSONDecodeError):
-            provider = json.loads(provider)
-    return {
-        "status": status,
-        "provider": str(provider or ""),
-        "window_days": int(frontmatter.get("lab_probe_window_days") or 0),
-        "total_hits": int(frontmatter.get("lab_probe_hits") or 0),
-        "queries_run": int(frontmatter.get("lab_probe_queries") or 0),
-        "detail": str(detail or ""),
-        "results": results if isinstance(results, list) else [],
-    }
+    from hecate_agent.core.lab_probe import probe_from_frontmatter
+
+    return probe_from_frontmatter(frontmatter) or None
 
 
 def _draft_review_signals(result: Any) -> str:
@@ -1054,21 +1030,11 @@ def build_pending_hunts_card(
                 details.append(f"*Publish check:* {blocking} blocking")
             elif hunt.get("publish_check") == "review":
                 details.append("*Publish check:* review")
-            lab_status = str(hunt.get("lab_probe") or "").strip().lower()
-            if lab_status and lab_status not in {"skipped"}:
-                provider = hunt.get("lab_probe_provider") or "lab"
-                window = hunt.get("lab_probe_window_days") or "?"
-                hits = hunt.get("lab_probe_hits")
-                if lab_status == "miss":
-                    details.append(f"*Lab hits:* miss on `{provider}` (0 in {window}d)")
-                elif lab_status == "unconfigured":
-                    details.append(f"*Lab hits:* `{provider}` not configured")
-                elif lab_status == "error":
-                    details.append(f"*Lab hits:* error on `{provider}`")
-                elif lab_status == "overmatch":
-                    details.append(f"*Lab hits:* overmatch on `{provider}` ({hits} in {window}d)")
-                else:
-                    details.append(f"*Lab hits:* {hits} on `{provider}` in {window}d")
+            from hecate_runner.lab_hits import format_lab_probe_slack
+
+            lab_text = format_lab_probe_slack(_frontmatter_lab_probe(hunt))
+            if lab_text:
+                details.append(lab_text)
             blocks.append(
                 {
                     "type": "section",

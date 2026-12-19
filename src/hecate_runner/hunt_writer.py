@@ -10,13 +10,14 @@ import json
 import logging
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import yaml
 from hecate_agent.core.atomic_write import atomic_write_text
+from hecate_agent.core.lab_probe import summarize_probe
 
 from hecate_runner.bas.approved import confirms_technique, result_fidelity_scope, result_status
 from hecate_runner.hecate_client import HypothesisResult
@@ -1034,12 +1035,61 @@ def _render_bas_verification(req: DraftHuntRequest) -> str:
     return "\n".join(lines)
 
 
-def _render_pivot_matrix(req: DraftHuntRequest) -> str:
-    """Render concrete operational pivoting guidance for SOC analysts."""
+def _is_cloud_scoped_hunt(req: DraftHuntRequest) -> bool:
+    """True only when a hunt is genuinely cloud/SaaS/identity-scoped.
+
+    ATT&CK often attaches IaaS/SaaS platform tags to web/appliance CVEs (e.g.
+    CVE-2024-3400 or GPUStack); do not route host or appliance hunts to CloudTrail.
+    """
     platforms_lower = {p.strip().lower() for p in req.platforms if p.strip()}
-    is_macos = any(p in ("macos", "darwin", "osx") for p in platforms_lower)
-    is_linux = any(p in ("linux", "containers", "kubernetes") for p in platforms_lower)
-    is_cloud = any(
+    sources_lower = {s.strip().lower() for s in (req.hypothesis.data_sources or []) if s.strip()}
+    has_host_or_appliance = any(
+        p
+        in (
+            "linux",
+            "containers",
+            "kubernetes",
+            "macos",
+            "darwin",
+            "osx",
+            "network devices",
+            "network device",
+            "appliance",
+            "firewall",
+            "adc",
+            "android",
+            "ios",
+            "chromeos",
+        )
+        or "win" in p
+        for p in platforms_lower
+    )
+    has_endpoint_telemetry = any(
+        tok in src
+        for src in sources_lower
+        for tok in (
+            "process_execution",
+            "file_operations",
+            "endpoint process",
+            "file events",
+            "registry_events",
+        )
+    )
+    has_explicit_cloud_source = any(
+        tok in src
+        for src in sources_lower
+        for tok in (
+            "cloudtrail",
+            "cloud_audit",
+            "cloud audit",
+            "entra",
+            "saas_audit",
+            "saas audit",
+            "gcp audit",
+            "azure activity",
+        )
+    )
+    has_cloud_platform = any(
         p
         in (
             "cloud",
@@ -1051,10 +1101,22 @@ def _render_pivot_matrix(req: DraftHuntRequest) -> str:
             "m365",
             "office365",
             "entra id",
+            "google workspace",
             "okta",
         )
         for p in platforms_lower
     )
+    return (has_explicit_cloud_source and not has_host_or_appliance) or (
+        not has_host_or_appliance and not has_endpoint_telemetry and has_cloud_platform
+    )
+
+
+def _render_pivot_matrix(req: DraftHuntRequest) -> str:
+    """Render concrete operational pivoting guidance for SOC analysts."""
+    platforms_lower = {p.strip().lower() for p in req.platforms if p.strip()}
+    is_macos = any(p in ("macos", "darwin", "osx") for p in platforms_lower)
+    is_linux = any(p in ("linux", "containers", "kubernetes") for p in platforms_lower)
+    is_cloud = _is_cloud_scoped_hunt(req)
 
     is_windows = any("win" in p for p in platforms_lower) or "registry_events" in set(
         req.hypothesis.data_sources or []
@@ -1199,7 +1261,7 @@ def _render_pivot_matrix(req: DraftHuntRequest) -> str:
     return "\n".join(lines)
 
 
-def _render_alerting_profile(req: DraftHuntRequest) -> str:
+def _render_alerting_profile(req: DraftHuntRequest, *, section_number: int = 5) -> str:
     """Render operational deployment mode, alerting tier, and rate-limiting guidance."""
     is_ioc = req.hypothesis.is_indicator_only
     platforms_lower = {p.strip().lower() for p in req.platforms if p.strip()}
@@ -1215,7 +1277,7 @@ def _render_alerting_profile(req: DraftHuntRequest) -> str:
         else f"Aggregate by {entity_key} (1-hour window); alert immediately on first occurrence."
     )
     return (
-        "#### 5. Operational Alerting Profile\n\n"
+        f"#### {section_number}. Operational Alerting Profile\n\n"
         f"- **Recommended Deployment Tier:** `{tier}`\n"
         f"- **Aggregation & Throttling:** {throttle}\n"
         "- **Target Queue:** SOC Primary Queue for single-host detection; IR Priority Queue if multi-host correlation is observed.\n"
@@ -1395,7 +1457,7 @@ def _render_soc_triage_playbook(req: DraftHuntRequest) -> str:
             "- **Observable Robustness:** IOC-centric (Pyramid of Pain: Hashes / IP Addresses / Domains). Fragile and easily changed by adversary.\n"
             "- **Event Robustness:** Sensor & perimeter logging (Proxy, DNS, Firewall, EDR network events).\n"
             "- **Adversary Evasion Cost:** Low — adversary can rapidly alter domain or IP infrastructure.\n\n"
-            + _render_alerting_profile(req)
+            + _render_alerting_profile(req, section_number=4)
         )
 
     techniques = ", ".join(req.hypothesis.techniques) if req.hypothesis.techniques else "Unmapped"
@@ -1403,23 +1465,7 @@ def _render_soc_triage_playbook(req: DraftHuntRequest) -> str:
     platforms_lower = {p.strip().lower() for p in req.platforms if p.strip()}
 
     # Cloud / SaaS / Identity Triage Playbook
-    if any(
-        p
-        in (
-            "iaas",
-            "saas",
-            "cloud",
-            "aws",
-            "gcp",
-            "azure",
-            "office365",
-            "m365",
-            "entra id",
-            "google workspace",
-            "okta",
-        )
-        for p in platforms_lower
-    ):
+    if _is_cloud_scoped_hunt(req):
         return (
             "\n### SOC Responder Triage Playbook (ADS-Lite)\n\n"
             f"**Target Technique:** `{techniques}`  \n"
@@ -1592,7 +1638,7 @@ def _render_soc_triage_playbook(req: DraftHuntRequest) -> str:
     )
 
 
-def _render_siem_deployments(req: DraftHuntRequest) -> str:
+def _render_siem_deployments(req: DraftHuntRequest, *, readiness: str = "") -> str:
     """Render automated SIEM/EDR query deployment receipts."""
     if not req.siem_deployments:
         return ""
@@ -1606,7 +1652,11 @@ def _render_siem_deployments(req: DraftHuntRequest) -> str:
         dialect = tgt.split("_")[-1].upper() if "_" in tgt else tgt
         status = d.get("status", "unknown")
         remote_id = d.get("remote_id") or "—"
-        detail = d.get("detail", "")
+        detail = str(d.get("detail", ""))
+        if readiness and readiness != "unvalidated" and "readiness=unvalidated" in detail:
+            # Deploy safety ran before lab_probe updated readiness; strip the stale token.
+            detail = re.sub(r";\s*readiness=unvalidated\b|readiness=unvalidated;\s*", "", detail)
+            detail = detail.replace("readiness=unvalidated", f"readiness={readiness}")
         lines.append(f"| `{tgt}` | `{dialect}` | `{status}` | `{remote_id}` | {detail} |")
     lines.append("")
     return "\n".join(lines)
@@ -1623,31 +1673,30 @@ def _lab_probe_is_real(probe: dict[str, Any] | None) -> bool:
     return status in {"hit", "miss", "overmatch"}
 
 
-def _render_check_data_sources(req: DraftHuntRequest) -> str:
+def render_probe_check(probe: dict[str, Any]) -> str:
     """CHECK execution block: lab numbers when real, otherwise blatantly UNVALIDATED."""
-    probe = req.lab_probe or {}
-    if _lab_probe_is_real(probe):
+    real = _lab_probe_is_real(probe)
+    if real or (probe.get("results") and probe.get("provider") not in (None, "", "mock")):
         provider = str(probe.get("provider") or "lab")
         window = int(probe.get("window_days") or 0)
         hits = int(probe.get("total_hits") or 0)
         status = str(probe.get("status") or "")
         detail = str(probe.get("detail") or "").strip()
-        quality = f"Lab probe `{status}`"
-        if detail:
-            quality = f"{quality} — {detail}"
         return (
             "### Data Source Information\n\n"
             f"- **Index/Data Source:** `{provider}` (lab probe)\n"
             f"- **Time Range:** Past {window} day(s) (lab probe)\n"
-            f"- **Events Analyzed:** {hits} (lab probe: `{status}`)\n"
-            f"- **Data Quality:** {quality}\n"
+            f"- **Execution:** `{probe['execution']}` — {detail}\n"
+            f"- **Query matches:** {hits} (`{status}`)\n"
+            f"- **Telemetry coverage:** `{probe['coverage']}`\n"
+            + ("- **Readiness:** UNVALIDATED\n" if not real else "")
         )
     reason = ""
     if probe.get("status"):
         reason = (
             f" Last probe: `{probe.get('status')}`"
             f" via `{probe.get('provider') or 'unknown'}`"
-            f" — mock/skipped/error does not count."
+            f" — CHECK requires a completed probe."
         )
     return (
         "### Data Source Information\n\n"
@@ -1677,9 +1726,8 @@ def _render_keep_section(req: DraftHuntRequest) -> str:
     )
 
 
-def _render_lab_probe(req: DraftHuntRequest) -> str:
+def render_lab_probe(probe: dict[str, Any]) -> str:
     """Render draft-time lab SIEM hit/miss next to hunting queries."""
-    probe = req.lab_probe or {}
     if not probe:
         return ""
     status = str(probe.get("status") or "").strip().lower()
@@ -1693,17 +1741,20 @@ def _render_lab_probe(req: DraftHuntRequest) -> str:
         f"- **Provider:** `{provider}`",
         f"- **Window:** {window} day(s)",
         f"- **Result:** `{status}`" + (f" — {detail}" if detail else ""),
+        f"- **Execution:** `{probe['execution']}`",
+        f"- **Telemetry coverage:** `{probe['coverage']}`",
+        f"- **Query finding:** `{probe['finding']}`",
     ]
     if not _lab_probe_is_real(probe):
         lines.append(
             "- **Readiness:** UNVALIDATED — this probe does not satisfy CHECK "
-            "(mock / skipped / error)"
+            "(a completed live probe is required)"
         )
     results = probe.get("results") or []
     if isinstance(results, list) and results:
         lines.append("")
-        lines.append("| Query | Hits | Window | Outcome |")
-        lines.append("| :--- | ---: | ---: | :--- |")
+        lines.append("| Query | Hits | Window | Outcome | Detail |")
+        lines.append("| :--- | ---: | ---: | :--- | :--- |")
         for item in results:
             if not isinstance(item, dict):
                 continue
@@ -1711,13 +1762,16 @@ def _render_lab_probe(req: DraftHuntRequest) -> str:
             hits = item.get("hits", 0)
             w = item.get("window_days", window)
             outcome = str(item.get("outcome") or "")
-            lines.append(f"| `{qf}` | {hits} | {w}d | `{outcome}` |")
+            reason = " ".join(str(item.get("detail") or "").splitlines()).replace("|", r"\|")
+            lines.append(f"| `{qf}` | {hits} | {w}d | `{outcome}` | {reason} |")
     lines.append("")
     return "\n".join(lines)
 
 
 def render_draft(req: DraftHuntRequest) -> str:
     """Return the full markdown content for a draft hunt."""
+    if req.lab_probe:
+        req = replace(req, lab_probe=summarize_probe(req.lab_probe))
     hyp = req.hypothesis
     # Frontmatter carries only real, validated values; an unmapped field is
     # left empty rather than filled with a stand-in. "TXXXX" and
@@ -1868,14 +1922,14 @@ Source CTI:
 
 ## CHECK: Execute & Analyze
 
-{_render_check_data_sources(req)}
+{render_probe_check(req.lab_probe)}
 {_render_detection_guidance(req)}### Hunting Queries
 
 {_render_sigma_rejections(req)}{_render_sigma_section(req)}{_render_review_gaps(req)}
 {_render_atomic_tests(techniques, platforms=req.platforms)}
 {_render_bas_verification(req)}
-{_render_lab_probe(req)}
-{_render_siem_deployments(req)}
+{render_lab_probe(req.lab_probe)}
+{_render_siem_deployments(req, readiness=readiness)}
 ---
 
 {_render_keep_section(req)}{_render_soc_triage_playbook(req)}
@@ -1931,6 +1985,9 @@ Source CTI:
         f"publish_findings: {json.dumps(publish_findings)}\n"
         + (
             f"lab_probe: {req.lab_probe.get('status')}\n"
+            f"lab_probe_execution: {req.lab_probe['execution']}\n"
+            f"lab_probe_coverage: {req.lab_probe['coverage']}\n"
+            f"lab_probe_finding: {req.lab_probe['finding']}\n"
             f"lab_probe_provider: {json.dumps(req.lab_probe.get('provider') or '')}\n"
             f"lab_probe_window_days: {int(req.lab_probe.get('window_days') or 0)}\n"
             f"lab_probe_hits: {int(req.lab_probe.get('total_hits') or 0)}\n"
