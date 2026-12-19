@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Re-probe Public hunts against live Splunk; strip mock BAS credit.
+"""Re-probe Public hunts against the configured SIEM; strip mock BAS credit.
 
-Updates lab_probe frontmatter + CHECK Events Analyzed when a real probe runs.
+Updates lab probe frontmatter and the corresponding Markdown sections when a real probe runs.
 Does not invent KEEP findings. Run as a user that can write the workspace.
 
   cd Hecate-Runner
@@ -16,7 +16,8 @@ import sys
 from pathlib import Path
 
 from hecate_runner.config import Settings
-from hecate_runner.lab_hits import probe_lab_hits
+from hecate_runner.hunt_writer import render_lab_probe, render_probe_check
+from hecate_runner.lab_hits import discover_query_files, probe_lab_hits
 from hecate_runner.lifecycle import parse_hunt_frontmatter
 from hecate_runner.workspace_paths import write_artifact
 
@@ -43,7 +44,7 @@ def _upsert_fm(raw_yaml: str, updates: dict[str, object]) -> str:
             seen.add(key)
         else:
             out.append(line)
-    for key in keys - seen:
+    for key in sorted(keys - seen):
         val = updates[key]
         if isinstance(val, (dict, list)):
             rendered = json.dumps(val)
@@ -57,25 +58,14 @@ def _upsert_fm(raw_yaml: str, updates: dict[str, object]) -> str:
     return "".join(out)
 
 
-def _patch_check(body: str, provider: str, window: int, hits: int, status: str, detail: str) -> str:
-    quality = f"Lab probe `{status}`"
-    if detail:
-        quality = f"{quality} — {detail}"
-    block = (
-        "### Data Source Information\n\n"
-        f"- **Index/Data Source:** `{provider}` (lab probe)\n"
-        f"- **Time Range:** Past {window} day(s) (lab probe)\n"
-        f"- **Events Analyzed:** {hits} (lab probe: `{status}`)\n"
-        f"- **Data Quality:** {quality}\n"
+def _replace_section(body: str, heading: str, block: str) -> str:
+    return re.sub(
+        rf"^{re.escape(heading)}$.*?(?=^#{{1,3}} |\Z)",
+        lambda _: block.rstrip() + "\n\n",
+        body,
+        count=1,
+        flags=re.MULTILINE | re.DOTALL,
     )
-    if re.search(r"### Data Source Information\n", body):
-        return re.sub(
-            r"### Data Source Information\n[\s\S]*?(?=\n### |\n## )",
-            block + "\n",
-            body,
-            count=1,
-        )
-    return body
 
 
 def main() -> int:
@@ -111,7 +101,7 @@ def main() -> int:
                 updates["bas_status"] = "simulation_match"
 
         qdir = workspace / "queries" / hunt_id
-        if qdir.is_dir() and any(qdir.glob("*.spl")):
+        if fm.get("lab_probe") or discover_query_files(qdir, settings.query_provider):
             report = probe_lab_hits(
                 hunt_id,
                 qdir,
@@ -127,6 +117,9 @@ def main() -> int:
             updates.update(
                 {
                     "lab_probe": report.status,
+                    "lab_probe_execution": report.execution,
+                    "lab_probe_coverage": report.coverage,
+                    "lab_probe_finding": report.finding,
                     "lab_probe_provider": report.provider,
                     "lab_probe_window_days": report.window_days,
                     "lab_probe_hits": report.total_hits,
@@ -135,23 +128,19 @@ def main() -> int:
                     "lab_probe_results": [r.to_dict() for r in report.results],
                 }
             )
-            if report.status in {"hit", "miss", "overmatch"}:
-                body = _patch_check(
-                    body,
-                    report.provider,
-                    report.window_days,
-                    report.total_hits,
-                    report.status,
-                    report.detail,
-                )
+            probe = report.to_dict()
+            body = _replace_section(body, "### Data Source Information", render_probe_check(probe))
+            body = _replace_section(body, "### Lab query probe", render_lab_probe(probe))
+            if fm.get("readiness") == "lab_probed" and report.execution != "complete":
+                updates["readiness"] = "unvalidated"
             print(f"{hunt_id}: lab={report.status} hits={report.total_hits} q={report.queries_run}")
         else:
-            print(f"{hunt_id}: no .spl queries — skipped probe")
+            print(f"{hunt_id}: no native queries — skipped probe")
 
         if not updates and body == parse_hunt_frontmatter(text)[2]:
             continue
         new_yaml = _upsert_fm(raw_yaml, updates) if updates else raw_yaml
-        new_text = f"---\n{new_yaml}---\n{body.lstrip()}"
+        new_text = f"---{new_yaml}---\n{body.lstrip()}"
         write_artifact(path, new_text, workspace)
         if updates and "lab_probe" not in updates:
             print(f"{hunt_id}: updated frontmatter {sorted(updates)}")

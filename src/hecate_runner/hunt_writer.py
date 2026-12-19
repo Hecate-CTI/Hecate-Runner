@@ -10,13 +10,14 @@ import json
 import logging
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import yaml
 from hecate_agent.core.atomic_write import atomic_write_text
+from hecate_agent.core.lab_probe import summarize_probe
 
 from hecate_runner.bas.approved import confirms_technique, result_fidelity_scope, result_status
 from hecate_runner.hecate_client import HypothesisResult
@@ -1635,31 +1636,30 @@ def _lab_probe_is_real(probe: dict[str, Any] | None) -> bool:
     return status in {"hit", "miss", "overmatch"}
 
 
-def _render_check_data_sources(req: DraftHuntRequest) -> str:
+def render_probe_check(probe: dict[str, Any]) -> str:
     """CHECK execution block: lab numbers when real, otherwise blatantly UNVALIDATED."""
-    probe = req.lab_probe or {}
-    if _lab_probe_is_real(probe):
+    real = _lab_probe_is_real(probe)
+    if real or (probe.get("results") and probe.get("provider") not in (None, "", "mock")):
         provider = str(probe.get("provider") or "lab")
         window = int(probe.get("window_days") or 0)
         hits = int(probe.get("total_hits") or 0)
         status = str(probe.get("status") or "")
         detail = str(probe.get("detail") or "").strip()
-        quality = f"Lab probe `{status}`"
-        if detail:
-            quality = f"{quality} — {detail}"
         return (
             "### Data Source Information\n\n"
             f"- **Index/Data Source:** `{provider}` (lab probe)\n"
             f"- **Time Range:** Past {window} day(s) (lab probe)\n"
-            f"- **Events Analyzed:** {hits} (lab probe: `{status}`)\n"
-            f"- **Data Quality:** {quality}\n"
+            f"- **Execution:** `{probe['execution']}` — {detail}\n"
+            f"- **Query matches:** {hits} (`{status}`)\n"
+            f"- **Telemetry coverage:** `{probe['coverage']}`\n"
+            + ("- **Readiness:** UNVALIDATED\n" if not real else "")
         )
     reason = ""
     if probe.get("status"):
         reason = (
             f" Last probe: `{probe.get('status')}`"
             f" via `{probe.get('provider') or 'unknown'}`"
-            f" — mock/skipped/error does not count."
+            f" — CHECK requires a completed probe."
         )
     return (
         "### Data Source Information\n\n"
@@ -1689,9 +1689,8 @@ def _render_keep_section(req: DraftHuntRequest) -> str:
     )
 
 
-def _render_lab_probe(req: DraftHuntRequest) -> str:
+def render_lab_probe(probe: dict[str, Any]) -> str:
     """Render draft-time lab SIEM hit/miss next to hunting queries."""
-    probe = req.lab_probe or {}
     if not probe:
         return ""
     status = str(probe.get("status") or "").strip().lower()
@@ -1705,17 +1704,20 @@ def _render_lab_probe(req: DraftHuntRequest) -> str:
         f"- **Provider:** `{provider}`",
         f"- **Window:** {window} day(s)",
         f"- **Result:** `{status}`" + (f" — {detail}" if detail else ""),
+        f"- **Execution:** `{probe['execution']}`",
+        f"- **Telemetry coverage:** `{probe['coverage']}`",
+        f"- **Query finding:** `{probe['finding']}`",
     ]
     if not _lab_probe_is_real(probe):
         lines.append(
             "- **Readiness:** UNVALIDATED — this probe does not satisfy CHECK "
-            "(mock / skipped / error)"
+            "(a completed live probe is required)"
         )
     results = probe.get("results") or []
     if isinstance(results, list) and results:
         lines.append("")
-        lines.append("| Query | Hits | Window | Outcome |")
-        lines.append("| :--- | ---: | ---: | :--- |")
+        lines.append("| Query | Hits | Window | Outcome | Detail |")
+        lines.append("| :--- | ---: | ---: | :--- | :--- |")
         for item in results:
             if not isinstance(item, dict):
                 continue
@@ -1723,13 +1725,16 @@ def _render_lab_probe(req: DraftHuntRequest) -> str:
             hits = item.get("hits", 0)
             w = item.get("window_days", window)
             outcome = str(item.get("outcome") or "")
-            lines.append(f"| `{qf}` | {hits} | {w}d | `{outcome}` |")
+            reason = " ".join(str(item.get("detail") or "").splitlines()).replace("|", r"\|")
+            lines.append(f"| `{qf}` | {hits} | {w}d | `{outcome}` | {reason} |")
     lines.append("")
     return "\n".join(lines)
 
 
 def render_draft(req: DraftHuntRequest) -> str:
     """Return the full markdown content for a draft hunt."""
+    if req.lab_probe:
+        req = replace(req, lab_probe=summarize_probe(req.lab_probe))
     hyp = req.hypothesis
     # Frontmatter carries only real, validated values; an unmapped field is
     # left empty rather than filled with a stand-in. "TXXXX" and
@@ -1880,13 +1885,13 @@ Source CTI:
 
 ## CHECK: Execute & Analyze
 
-{_render_check_data_sources(req)}
+{render_probe_check(req.lab_probe)}
 {_render_detection_guidance(req)}### Hunting Queries
 
 {_render_sigma_rejections(req)}{_render_sigma_section(req)}{_render_review_gaps(req)}
 {_render_atomic_tests(techniques, platforms=req.platforms)}
 {_render_bas_verification(req)}
-{_render_lab_probe(req)}
+{render_lab_probe(req.lab_probe)}
 {_render_siem_deployments(req, readiness=readiness)}
 ---
 
@@ -1943,6 +1948,9 @@ Source CTI:
         f"publish_findings: {json.dumps(publish_findings)}\n"
         + (
             f"lab_probe: {req.lab_probe.get('status')}\n"
+            f"lab_probe_execution: {req.lab_probe['execution']}\n"
+            f"lab_probe_coverage: {req.lab_probe['coverage']}\n"
+            f"lab_probe_finding: {req.lab_probe['finding']}\n"
             f"lab_probe_provider: {json.dumps(req.lab_probe.get('provider') or '')}\n"
             f"lab_probe_window_days: {int(req.lab_probe.get('window_days') or 0)}\n"
             f"lab_probe_hits: {int(req.lab_probe.get('total_hits') or 0)}\n"

@@ -127,3 +127,53 @@ def test_format_lab_probe_slack_calls_out_forbidden_mock() -> None:
     )
     assert "FORBIDDEN" in text
     assert "mock" in text.lower()
+
+
+def test_missing_index_and_miss_are_incomplete(tmp_path, monkeypatch):
+    import httpx
+
+    from hecate_runner.query_execution import ElasticQueryProvider
+
+    provider = ElasticQueryProvider(
+        env_overrides={
+            "ELASTIC_URL": "https://example.test",
+            "ELASTIC_API_KEY": "fixture",
+            "ELASTIC_INDEX": "lab",
+        }
+    )
+    (tmp_path / "missing.eql").write_text("file where true")
+    (tmp_path / "present.eql").write_text("network where true")
+
+    def respond(client, url, *, json, **kwargs):
+        request = httpx.Request("POST", url)
+        if json["query"].startswith("file"):
+            return httpx.Response(
+                404, request=request, json={"error": {"type": "index_not_found_exception"}}
+            )
+        return httpx.Response(200, request=request, json={"hits": {"events": []}})
+
+    monkeypatch.setattr(httpx.Client, "post", respond)
+    report = probe_lab_hits("H-0073", tmp_path, provider=provider)
+    assert (report.status, report.execution, report.coverage) == (
+        "incomplete",
+        "incomplete",
+        "missing_source",
+    )
+    assert report.finding == "no_matches_in_completed_queries"
+    assert [(r.query_file, r.outcome) for r in report.results] == [
+        ("missing.eql", "error"),
+        ("present.eql", "miss"),
+    ]
+    assert "incomplete" in format_lab_probe_slack(report)
+
+
+def test_empty_and_capped_files_do_not_become_misses(tmp_path):
+    (tmp_path / "a.spl").touch()
+    (tmp_path / "b.spl").write_text("index=main")
+    provider = MockQueryProvider()
+    report = probe_lab_hits("H-0001", tmp_path, provider=provider, max_queries=1)
+    assert report.status == "skipped"
+    assert report.queries_run == provider.call_count == 0
+    report = probe_lab_hits("H-0001", tmp_path, provider=provider)
+    assert report.status == "incomplete"
+    assert report.queries_run == 1

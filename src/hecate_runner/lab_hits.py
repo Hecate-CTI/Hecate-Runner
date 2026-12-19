@@ -11,6 +11,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from hecate_agent.core.lab_probe import summarize_probe
+
 from hecate_runner.execution.safe_gate import SafeExecutionGate
 from hecate_runner.execution.scheduler import DIALECT_EXTENSIONS
 from hecate_runner.query_execution import ProposedQuery, QueryProvider, get_provider
@@ -32,6 +34,8 @@ class LabHitResult:
     outcome: str  # hit | miss | overmatch | error | skipped
     detail: str = ""
 
+    coverage: str = "unknown"
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -42,22 +46,38 @@ class LabProbeReport:
 
     provider: str
     window_days: int
-    status: str  # hit | miss | overmatch | error | skipped | unconfigured
+    status: str = "skipped"  # Recomputed when per-query evidence is available.
     total_hits: int = 0
     queries_run: int = 0
     detail: str = ""
     results: list[LabHitResult] = field(default_factory=list)
 
+    execution: str = field(init=False)
+    coverage: str = field(init=False)
+    finding: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        evidence = summarize_probe(
+            {
+                "provider": self.provider,
+                "window_days": self.window_days,
+                "status": self.status,
+                "total_hits": self.total_hits,
+                "queries_run": self.queries_run,
+                "detail": self.detail,
+                "results": [r.to_dict() for r in self.results],
+            }
+        )
+        self.status = evidence["status"]
+        self.total_hits = evidence["total_hits"]
+        self.queries_run = evidence["queries_run"]
+        self.detail = evidence["detail"]
+        self.execution = evidence["execution"]
+        self.coverage = evidence["coverage"]
+        self.finding = evidence["finding"]
+
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "provider": self.provider,
-            "window_days": self.window_days,
-            "status": self.status,
-            "total_hits": self.total_hits,
-            "queries_run": self.queries_run,
-            "detail": self.detail,
-            "results": [r.to_dict() for r in self.results],
-        }
+        return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> LabProbeReport | None:
@@ -128,37 +148,6 @@ def discover_query_files(query_dir: Path, provider_name: str) -> list[Path]:
     return unique
 
 
-def _map_outcome(gate_outcome: str, matched_count: int) -> str:
-    if gate_outcome == "clean":
-        return "miss"
-    if gate_outcome == "hits_detected":
-        return "hit"
-    if gate_outcome == "overmatch":
-        return "overmatch"
-    if gate_outcome == "error":
-        return "error"
-    return "hit" if matched_count > 0 else "miss"
-
-
-def _aggregate_status(results: list[LabHitResult]) -> tuple[str, int, str]:
-    if not results:
-        return "skipped", 0, "no query files executed"
-    total = sum(r.hits for r in results)
-    errors = [r for r in results if r.outcome == "error"]
-    hits = [r for r in results if r.outcome in ("hit", "overmatch")]
-    if hits:
-        status = "overmatch" if any(r.outcome == "overmatch" for r in hits) else "hit"
-        detail = f"{len(results)} quer{'y' if len(results) == 1 else 'ies'}, {total} hit(s)"
-        return status, total, detail
-    if errors and len(errors) == len(results):
-        return "error", 0, errors[0].detail or "all lab queries failed"
-    if errors:
-        detail = f"{len(results)} quer{'y' if len(results) == 1 else 'ies'}, 0 hits, {len(errors)} error(s)"
-        return "miss", 0, detail
-    detail = f"{len(results)} quer{'y' if len(results) == 1 else 'ies'}, 0 hits"
-    return "miss", 0, detail
-
-
 def probe_lab_hits(
     hunt_id: str,
     query_dir: Path,
@@ -222,10 +211,15 @@ def probe_lab_hits(
     )
 
     results: list[LabHitResult] = []
-    for path in files[: max(1, max_queries)]:
+    for index, path in enumerate(files):
+        if index >= max(1, max_queries):
+            results.append(
+                LabHitResult(path.name, provider.name, 0, window, "skipped", "query limit reached")
+            )
+            continue
         try:
             text = path.read_text(encoding="utf-8").strip()
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             results.append(
                 LabHitResult(
                     query_file=path.name,
@@ -274,7 +268,9 @@ def probe_lab_hits(
             )
             continue
 
-        outcome = _map_outcome(safe.outcome, safe.matched_count)
+        outcome = {"clean": "miss", "hits_detected": "hit", "overmatch": "overmatch"}.get(
+            safe.outcome, "error"
+        )
         results.append(
             LabHitResult(
                 query_file=path.name,
@@ -283,19 +279,13 @@ def probe_lab_hits(
                 window_days=window,
                 outcome=outcome,
                 detail=(safe.detail or "")[:240],
+                coverage=safe.coverage,
             )
         )
 
-    status, total_hits, detail = _aggregate_status(
-        [r for r in results if r.outcome != "skipped"] or results
-    )
     report = LabProbeReport(
         provider=provider.name,
         window_days=window,
-        status=status,
-        total_hits=total_hits,
-        queries_run=sum(1 for r in results if r.outcome != "skipped"),
-        detail=f"{detail} in {window}d",
         results=results,
     )
     log.info(
@@ -313,6 +303,9 @@ def format_lab_probe_slack(probe: dict[str, Any] | LabProbeReport | None) -> str
     data = probe.to_dict() if isinstance(probe, LabProbeReport) else probe
     if not data or not isinstance(data, dict):
         return ""
+    if not data.get("status"):
+        return ""
+    data = summarize_probe(data)
     status = str(data.get("status") or "").strip().lower()
     detail = str(data.get("detail") or "")
     if not status or status == "skipped":
@@ -322,6 +315,8 @@ def format_lab_probe_slack(probe: dict[str, Any] | LabProbeReport | None) -> str
     hits = data.get("total_hits")
     if status == "unconfigured":
         return f"*Lab hits:* `{provider}` not configured — {data.get('detail') or 'missing credentials'}."
+    if status == "incomplete":
+        return f"*Lab hits:* incomplete on `{provider}` — {detail}."
     if status == "error":
         if "mock" in detail.lower() or provider.lower() == "mock":
             return "*Lab hits:* FORBIDDEN — mock provider is not a live lab. Set a real SIEM."

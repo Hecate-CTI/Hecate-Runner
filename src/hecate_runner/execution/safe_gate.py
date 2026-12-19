@@ -152,6 +152,8 @@ class SafeExecutionResult:
     triage_report: Any | None = None
     pivot_results: list[Any] = field(default_factory=list)
 
+    coverage: str = "unknown"
+
     @property
     def ok(self) -> bool:
         """True if the query executed safely without system error (clean or hits)."""
@@ -230,6 +232,7 @@ class SafeExecutionGate:
                     target=self.provider.name,
                     outcome="error",
                     matched_count=0,
+                    coverage=count_res.coverage,
                     detail=f"COUNT-FIRST pre-flight failed: {count_res.detail}",
                     executed_at=count_res.executed_at,
                     count_query=count_query_text,
@@ -309,6 +312,7 @@ class SafeExecutionGate:
                     target=self.provider.name,
                     outcome="error",
                     matched_count=matched_count,
+                    coverage=raw_res.coverage,
                     detail=f"Raw telemetry retrieval failed after count match: {raw_res.detail}",
                     executed_at=raw_res.executed_at,
                     count_query=count_query_text,
