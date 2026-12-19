@@ -152,6 +152,28 @@ class Settings(BaseSettings):
             "MalwareBazaar, IOC dumps), tracked separately from behavioral hunt drafts."
         ),
     )
+    min_indicator_sweep_count: int = Field(
+        default=3,
+        ge=1,
+        le=1000,
+        alias="HECATE_RUNNER_MIN_INDICATOR_SWEEP_COUNT",
+        description=(
+            "Minimum indicator count required before a narrative-free indicator dump "
+            "spawns a standalone hunt draft. Smaller dumps are appended to the private "
+            "watchlist (.hecate/watchlist.jsonl) instead."
+        ),
+    )
+    max_techniques_per_hunt: int = Field(
+        default=12,
+        ge=1,
+        le=50,
+        alias="HECATE_RUNNER_MAX_TECHNIQUES_PER_HUNT",
+        description=(
+            "Upper bound on ATT&CK techniques retained per hunt draft after grounding "
+            "(CTI-asserted techniques take priority, followed by observed behavior, "
+            "wording matches, and model additions)."
+        ),
+    )
     max_research_runs_per_day: int = Field(
         default=10,
         ge=0,
