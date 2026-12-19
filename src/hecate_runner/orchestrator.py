@@ -1070,7 +1070,7 @@ class Orchestrator(
         with self.metrics.measure("attack_lookup"):
             tactics, platforms = self._resolve_ttps(
                 hypothesis.techniques,
-                scope_text=" ".join([hypothesis.hypothesis, hypothesis.location]),
+                scope_text=" ".join([hypothesis.hypothesis, hypothesis.behavior, hypothesis.location]),
                 facts=technique_facts,
                 protected=[*cti_techniques, *(tid for tid, _ in candidates), *observed_ids],
                 asserted=cti_techniques,
