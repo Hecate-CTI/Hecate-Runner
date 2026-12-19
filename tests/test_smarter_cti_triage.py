@@ -47,18 +47,19 @@ class _StubProvider(CTIProvider):
 def _sweep_item(
     source: str = "abuse_ch", identifier: str = "ioc-1", hash_char: str = "a"
 ) -> CTIItem:
-    sample_hash = hash_char * 64
+    digests = [hash_char * 64, (hash_char * 63) + "1", (hash_char * 63) + "2"]
+    bullets = "\n".join(f"- {d}" for d in digests)
     return CTIItem(
         content=(
             f"ThreatFox daily indicators ({source}).\n"
-            f"Indicators (1 total): sha256-hash (1)\n"
-            f"- {sample_hash}"
+            f"Indicators (3 total): sha256-hash (3)\n"
+            f"{bullets}"
         ),
         source=source,
         identifier=identifier,
         metadata={
             "evidence_profile": "sample_metadata",
-            "indicators": {"sha256": [sample_hash]},
+            "indicators": {"sha256": digests},
         },
         title=f"ThreatFox IOC Batch {identifier}",
     )
@@ -312,7 +313,20 @@ def test_orchestrator_vt_pivot_promotes_behavioral_sigma_without_mutating_metada
         }
     )
     monkeypatch.setattr(settings, "vt_api_key", vt_stub)
-    item = _sweep_item("abuse_ch", "H-0050-like")
+    item = CTIItem(
+        content=(
+            "ThreatFox daily indicators (abuse_ch).\n"
+            "Indicators (1 total): sha256-hash (1)\n"
+            f"- {_SAMPLE_HASH}"
+        ),
+        source="abuse_ch",
+        identifier="H-0050-like",
+        metadata={
+            "evidence_profile": "sample_metadata",
+            "indicators": {"sha256": [_SAMPLE_HASH]},
+        },
+        title="ThreatFox IOC Batch H-0050-like",
+    )
     provider = _StubProvider("abuse_ch", [item])
 
     graph = {
