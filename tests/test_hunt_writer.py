@@ -1143,10 +1143,30 @@ def test_readiness_is_lab_validated_only_with_verified_rules(
 @pytest.mark.parametrize(
     ("platforms", "data_sources", "forbidden", "expected"),
     [
-        (["Network Devices", "IaaS"], ["http_activity", "process_execution"], "CloudTrail", "perimeter/network appliances"),
-        (["Linux", "Containers", "IaaS"], ["web_server_logs", "process_execution"], "CloudTrail", "Linux/Container hosts"),
-        (["Android", "IaaS"], ["process_execution", "file_operations"], "CloudTrail", "Lineage Verification"),
-        (["Identity Provider", "SaaS"], ["process_execution", "file_operations"], "CloudTrail", "Lineage Verification"),
+        (
+            ["Network Devices", "IaaS"],
+            ["http_activity", "process_execution"],
+            "CloudTrail",
+            "perimeter/network appliances",
+        ),
+        (
+            ["Linux", "Containers", "IaaS"],
+            ["web_server_logs", "process_execution"],
+            "CloudTrail",
+            "Linux/Container hosts",
+        ),
+        (
+            ["Android", "IaaS"],
+            ["process_execution", "file_operations"],
+            "CloudTrail",
+            "Lineage Verification",
+        ),
+        (
+            ["Identity Provider", "SaaS"],
+            ["process_execution", "file_operations"],
+            "CloudTrail",
+            "Lineage Verification",
+        ),
         (["AWS", "IaaS"], ["cloud_audit"], "Linux/Container", "CloudTrail"),
     ],
 )

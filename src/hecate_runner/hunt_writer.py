@@ -1044,10 +1044,22 @@ def _is_cloud_scoped_hunt(req: DraftHuntRequest) -> bool:
     platforms_lower = {p.strip().lower() for p in req.platforms if p.strip()}
     sources_lower = {s.strip().lower() for s in (req.hypothesis.data_sources or []) if s.strip()}
     has_host_or_appliance = any(
-        p in (
-            "linux", "containers", "kubernetes", "macos", "darwin", "osx",
-            "network devices", "network device", "appliance", "firewall", "adc",
-            "android", "ios", "chromeos",
+        p
+        in (
+            "linux",
+            "containers",
+            "kubernetes",
+            "macos",
+            "darwin",
+            "osx",
+            "network devices",
+            "network device",
+            "appliance",
+            "firewall",
+            "adc",
+            "android",
+            "ios",
+            "chromeos",
         )
         or "win" in p
         for p in platforms_lower
@@ -1055,17 +1067,42 @@ def _is_cloud_scoped_hunt(req: DraftHuntRequest) -> bool:
     has_endpoint_telemetry = any(
         tok in src
         for src in sources_lower
-        for tok in ("process_execution", "file_operations", "endpoint process", "file events", "registry_events")
+        for tok in (
+            "process_execution",
+            "file_operations",
+            "endpoint process",
+            "file events",
+            "registry_events",
+        )
     )
     has_explicit_cloud_source = any(
         tok in src
         for src in sources_lower
-        for tok in ("cloudtrail", "cloud_audit", "cloud audit", "entra", "saas_audit", "saas audit", "gcp audit", "azure activity")
+        for tok in (
+            "cloudtrail",
+            "cloud_audit",
+            "cloud audit",
+            "entra",
+            "saas_audit",
+            "saas audit",
+            "gcp audit",
+            "azure activity",
+        )
     )
     has_cloud_platform = any(
-        p in (
-            "cloud", "iaas", "saas", "aws", "gcp", "azure",
-            "m365", "office365", "entra id", "google workspace", "okta",
+        p
+        in (
+            "cloud",
+            "iaas",
+            "saas",
+            "aws",
+            "gcp",
+            "azure",
+            "m365",
+            "office365",
+            "entra id",
+            "google workspace",
+            "okta",
         )
         for p in platforms_lower
     )

@@ -134,10 +134,10 @@ def test_missing_index_and_miss_are_incomplete(tmp_path, monkeypatch):
 
     from hecate_runner.query_execution import ElasticQueryProvider
 
+    monkeypatch.setenv("ELASTIC_API_KEY", "fixture")
     provider = ElasticQueryProvider(
         env_overrides={
             "ELASTIC_URL": "https://example.test",
-            "ELASTIC_API_KEY": "fixture",
             "ELASTIC_INDEX": "lab",
         }
     )
