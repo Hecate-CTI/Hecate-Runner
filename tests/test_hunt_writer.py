@@ -196,7 +196,8 @@ def test_render_draft_includes_lab_probe(sample_hypothesis: HypothesisResult) ->
     assert "`process.kql`" in md
     assert "| 0 | 1d | `miss` |" in md
     assert "readiness: lab_probed" in md
-    assert "**Events Analyzed:** 0 (lab probe: `miss`)" in md
+    assert "**Query matches:** 0 (`miss`)" in md
+    assert "lab_probe_coverage: unknown" in md
     assert "UNVALIDATED" not in md.split("## KEEP:")[0]
     assert "UNEXECUTED" in md
     assert "publish_check: block" in md
@@ -1137,3 +1138,25 @@ def test_readiness_is_lab_validated_only_with_verified_rules(
     )
     md = render_draft(req)
     assert "readiness: lab_validated" in md
+
+
+def test_mixed_probe_keeps_hits_without_lab_probed_readiness(sample_hypothesis):
+    req = DraftHuntRequest(
+        hunt_id="H-0073",
+        threat_intel="fixture",
+        hypothesis=sample_hypothesis,
+        generated_at=datetime(2026, 7, 4, tzinfo=UTC),
+        lab_probe={
+            "provider": "elastic",
+            "status": "hit",
+            "window_days": 1,
+            "results": [
+                {"query_file": "one.eql", "outcome": "hit", "hits": 4},
+                {"query_file": "two.eql", "outcome": "error", "detail": "HTTP 400"},
+            ],
+        },
+    )
+    md = render_draft(req)
+    assert "lab_probe: incomplete" in md and "readiness: unvalidated" in md
+    assert "lab_probe_hits: 4" in md and "lab_probe_finding: matches" in md
+    assert "| `two.eql` | 0 | 1d | `error` | HTTP 400 |" in md

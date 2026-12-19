@@ -321,10 +321,7 @@ def list_pending_hunts(workspace: Path) -> list[dict[str, Any]]:
                 "path": str(path),
                 "publish_check": str(fm.get("publish_check") or ""),
                 "publish_blocking": _blocking_count(fm.get("publish_findings")),
-                "lab_probe": str(fm.get("lab_probe") or ""),
-                "lab_probe_provider": _frontmatter_scalar(fm.get("lab_probe_provider")),
-                "lab_probe_window_days": fm.get("lab_probe_window_days") or 0,
-                "lab_probe_hits": fm.get("lab_probe_hits") or 0,
+                **{key: value for key, value in fm.items() if key.startswith("lab_probe")},
             }
         )
     return pending
@@ -350,22 +347,6 @@ def pending_review_attachments(settings: Settings, *, notice: str = "") -> list[
         notice=notice,
         releases=list_pending_release_digests(settings),
     )
-
-
-def _frontmatter_scalar(raw: Any) -> str:
-    """JSON-encoded frontmatter scalars decode to a plain string."""
-    if raw is None:
-        return ""
-    if isinstance(raw, str):
-        text = raw.strip()
-        if text.startswith('"') or text.startswith("'"):
-            try:
-                parsed = json.loads(text)
-            except json.JSONDecodeError:
-                return text.strip("\"'")
-            return str(parsed) if parsed is not None else ""
-        return text
-    return str(raw)
 
 
 def _blocking_count(raw: Any) -> int:

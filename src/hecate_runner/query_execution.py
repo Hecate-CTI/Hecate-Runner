@@ -62,6 +62,8 @@ class QueryResult:
     executed_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     events: list[dict[str, Any]] = field(default_factory=list)
 
+    coverage: str = "unknown"
+
     @property
     def ok(self) -> bool:
         return self.outcome == "executed"
@@ -389,6 +391,19 @@ class _HTTPQueryProvider(QueryProvider):
         except _QueryError as exc:
             detail = str(exc)
         except httpx.HTTPStatusError as exc:
+            if self.name == "elastic" and exc.response.status_code == 404:
+                try:
+                    payload = exc.response.json()
+                except ValueError:
+                    payload = None
+                error = payload.get("error") if isinstance(payload, dict) else None
+                if isinstance(error, dict) and error.get("type") == "index_not_found_exception":
+                    return QueryResult(
+                        outcome="error",
+                        provider=self.name,
+                        coverage="missing_source",
+                        detail="Elastic reported that the requested index was missing",
+                    )
             detail = f"HTTP {exc.response.status_code}; check query syntax, endpoint, and access permissions"
         except httpx.TimeoutException:
             detail = f"Query timed out after {self.timeout_sec}s"
