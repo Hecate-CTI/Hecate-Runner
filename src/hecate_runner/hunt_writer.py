@@ -1034,27 +1034,51 @@ def _render_bas_verification(req: DraftHuntRequest) -> str:
     return "\n".join(lines)
 
 
+def _is_cloud_scoped_hunt(req: DraftHuntRequest) -> bool:
+    """True only when a hunt is genuinely cloud/SaaS/identity-scoped.
+
+    ATT&CK often attaches IaaS/SaaS platform tags to web/appliance CVEs (e.g.
+    CVE-2024-3400 or GPUStack); do not route host or appliance hunts to CloudTrail.
+    """
+    platforms_lower = {p.strip().lower() for p in req.platforms if p.strip()}
+    sources_lower = {s.strip().lower() for s in (req.hypothesis.data_sources or []) if s.strip()}
+    has_host_or_appliance = any(
+        p in (
+            "linux", "containers", "kubernetes", "macos", "darwin", "osx",
+            "network devices", "network device", "appliance", "firewall", "adc",
+            "android", "ios", "chromeos",
+        )
+        or "win" in p
+        for p in platforms_lower
+    )
+    has_endpoint_telemetry = any(
+        tok in src
+        for src in sources_lower
+        for tok in ("process_execution", "file_operations", "endpoint process", "file events", "registry_events")
+    )
+    has_explicit_cloud_source = any(
+        tok in src
+        for src in sources_lower
+        for tok in ("cloudtrail", "cloud_audit", "cloud audit", "entra", "saas_audit", "saas audit", "gcp audit", "azure activity")
+    )
+    has_cloud_platform = any(
+        p in (
+            "cloud", "iaas", "saas", "aws", "gcp", "azure",
+            "m365", "office365", "entra id", "google workspace", "okta",
+        )
+        for p in platforms_lower
+    )
+    return (has_explicit_cloud_source and not has_host_or_appliance) or (
+        not has_host_or_appliance and not has_endpoint_telemetry and has_cloud_platform
+    )
+
+
 def _render_pivot_matrix(req: DraftHuntRequest) -> str:
     """Render concrete operational pivoting guidance for SOC analysts."""
     platforms_lower = {p.strip().lower() for p in req.platforms if p.strip()}
     is_macos = any(p in ("macos", "darwin", "osx") for p in platforms_lower)
     is_linux = any(p in ("linux", "containers", "kubernetes") for p in platforms_lower)
-    is_cloud = any(
-        p
-        in (
-            "cloud",
-            "iaas",
-            "saas",
-            "aws",
-            "gcp",
-            "azure",
-            "m365",
-            "office365",
-            "entra id",
-            "okta",
-        )
-        for p in platforms_lower
-    )
+    is_cloud = _is_cloud_scoped_hunt(req)
 
     is_windows = any("win" in p for p in platforms_lower) or "registry_events" in set(
         req.hypothesis.data_sources or []
@@ -1199,7 +1223,7 @@ def _render_pivot_matrix(req: DraftHuntRequest) -> str:
     return "\n".join(lines)
 
 
-def _render_alerting_profile(req: DraftHuntRequest) -> str:
+def _render_alerting_profile(req: DraftHuntRequest, *, section_number: int = 5) -> str:
     """Render operational deployment mode, alerting tier, and rate-limiting guidance."""
     is_ioc = req.hypothesis.is_indicator_only
     platforms_lower = {p.strip().lower() for p in req.platforms if p.strip()}
@@ -1215,7 +1239,7 @@ def _render_alerting_profile(req: DraftHuntRequest) -> str:
         else f"Aggregate by {entity_key} (1-hour window); alert immediately on first occurrence."
     )
     return (
-        "#### 5. Operational Alerting Profile\n\n"
+        f"#### {section_number}. Operational Alerting Profile\n\n"
         f"- **Recommended Deployment Tier:** `{tier}`\n"
         f"- **Aggregation & Throttling:** {throttle}\n"
         "- **Target Queue:** SOC Primary Queue for single-host detection; IR Priority Queue if multi-host correlation is observed.\n"
@@ -1395,7 +1419,7 @@ def _render_soc_triage_playbook(req: DraftHuntRequest) -> str:
             "- **Observable Robustness:** IOC-centric (Pyramid of Pain: Hashes / IP Addresses / Domains). Fragile and easily changed by adversary.\n"
             "- **Event Robustness:** Sensor & perimeter logging (Proxy, DNS, Firewall, EDR network events).\n"
             "- **Adversary Evasion Cost:** Low — adversary can rapidly alter domain or IP infrastructure.\n\n"
-            + _render_alerting_profile(req)
+            + _render_alerting_profile(req, section_number=4)
         )
 
     techniques = ", ".join(req.hypothesis.techniques) if req.hypothesis.techniques else "Unmapped"
@@ -1403,23 +1427,7 @@ def _render_soc_triage_playbook(req: DraftHuntRequest) -> str:
     platforms_lower = {p.strip().lower() for p in req.platforms if p.strip()}
 
     # Cloud / SaaS / Identity Triage Playbook
-    if any(
-        p
-        in (
-            "iaas",
-            "saas",
-            "cloud",
-            "aws",
-            "gcp",
-            "azure",
-            "office365",
-            "m365",
-            "entra id",
-            "google workspace",
-            "okta",
-        )
-        for p in platforms_lower
-    ):
+    if _is_cloud_scoped_hunt(req):
         return (
             "\n### SOC Responder Triage Playbook (ADS-Lite)\n\n"
             f"**Target Technique:** `{techniques}`  \n"
@@ -1592,7 +1600,7 @@ def _render_soc_triage_playbook(req: DraftHuntRequest) -> str:
     )
 
 
-def _render_siem_deployments(req: DraftHuntRequest) -> str:
+def _render_siem_deployments(req: DraftHuntRequest, *, readiness: str = "") -> str:
     """Render automated SIEM/EDR query deployment receipts."""
     if not req.siem_deployments:
         return ""
@@ -1606,7 +1614,11 @@ def _render_siem_deployments(req: DraftHuntRequest) -> str:
         dialect = tgt.split("_")[-1].upper() if "_" in tgt else tgt
         status = d.get("status", "unknown")
         remote_id = d.get("remote_id") or "—"
-        detail = d.get("detail", "")
+        detail = str(d.get("detail", ""))
+        if readiness and readiness != "unvalidated" and "readiness=unvalidated" in detail:
+            # Deploy safety ran before lab_probe updated readiness; strip the stale token.
+            detail = re.sub(r";\s*readiness=unvalidated\b|readiness=unvalidated;\s*", "", detail)
+            detail = detail.replace("readiness=unvalidated", f"readiness={readiness}")
         lines.append(f"| `{tgt}` | `{dialect}` | `{status}` | `{remote_id}` | {detail} |")
     lines.append("")
     return "\n".join(lines)
@@ -1875,7 +1887,7 @@ Source CTI:
 {_render_atomic_tests(techniques, platforms=req.platforms)}
 {_render_bas_verification(req)}
 {_render_lab_probe(req)}
-{_render_siem_deployments(req)}
+{_render_siem_deployments(req, readiness=readiness)}
 ---
 
 {_render_keep_section(req)}{_render_soc_triage_playbook(req)}

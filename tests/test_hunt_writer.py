@@ -1137,3 +1137,89 @@ def test_readiness_is_lab_validated_only_with_verified_rules(
     )
     md = render_draft(req)
     assert "readiness: lab_validated" in md
+
+
+@pytest.mark.parametrize(
+    ("platforms", "data_sources", "forbidden", "expected"),
+    [
+        (["Network Devices", "IaaS"], ["http_activity", "process_execution"], "CloudTrail", "perimeter/network appliances"),
+        (["Linux", "Containers", "IaaS"], ["web_server_logs", "process_execution"], "CloudTrail", "Linux/Container hosts"),
+        (["Android", "IaaS"], ["process_execution", "file_operations"], "CloudTrail", "Lineage Verification"),
+        (["Identity Provider", "SaaS"], ["process_execution", "file_operations"], "CloudTrail", "Lineage Verification"),
+        (["AWS", "IaaS"], ["cloud_audit"], "Linux/Container", "CloudTrail"),
+    ],
+)
+def test_soc_playbook_does_not_hijack_host_or_appliance_hunts_to_cloud(
+    sample_hypothesis: HypothesisResult,
+    platforms: list[str],
+    data_sources: list[str],
+    forbidden: str,
+    expected: str,
+) -> None:
+    from hecate_runner.hunt_writer import _render_soc_triage_playbook
+
+    hyp = HypothesisResult(
+        hypothesis=sample_hypothesis.hypothesis,
+        justification=sample_hypothesis.justification,
+        techniques=sample_hypothesis.techniques,
+        data_sources=data_sources,
+        observables=sample_hypothesis.observables,
+        false_positives=sample_hypothesis.false_positives,
+        behavior="Test behavior",
+    )
+    req = DraftHuntRequest(
+        hunt_id="H-0997",
+        threat_intel="",
+        hypothesis=hyp,
+        platforms=platforms,
+        generated_at=datetime(2026, 7, 4, tzinfo=UTC),
+    )
+    pb = _render_soc_triage_playbook(req)
+    assert expected in pb
+    assert forbidden not in pb
+
+
+def test_indicator_sweep_playbook_numbers_section_4() -> None:
+    from hecate_runner.hunt_writer import _render_soc_triage_playbook
+
+    hyp = HypothesisResult(
+        hypothesis="Indicators appear in telemetry.",
+        justification="",
+        techniques=[],
+        data_sources=["network_connections"],
+        observables=[],
+        false_positives=[],
+        is_indicator_only=True,
+    )
+    req = DraftHuntRequest(
+        hunt_id="H-0996",
+        threat_intel="",
+        hypothesis=hyp,
+        generated_at=datetime(2026, 7, 4, tzinfo=UTC),
+    )
+    pb = _render_soc_triage_playbook(req)
+    assert "#### 3. Detection Robustness & Evasion Cost" in pb
+    assert "#### 4. Operational Alerting Profile" in pb
+    assert "#### 5." not in pb
+
+
+def test_render_siem_deployments_strips_stale_readiness_unvalidated(
+    sample_hypothesis: HypothesisResult,
+) -> None:
+    req = DraftHuntRequest(
+        hunt_id="H-0995",
+        threat_intel="Test intel.",
+        hypothesis=sample_hypothesis,
+        generated_at=datetime(2026, 7, 4, tzinfo=UTC),
+        lab_probe={"status": "miss", "provider": "elastic", "window_days": 1, "total_hits": 0},
+        siem_deployments=[
+            {
+                "target": "all",
+                "status": "blocked",
+                "detail": "Live deploy blocked: publish_check=block; readiness=unvalidated; status=planning",
+            }
+        ],
+    )
+    md = render_draft(req)
+    assert "readiness: lab_probed" in md
+    assert "readiness=unvalidated" not in md
