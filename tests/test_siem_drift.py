@@ -942,6 +942,24 @@ def test_audit_workspace_pending_decommission(mock_workspace: Path) -> None:
         md = build_siem_markdown_report(report)
         assert "⚠️ **DECOMMISSION PENDING**" in md
         assert "Pending Remote Decommissioning" in md
+        assert "1 query)" in md
+
+
+def test_audit_workspace_dry_run_retired_hunt_not_pending_decommission(
+    mock_workspace: Path,
+) -> None:
+    from hecate_runner.lifecycle import set_hunt_lifecycle
+    from hecate_runner.siem_drift import audit_workspace_queries, build_siem_markdown_report
+
+    set_hunt_lifecycle(mock_workspace, "H-0007", "retired", reason="Retiring", actor="lead")
+    report = audit_workspace_queries(mock_workspace, target="splunk_spl", dry_run=True)
+
+    assert report["pending_decommission_count"] == 0
+    assert report["decommissioned_count"] == len(report["hunts"]["H-0007"])
+    assert all(r["status"] == "decommissioned" for r in report["hunts"]["H-0007"])
+    md = build_siem_markdown_report(report)
+    assert "DECOMMISSION PENDING" not in md
+    assert "querys" not in md
 
 
 def test_cli_decommission_and_lifecycle(mock_workspace: Path) -> None:

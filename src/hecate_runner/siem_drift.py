@@ -241,13 +241,27 @@ def audit_workspace_queries(
                 else:
                     missing_count += 1
                     hunt_missing.append(r)
-            elif status == "in_sync" or (dry_run and status == "dry_run"):
+            elif status == "in_sync":
                 if is_retired:
                     # Anomaly: Hunt is marked retired in git, but Saved Search is still active in SIEM!
                     r["status"] = "pending_decommission"
                     r["detail"] = "Hunt retired in git, but rule is still active on remote SIEM"
                     pending_decommission_count += 1
                     hunt_pending.append(r)
+                else:
+                    in_sync_count += 1
+            elif dry_run and status == "dry_run":
+                if is_retired:
+                    # No remote SIEM was queried during dry-run; do not report a live
+                    # decommission anomaly solely because local files exist in git.
+                    r["status"] = "decommissioned"
+                    r["is_decommissioned"] = True
+                    r["detail"] = (
+                        f"Dry-run: hunt retired in git (remote SIEM not queried; "
+                        f"hunt_status={lifecycle.get('status')})"
+                    )
+                    decommissioned_count += 1
+                    hunt_decommissioned.append(r)
                 else:
                     in_sync_count += 1
             elif status == "drift_detected":
@@ -658,13 +672,14 @@ def build_siem_markdown_report(
     mode_str = "Simulated (Dry-Run)" if dry_run else "Live SIEM API"
 
     if drifted > 0:
-        badge = f"⚠️ **DRIFT DETECTED** ({drifted} query{'s' if drifted != 1 else ''})"
+        badge = f"⚠️ **DRIFT DETECTED** ({drifted} {'query' if drifted == 1 else 'queries'})"
     elif pending_decom > 0:
         badge = (
-            f"⚠️ **DECOMMISSION PENDING** ({pending_decom} query{'s' if pending_decom != 1 else ''})"
+            f"⚠️ **DECOMMISSION PENDING** ({pending_decom} "
+            f"{'query' if pending_decom == 1 else 'queries'})"
         )
     elif missing > 0:
-        badge = f"⚠️ **MISSING ON REMOTE** ({missing} query{'s' if missing != 1 else ''})"
+        badge = f"⚠️ **MISSING ON REMOTE** ({missing} {'query' if missing == 1 else 'queries'})"
     elif errors > 0:
         badge = f"❌ **AUDIT ERRORS** ({errors} error{'s' if errors != 1 else ''})"
     elif total_q > 0:
