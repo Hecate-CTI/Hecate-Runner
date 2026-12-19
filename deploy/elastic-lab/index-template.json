@@ -78,6 +78,13 @@
                 "text": {"type": "text"}
               }
             },
+            "hash": {
+              "properties": {
+                "md5": {"type": "keyword"},
+                "sha1": {"type": "keyword"},
+                "sha256": {"type": "keyword"}
+              }
+            },
             "pe": {
               "properties": {
                 "original_file_name": {
@@ -213,7 +220,7 @@
             },
             "response": {
               "properties": {
-                "status_code": {"type": "keyword"}
+                "status_code": {"type": "long"}
               }
             }
           }

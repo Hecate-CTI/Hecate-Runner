@@ -2193,3 +2193,61 @@ def test_unexpected_crash_in_run_body_refunds_draft_quota(
     assert result.outcome == "error"
     final_state = OrchestratorState.load(settings.state_file)
     assert final_state.drafts_today == initial_drafts
+
+
+def test_cap_techniques_prioritizes_cti_and_trims_excess() -> None:
+    from hecate_runner.orchestrator import cap_techniques
+
+    techniques = [f"T10{i:02d}" for i in range(18)]
+    kept, dropped = cap_techniques(
+        techniques,
+        priority=["T1017", "T1015", "T1001", "T9999"],
+        max_count=12,
+    )
+    assert len(kept) == 12
+    assert len(dropped) == 6
+    assert kept[:3] == ["T1017", "T1015", "T1001"]
+    assert "T9999" not in kept
+    assert set(kept).isdisjoint(dropped)
+    assert len(set(kept) | set(dropped)) == 18
+
+
+def test_small_indicator_sweep_routes_to_watchlist_without_spending_quota(
+    settings: Settings,
+    mock_hecate: MagicMock,
+) -> None:
+    import json
+
+    item = CTIItem(
+        source="abuse_ch",
+        identifier="ioc-1",
+        title="ThreatFox single IOC",
+        content=(
+            "MISP Event: ThreatFox single IOC\n"
+            "Attributes (1 total): domain (1)\n"
+            "Link: https://threatfox.abuse.ch/ioc/1/"
+        ),
+        metadata={"indicators": {"domain": ["bad.example"]}},
+    )
+    provider = MagicMock()
+    provider.next_item.return_value = item
+
+    state = OrchestratorState.load(settings.state_file)
+    initial_drafts = state.drafts_today
+    initial_sweeps = state.sweeps_today
+
+    orch = Orchestrator(settings=settings, hecate=mock_hecate, cti_provider=provider)
+    result = orch.run_once()
+
+    assert result.outcome == "routed_to_watchlist"
+    watchlist = settings.hecate_workspace / ".hecate" / "watchlist.jsonl"
+    assert watchlist.is_file()
+    rows = [json.loads(line) for line in watchlist.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1
+    assert rows[0]["total_indicators"] == 1
+    assert rows[0]["indicators"] == {"domain": ["bad.example"]}
+    provider.acknowledge.assert_called_once_with(item)
+    final_state = OrchestratorState.load(settings.state_file)
+    assert final_state.drafts_today == initial_drafts
+    assert final_state.sweeps_today == initial_sweeps
+    mock_hecate.hypothesis_generator.assert_not_called()

@@ -189,6 +189,33 @@ def merge_techniques(cti_techniques: list[str], hypothesis_techniques: list[str]
     return [t for t in merged if "." in t or t not in parents_with_children]
 
 
+def cap_techniques(
+    techniques: list[str],
+    *,
+    priority: list[str],
+    max_count: int,
+) -> tuple[list[str], list[str]]:
+    """Trim *techniques* to *max_count*, preserving highest-priority IDs first.
+
+    Returns ``(kept, dropped)`` with uppercase canonical IDs and no duplicates.
+    """
+    if max_count < 1:
+        return [], list(dict.fromkeys(str(t).upper().strip() for t in techniques if str(t).strip()))
+    canonical = list(dict.fromkeys(str(t).upper().strip() for t in techniques if str(t).strip()))
+    if len(canonical) <= max_count:
+        return canonical, []
+    present = set(canonical)
+    ordered: list[str] = []
+    for raw in priority:
+        tid = str(raw).upper().strip()
+        if tid in present and tid not in ordered:
+            ordered.append(tid)
+    for tid in canonical:
+        if tid not in ordered:
+            ordered.append(tid)
+    return ordered[:max_count], ordered[max_count:]
+
+
 _TRADECRAFT_SECTION_RE = re.compile(
     r"^## 2\. Adversary Tradecraft.*?$(.*?)(?=^## \d+\.|\Z)", re.MULTILINE | re.DOTALL
 )

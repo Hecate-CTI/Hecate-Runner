@@ -35,12 +35,13 @@ class _QueueStub(CTIProvider):
 
 
 def _sweep_item(identifier: str = "ioc-1", hash_char: str = "a") -> CTIItem:
-    digest = hash_char * 64
+    digests = [hash_char * 64, (hash_char * 63) + "1", (hash_char * 63) + "2"]
+    bullets = "\n".join(f"- {d}" for d in digests)
     return CTIItem(
-        content=f"MalwareBazaar daily indicators.\nIndicators (1 total): sha256-hash (1)\n- {digest}",
+        content=f"MalwareBazaar daily indicators.\nIndicators (3 total): sha256-hash (3)\n{bullets}",
         source="abuse_ch",
         identifier=identifier,
-        metadata={"evidence_profile": "sample_metadata", "indicators": {"sha256": [digest]}},
+        metadata={"evidence_profile": "sample_metadata", "indicators": {"sha256": digests}},
         title=f"Abuse.ch Batch {identifier}",
     )
 

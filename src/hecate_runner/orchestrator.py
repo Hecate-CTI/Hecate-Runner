@@ -8,7 +8,9 @@ the same ``run_once`` primitive.
 from __future__ import annotations
 
 import functools
+import json
 import logging
+import os
 import re
 import shutil
 from collections import Counter
@@ -54,6 +56,7 @@ from hecate_runner.orchestrator_derivations import (
     _indicator_only_source,
     _merge_indicator_record,
     attributed_actor,
+    cap_techniques,
     derive_data_sources,
     derive_research_topic,
     has_narrative,
@@ -80,8 +83,10 @@ from hecate_runner.orchestrator_validation import (
     run_purple_team_validation,
 )
 from hecate_runner.parked_store import park, prune_parked
+from hecate_runner.private_data import prepare_directory, protect_file
 from hecate_runner.state import OrchestratorState, seconds_until_next_utc_day
 from hecate_runner.trail import CycleTrail, clip, listing
+from hecate_runner.workspace_paths import workspace_path
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +103,7 @@ __all__ = [
     "attributed_actor",
     "build_default_orchestrator",
     "build_orchestrator_for_item",
+    "cap_techniques",
     "derive_data_sources",
     "derive_research_topic",
     "enqueue_hunt",
@@ -405,6 +411,71 @@ class Orchestrator(
         """Return True when *item* routes to the fast indicator-sweep track."""
         has_behavior = cls._item_has_narrative(item, _indicator_only_source(item))
         return bool(cls._sweep_inventory(item, has_behavior))
+
+    def _route_small_sweep_to_watchlist(
+        self,
+        item: CTIItem,
+        *,
+        parked_count: int,
+        dry_run: bool,
+    ) -> RunResult | None:
+        """Route narrative-free sweeps below ``min_indicator_sweep_count`` to a watchlist."""
+        has_behavior = self._item_has_narrative(item, _indicator_only_source(item))
+        inventory = self._sweep_inventory(item, has_behavior)
+        has_hash = any("hash" in kind or kind in {"md5", "sha1", "sha256"} for kind in inventory)
+        can_vt_pivot = (
+            has_hash
+            and bool(getattr(self.settings, "vt_behavior_enrichment", False))
+            and bool(getattr(self.settings, "vt_api_key", ""))
+        )
+        if not inventory or item.metadata.get("vt_behavior_graphs") or can_vt_pivot:
+            return None
+        total = sum(inventory.values())
+        min_count = int(getattr(self.settings, "min_indicator_sweep_count", 3))
+        if total >= min_count:
+            return None
+        if dry_run:
+            return RunResult(
+                outcome="dry_run",
+                detail=f"Would route {total}-IOC sweep to watchlist (min {min_count})",
+                parked_count=parked_count,
+            )
+        watchlist = workspace_path(self.settings.hecate_workspace, ".hecate", "watchlist.jsonl")
+        prepare_directory(watchlist.parent)
+        record = {
+            "recorded_at": datetime.now(UTC).isoformat(),
+            "source": item.source,
+            "identifier": item.identifier,
+            "title": item.title,
+            "inventory": inventory,
+            "total_indicators": total,
+            "indicators": item.metadata.get("indicators") or {},
+            "reference": item.metadata.get("reference") or item.metadata.get("url") or "",
+        }
+        line = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
+        fd = os.open(watchlist, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, line)
+        finally:
+            os.close(fd)
+        protect_file(watchlist)
+        clear_retry(self.settings.cti_queue_dir_resolved, item)
+        self._advance_past(item)
+        detail = (
+            f"{total} indicator(s) below sweep minimum ({min_count}); appended to {watchlist.name}"
+        )
+        log.info(
+            "Routed small indicator sweep from %s (%s) to watchlist: %s",
+            item.source,
+            item.title[:60] or "untitled",
+            detail,
+        )
+        self.trail.step("watchlist", "%s", detail)
+        return RunResult(
+            outcome="routed_to_watchlist",
+            detail=detail,
+            parked_count=parked_count,
+        )
 
     def _mutate_state(self, state: OrchestratorState, fn: Any) -> Any:
         """Apply *fn* under the workspace state lock when backed by a persistent state file."""
@@ -1061,6 +1132,26 @@ class Orchestrator(
                     item=item,
                 )
 
+            max_techniques = int(getattr(self.settings, "max_techniques_per_hunt", 12))
+            hypothesis.techniques, dropped_excess = cap_techniques(
+                hypothesis.techniques,
+                priority=[*cti_techniques, *observed_ids, *(tid for tid, _ in candidates)],
+                max_count=max_techniques,
+            )
+            if dropped_excess:
+                log.info(
+                    "Capped hunt techniques from %d to %d (dropped excess: %s)",
+                    len(hypothesis.techniques) + len(dropped_excess),
+                    max_techniques,
+                    ", ".join(dropped_excess),
+                )
+                self.trail.step(
+                    "techniques",
+                    "capped at %d; dropped excess: %s",
+                    max_techniques,
+                    listing(dropped_excess),
+                )
+
         indicator_types = list((item.metadata.get("indicators") or {}).keys())
         for source in derive_data_sources(hypothesis.techniques, indicator_types):
             if source not in hypothesis.data_sources:
@@ -1434,7 +1525,13 @@ class Orchestrator(
                         early_decision.reason,
                     )
 
-        # 1c. Pre-cycle LLM health / credential check — avoid spending quota or
+        # 1c. Route tiny narrative-free indicator sweeps to watchlist before quota spend.
+        if watchlist_result := self._route_small_sweep_to_watchlist(
+            item, parked_count=parked_count, dry_run=dry_run
+        ):
+            return watchlist_result
+
+        # 1d. Pre-cycle LLM health / credential check — avoid spending quota or
         # creating partial research before hitting an expired API key or dead provider.
         if llm_preflight_result := self._check_llm_preflight(parked_count, dry_run=dry_run):
             return llm_preflight_result
