@@ -241,7 +241,9 @@ def test_coordinated_model_rollout_restores_config_and_runtime_on_failure(
 
     def command(*args, **kwargs):
         output = "123\n"
-        if "--property=User" in args:
+        if "--property=LoadState" in args:
+            output = "loaded\n"
+        elif "--property=User" in args:
             unit = args[2]
             output = {
                 "hecate-runner-daemon": "hecate-reader",
@@ -277,3 +279,58 @@ def test_coordinated_model_rollout_restores_config_and_runtime_on_failure(
     )
     for role, raw in originals.items():
         assert next(backup_root.glob(f"*/{role}.env")).read_text() == raw
+
+
+def test_runtime_update_skips_bas_broker_when_not_installed(tmp_path, monkeypatch):
+    import subprocess
+
+    prefix = tmp_path / "opt"
+    previous = prefix / "releases/old"
+    previous.mkdir(parents=True)
+    current = prefix / "runtime"
+    current.symlink_to(previous)
+    stage = tmp_path / "stage"
+    (stage / "venv/bin").mkdir(parents=True)
+    (stage / "venv/bin/python").touch()
+    env_root = tmp_path / "etc"
+    env_root.mkdir()
+    backup_root = tmp_path / "backups"
+    backup_root.mkdir()
+    monkeypatch.setattr(updater, "ENV_ROOT", env_root)
+    monkeypatch.setattr(updater, "BACKUP_ROOT", backup_root)
+    monkeypatch.setattr(updater, "managed_prefix", lambda: prefix)
+    monkeypatch.setattr(updater.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(updater.os, "umask", lambda *_: 0)
+    monkeypatch.setattr(updater, "installed_environment", lambda role: {})
+    monkeypatch.setattr(
+        updater.installer, "prepare_runtime", lambda stage, release: release.mkdir()
+    )
+    monkeypatch.setattr(updater.installer, "check_role_runtime", lambda *args: None)
+    stops = []
+    monkeypatch.setattr(
+        updater.installer, "stop_existing_units", lambda *units: stops.append(units)
+    )
+    monkeypatch.setattr(updater, "check_service_canaries", lambda *args: None)
+    monkeypatch.setattr(updater.time, "sleep", lambda *_: None)
+    commands = []
+
+    def command(*args, **kwargs):
+        commands.append(args)
+        output = "123\n"
+        if "--property=LoadState" in args:
+            output = "not-found\n"
+        elif "--property=User" in args:
+            unit = args[2]
+            output = {
+                "hecate-runner-daemon": "hecate-reader",
+                "hecate-runner-maintenance": "hecate-writer",
+                "hecate-slack-bot": "hecate-slack",
+            }[unit] + "\n"
+        return subprocess.CompletedProcess(args, 0, stdout=output)
+
+    monkeypatch.setattr(updater.installer, "command", command)
+    updater.update(stage)
+    assert stops == [updater.installer.UNITS[:-1]]
+    start_calls = [c for c in commands if "start" in c]
+    assert start_calls == [("/usr/bin/systemctl", "start", *updater.installer.UNITS[:-1])]
+    assert all("hecate-bas-broker" not in c for c in start_calls)

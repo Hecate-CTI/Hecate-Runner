@@ -18,17 +18,17 @@ planning or activation-gated drafts into customer SIEMs.
 Verify these prerequisites before deploying Hecate onto any customer environment:
 
 1. **Isolate one host or VM per customer:**
-   `scripts/install-isolated-services.py` and `scripts/update-service-runtime.py` manage a single fixed set of system accounts and systemd units (`hecate-runner-daemon`, `hecate-runner-maintenance`, `hecate-slack-bot`, `hecate-bas-broker`) bound to `/etc/hecate/{reader,writer,slack}.env`. Deploy a separate VM/host per customer unless you parameterize systemd template units (`@<customer>`) and per-tenant `/etc/hecate/<customer>/` directories.
+   `scripts/install-isolated-services.py` and `scripts/update-service-runtime.py` manage a single fixed set of system accounts and systemd units (`hecate-runner-daemon`, `hecate-runner-maintenance`, `hecate-slack-bot`, and optionally `hecate-bas-broker`) bound to `/etc/hecate/{reader,writer,slack}.env`. Pass `--no-bas` to `setup-services.sh` / `install-isolated-services.py` on customer VMs without Docker or BAS (`update-service-runtime.py` automatically skips `hecate-bas-broker` when it is not installed). Deploy a separate VM/host per customer unless you parameterize systemd template units (`@<customer>`) and per-tenant `/etc/hecate/<customer>/` directories.
 2. **Keep auto-reconcile disabled during customer pilots (`HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=false`):**
    Live deploy and live reconcile (`deploy_queries_for_hunt`, `_deploy_native_queries`, Slack HITL, CLI `--live`, and `reconcile_hunt_queries`) fail closed on blocked/planning/unvalidated hunts via `assert_live_deploy_allowed`. Batch reconcile skips blocked hunts. Still keep `HECATE_RUNNER_SIEM_DEPLOY_DRY_RUN=true` and `HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=false` in customer pilots until hunts are human-reviewed and promoted.
 3. **Replace `knowledge/environment.md` with verified customer inventory:**
    `scripts/init-customer-workspace.sh --public ../Hecate-Public` copies `environment.md` only as a starting template. An analyst who knows the customer's estate must edit `knowledge/environment.md` to list only verified OSes, products, and telemetry sources before starting the daemon. Keep `HECATE_RUNNER_ESTATE_SCOPE_MODE=park_cti` so foreign vendor CVEs park at intake instead of consuming research/LLM budget.
 4. **Prevent accidental public publishing or lab emulation:**
    - Set `HECATE_RUNNER_GITHUB_PUBLISHING_ENABLED=false` (or configure an explicit private customer repo and GitHub App; never point a customer node at `Hecate-Public`).
-   - Set `HECATE_RUNNER_BAS_ENABLED=false` and `HECATE_ALLOW_UNSANDBOXED_EMULATION=0` unless the customer operates an explicit isolated emulation lab.
+   - Set `HECATE_BAS_ENABLED=false` and `HECATE_ALLOW_UNSANDBOXED_EMULATION=0` unless the customer operates an explicit isolated emulation lab.
 5. **Verify the customer's SIEM/EDR connector end-to-end:**
    - Wildcard SIEM sync/deploy/reconcile skips platforms without configured credentials (`#106`) rather than emitting errors, and `hecate-runner-daemon` (`hecate-reader`) skips inline live pushes cleanly.
-   - Only Splunk currently enforces separate `SPLUNK_READ_TOKEN` (`reader.env`) and `SPLUNK_WRITE_TOKEN` (`writer.env`) credentials under `HECATE_STRICT_CREDENTIAL_ROLES=1`. If the customer uses **Microsoft Sentinel, CrowdStrike, Rapid7, SentinelOne, or Elastic**, test live sync/deploy/undeploy and `lab_probe` against their tenant APIs before enabling live pushes.
+   - Only Splunk enforces distinct `SPLUNK_READ_TOKEN` (`reader.env`) and `SPLUNK_WRITE_TOKEN` (`writer.env`) hard-fail checks in the installer today; for **Elastic Security**, use the starter templates under [`deploy/service-env/elastic/`](../deploy/service-env/elastic/) and assign **distinct** least-privilege `ELASTIC_API_KEY` values in `reader.env` (read + `view_index_metadata` only) and `writer.env` (Kibana `detection_rules` + read). The installer warns if both files share the same key. If the customer uses **Microsoft Sentinel, CrowdStrike, Rapid7, SentinelOne, or Elastic**, test live sync/deploy/undeploy and `lab_probe` against their tenant APIs before enabling live pushes.
 6. **Tune CTI intake feeds & daily quotas:**
    Review `HECATE_RUNNER_CTI_MULTI_PROVIDERS`, `HECATE_RUNNER_MAX_DRAFTS_PER_DAY` (behavioral hunts), and `HECATE_RUNNER_MAX_INDICATOR_SWEEPS_PER_DAY` (hash/IOC sweeps; default 5). Indicator sweeps no longer consume the behavioral draft budget; when the sweep cap is hit, hash feeds are deferred so narrative CTI can still run. Optionally tune `HECATE_RUNNER_MIN_HOURS_BETWEEN_SWEEPS` separately from draft spacing.
 7. **Lock down Slack RBAC and operator group access:**
@@ -66,7 +66,7 @@ Starter `env` checklist for the customer workspace / role env files:
 - Estate scope mode: `HECATE_RUNNER_ESTATE_SCOPE_MODE=park_cti`
 - Deploy safety posture: `HECATE_RUNNER_SIEM_DEPLOY_DRY_RUN=true` and `HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=false`
   (live reconcile also refuses blocked/parked/unvalidated hunts)
-- Safe publication & BAS posture: `HECATE_RUNNER_GITHUB_PUBLISHING_ENABLED=false` (unless configured for a private customer repo), `HECATE_RUNNER_BAS_ENABLED=false`
+- Safe publication & BAS posture: `HECATE_RUNNER_GITHUB_PUBLISHING_ENABLED=false` (unless configured for a private customer repo), `HECATE_BAS_ENABLED=false`
 - Research depth: `HECATE_RUNNER_RESEARCH_DEPTH=basic` unless intentionally raised
 
 Validate before enabling services:
@@ -78,7 +78,7 @@ HECATE_WORKSPACE="${WS}" hecate-runner doctor
 
 ## 3. Install and configure isolated services on the customer host
 
-Follow [Runner onboarding](ONBOARDING.md#setting-up-background-services-autonomous-node) to run `./scripts/setup-services.sh` pointing `--workspace` at `${WS}`:
+Follow [Runner onboarding](ONBOARDING.md#setting-up-background-services-autonomous-node) to run `./scripts/setup-services.sh` pointing `--workspace` at `${WS}` (add `--no-bas` on VMs without Docker or BAS). For Elastic Security customers, copy starter role files from `deploy/service-env/elastic/{reader,writer,slack}.env.example` into `/etc/hecate/`.
 
 ```bash
 # Example /etc/hecate/reader.env overrides (pilot-safe defaults)
@@ -88,7 +88,7 @@ HECATE_RUNNER_SIEM_DEPLOY_DRY_RUN=true
 HECATE_RUNNER_ESTATE_SCOPE_MODE=park_cti
 HECATE_RUNNER_RESEARCH_DEPTH=basic
 HECATE_RUNNER_GITHUB_PUBLISHING_ENABLED=false
-HECATE_RUNNER_BAS_ENABLED=false
+HECATE_BAS_ENABLED=false
 ```
 
 Ensure `/etc/hecate/writer.env` keeps `HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=false` during initial onboarding (do not reuse shared lab tokens across customers). Never multiplex customer estates inside one workspace.

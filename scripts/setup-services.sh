@@ -17,6 +17,7 @@ Options:
   --workspace PATH      Path to workspace repository (default: \$HECATE_WORKSPACE or ../Hecate-Public)
   --env-dir PATH        Path to environment directory with role .env files (default: /etc/hecate or deploy/service-env)
   --docker-socket PATH  Path to Docker Unix socket (default: /run/docker.sock or /var/run/docker.sock)
+  --no-bas              Skip Docker and hecate-bas-broker (for customer VMs without BAS)
   --operator USER       Desktop operator username (default: \$SUDO_USER or \$USER)
   --check               Validate inputs and configuration without installing
   -h, --help            Show this help message
@@ -29,6 +30,7 @@ core_dir=""
 workspace_dir=""
 env_dir=""
 docker_sock=""
+no_bas=false
 operator_user=""
 check_only=false
 
@@ -53,6 +55,10 @@ while [[ $# -gt 0 ]]; do
         --docker-socket)
             docker_sock="$2"
             shift 2
+            ;;
+        --no-bas)
+            no_bas=true
+            shift
             ;;
         --operator)
             operator_user="$2"
@@ -103,8 +109,8 @@ if [[ -z "$workspace_dir" ]]; then
 fi
 workspace_dir="$(cd "$workspace_dir" && pwd)"
 
-# Resolve Docker socket
-if [[ -z "$docker_sock" ]]; then
+# Resolve Docker socket unless BAS broker is disabled
+if [[ "$no_bas" == false && -z "$docker_sock" ]]; then
     if [[ -S "/run/docker.sock" ]]; then
         docker_sock="/run/docker.sock"
     elif [[ -S "/var/run/docker.sock" ]]; then
@@ -116,7 +122,7 @@ if [[ -z "$docker_sock" ]]; then
     elif [[ -S "/run/user/$UID/docker.sock" ]]; then
         docker_sock="/run/user/$UID/docker.sock"
     else
-        echo "Error: Could not locate Docker socket. Specify --docker-socket PATH." >&2
+        echo "Error: Could not locate Docker socket. Specify --docker-socket PATH or pass --no-bas." >&2
         exit 1
     fi
 fi
@@ -159,7 +165,11 @@ echo "Core Path:     $core_dir"
 echo "Runner Path:   $runner_root"
 echo "Workspace:     $workspace_dir"
 echo "Env Dir:       $env_dir"
-echo "Docker Socket: $docker_sock"
+if [[ "$no_bas" == true ]]; then
+    echo "BAS Broker:    disabled (--no-bas)"
+else
+    echo "Docker Socket: $docker_sock"
+fi
 echo "Check Mode:    $check_only"
 echo "=========================================="
 
@@ -183,9 +193,14 @@ install_cmd=(
     --runtime-stage "$runtime_stage"
     --workspace "$workspace_dir"
     --env-dir "$env_dir"
-    --docker-socket "$docker_sock"
     --operator "$operator_user"
 )
+
+if [[ "$no_bas" == true ]]; then
+    install_cmd+=(--no-bas)
+else
+    install_cmd+=(--docker-socket "$docker_sock")
+fi
 
 if [[ "$check_only" == true ]]; then
     install_cmd+=(--check)
@@ -202,5 +217,9 @@ echo ""
 echo "Hecate service setup complete."
 if [[ "$check_only" == false ]]; then
     echo "Check service status with:"
-    echo "  systemctl status hecate-runner-daemon.service hecate-runner-maintenance.service hecate-slack-bot.service hecate-bas-broker.service"
+    if [[ "$no_bas" == true ]]; then
+        echo "  systemctl status hecate-runner-daemon.service hecate-runner-maintenance.service hecate-slack-bot.service"
+    else
+        echo "  systemctl status hecate-runner-daemon.service hecate-runner-maintenance.service hecate-slack-bot.service hecate-bas-broker.service"
+    fi
 fi

@@ -229,6 +229,14 @@ def validate_environments(env_dir: Path) -> dict[str, dict[str, str]]:
             raise ValueError(
                 "Configure distinct SPLUNK_READ_TOKEN and SPLUNK_WRITE_TOKEN credentials"
             )
+    reader_elastic = values["reader"].get("ELASTIC_API_KEY")
+    writer_elastic = values["writer"].get("ELASTIC_API_KEY")
+    if reader_elastic and writer_elastic and reader_elastic == writer_elastic:
+        print(
+            "Warning: reader.env and writer.env share the same ELASTIC_API_KEY; "
+            "use distinct least-privilege read and write keys for customer deployments.",
+            file=sys.stderr,
+        )
     return values
 
 
@@ -300,15 +308,25 @@ def private_workspace_path(relative: Path) -> bool:
 
 
 def install(args) -> None:
+    include_bas = not args.no_bas
+    managed_units = UNITS if include_bas else UNITS[:-1]
+    managed_roles = (*ROLES, "bas") if include_bas else ROLES
+    if include_bas and args.docker_socket is None:
+        raise ValueError("--docker-socket is required unless --no-bas is specified")
     stage, workspace, env_dir = (
         path.resolve() for path in (args.runtime_stage, args.workspace, args.env_dir)
     )
-    for path in (stage, workspace, env_dir, args.docker_socket, args.docker):
+    paths_to_check = [stage, workspace, env_dir]
+    if include_bas:
+        paths_to_check.extend([args.docker_socket, args.docker])
+    for path in paths_to_check:
         systemd_path(path)
     if not (stage / "venv/bin/python").is_file() or not (stage / "python").is_dir():
         raise ValueError("Prepare a standalone service runtime first")
-    if not workspace.is_dir() or not stat.S_ISSOCK(args.docker_socket.stat().st_mode):
-        raise ValueError("Workspace and Docker API socket must exist")
+    if not workspace.is_dir():
+        raise ValueError("Workspace directory must exist")
+    if include_bas and not stat.S_ISSOCK(args.docker_socket.stat().st_mode):
+        raise ValueError("Docker API socket must exist")
     environments = validate_environments(env_dir)
     # Refuse an operator-data symlink rather than changing its target's permissions.
     for path in workspace.rglob("*"):
@@ -332,7 +350,10 @@ def install(args) -> None:
         raise PermissionError("Applying service isolation requires sudo")
     if not args.operator or args.operator == "root":
         raise ValueError("Specify the desktop operator account for the legacy Slack service")
-    for binary in ("setfacl", "getfacl", "systemctl", "systemd-analyze", "runuser"):
+    required_tools = ["systemctl", "systemd-analyze", "runuser"]
+    if include_bas:
+        required_tools.extend(["setfacl", "getfacl"])
+    for binary in required_tools:
         if shutil.which(binary) is None:
             raise ValueError(f"Required host tool is missing: {binary}")
     timestamp = time.strftime("%Y%m%dT%H%M%S")
@@ -364,7 +385,7 @@ def install(args) -> None:
         raise
     if command("/usr/bin/getent", "group", "hecate-data", check=False).returncode:
         command("/usr/sbin/groupadd", "--system", "hecate-data")
-    for role in (*ROLES, "bas"):
+    for role in managed_roles:
         account = f"hecate-{role}"
         if command("/usr/bin/id", account, check=False).returncode:
             command(
@@ -388,9 +409,12 @@ def install(args) -> None:
     old_active = {}
     old_enabled = {}
     permissions = []
-    original_acl = command("/usr/bin/getfacl", "--absolute-names", str(args.docker_socket)).stdout
-    (backup / "docker-socket.acl").write_text(original_acl)
-    for unit in UNITS:
+    if include_bas:
+        original_acl = command(
+            "/usr/bin/getfacl", "--absolute-names", str(args.docker_socket)
+        ).stdout
+        (backup / "docker-socket.acl").write_text(original_acl)
+    for unit in managed_units:
         source = unit_root / f"{unit}.service"
         if source.exists():
             shutil.copy2(source, backup / source.name)
@@ -485,7 +509,7 @@ def install(args) -> None:
         command(
             "/usr/bin/systemd-analyze",
             "verify",
-            *(str(unit_source / f"{unit}.service") for unit in UNITS),
+            *(str(unit_source / f"{unit}.service") for unit in managed_units),
         )
         phase = "workspace permissions"
         data_gid = grp.getgrnam("hecate-data").gr_gid
@@ -505,7 +529,7 @@ def install(args) -> None:
         (backup / "workspace-permissions.json").write_text(json.dumps(permissions))
         phase = "unit installation"
         Path("/var/lib/hecate/workspace").mkdir(exist_ok=True)
-        for unit in UNITS:
+        for unit in managed_units:
             shutil.copyfile(unit_source / f"{unit}.service", unit_root / f"{unit}.service")
             os.chmod(unit_root / f"{unit}.service", 0o644)
             dropins = unit_root / f"{unit}.service.d"
@@ -525,10 +549,11 @@ def install(args) -> None:
                 text = f"[Service]\nBindPaths={workspace}:/var/lib/hecate/workspace\n"
             (dropins / "90-isolation.conf").write_text(text)
         phase = "service activation"
+        start_order = ("hecate-bas-broker", *UNITS[:-1]) if include_bas else managed_units
         command("/usr/bin/systemctl", "daemon-reload")
-        command("/usr/bin/systemctl", "enable", "--now", "hecate-bas-broker", *UNITS[:-1])
+        command("/usr/bin/systemctl", "enable", "--now", *start_order)
         time.sleep(3)
-        for unit in UNITS:
+        for unit in managed_units:
             phase = f"{unit} activation verification"
             command("/usr/bin/systemctl", "is-active", unit)
             expected = (
@@ -553,7 +578,7 @@ def install(args) -> None:
         if activated:
             with suppress(Exception):
                 stop_existing_units(*UNITS)
-        for unit in UNITS:
+        for unit in managed_units:
             old = backup / f"{unit}.service"
             target = unit_root / f"{unit}.service"
             if old.exists():
@@ -579,7 +604,8 @@ def install(args) -> None:
         for path, gid, mode in reversed(permissions):
             os.chown(path, -1, gid)
             os.chmod(path, mode)
-        command("/usr/bin/setfacl", "--restore", str(backup / "docker-socket.acl"), check=False)
+        if include_bas:
+            command("/usr/bin/setfacl", "--restore", str(backup / "docker-socket.acl"), check=False)
         if old_runtime:
             select_runtime(current, Path(old_runtime))
         else:
@@ -612,8 +638,13 @@ def main() -> None:
     parser.add_argument("--runtime-stage", type=Path, required=True)
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--env-dir", type=Path, required=True)
-    parser.add_argument("--docker-socket", type=Path, required=True)
+    parser.add_argument("--docker-socket", type=Path, default=None)
     parser.add_argument("--docker", type=Path, default=Path("/usr/bin/docker"))
+    parser.add_argument(
+        "--no-bas",
+        action="store_true",
+        help="Install core services only without Docker or hecate-bas-broker",
+    )
     parser.add_argument("--operator", default=os.environ.get("SUDO_USER", ""))
     parser.add_argument(
         "--retire-dropin",
