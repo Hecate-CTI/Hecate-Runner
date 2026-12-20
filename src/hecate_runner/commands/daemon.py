@@ -120,12 +120,22 @@ def _execute_replay_job(settings: Settings, console: Console | None = None) -> A
 
             sweep_outcomes = run_continuous_replay_sweep(settings)
             if sweep_outcomes and console is not None:
-                missed = sum(
-                    1 for o in sweep_outcomes if o.get("passed_rules", 0) < o.get("total_rules", 0)
+                failed = sum(
+                    1
+                    for o in sweep_outcomes
+                    if o.get("failed_rules", 0) > 0 or o.get("error_rules", 0) > 0
+                )
+                not_assessed = sum(
+                    1
+                    for o in sweep_outcomes
+                    if o.get("failed_rules", 0) == 0
+                    and o.get("error_rules", 0) == 0
+                    and o.get("not_assessed_rules", 0) > 0
                 )
                 console.print(
-                    f"[bold magenta]🛡️ Daemon completed Purple Team continuous replay across "
-                    f"{len(sweep_outcomes)} hunts ({missed} with tuning suggestions generated).[/bold magenta]"
+                    f"[bold magenta]🛡️ Daemon completed continuous replay across "
+                    f"{len(sweep_outcomes)} hunts ({failed} with failures/errors, "
+                    f"{not_assessed} not assessed).[/bold magenta]"
                 )
             return sweep_outcomes
         except Exception as pt_err:
@@ -136,6 +146,13 @@ def _execute_replay_job(settings: Settings, console: Console | None = None) -> A
                 file_lock.close()
     finally:
         _REPLAY_JOB_LOCK.release()
+
+
+def _llm_error_backoff_sec(effective_interval: int, consecutive_errors: int) -> int:
+    """Exponentially back off repeated LLM errors: 900s -> 1800s -> 3600s (capped)."""
+    exponent = max(0, consecutive_errors - 1)
+    backoff = int(min(900 * (1 << min(exponent, 2)), 3600))
+    return max(effective_interval, backoff)
 
 
 def daemon(
@@ -225,6 +242,7 @@ def daemon(
     from hecate_runner.integration_checks import start_health_refresh
 
     cycles_completed = 0
+    consecutive_llm_errors = 0
     if max_cycles is not None and max_cycles == 0:
         console.print("[bold green]Reached max cycles (0). Exiting daemon.[/bold green]")
         console.print("[bold green]Hecate daemon shut down gracefully after 0 cycles.[/bold green]")
@@ -330,6 +348,11 @@ def daemon(
             if stop_event.is_set():
                 break
 
+            if result.outcome in ("llm_unhealthy", "llm_error", "hypothesis_fallback"):
+                consecutive_llm_errors += 1
+            else:
+                consecutive_llm_errors = 0
+
             # If an item was successfully drafted, check if there is immediate pending work before sleeping
             if result.outcome in ("draft_created", "drafted"):
                 log.info(
@@ -391,11 +414,12 @@ def daemon(
             elif result.outcome in ("llm_unhealthy", "llm_error", "hypothesis_fallback"):
                 from hecate_runner.integration_checks import reset_llm_startup_probe
 
-                wait_sec = max(effective_interval, 900)
+                wait_sec = _llm_error_backoff_sec(effective_interval, consecutive_llm_errors)
                 log.warning(
-                    "LLM provider unavailable/degraded (%s: %s). Backing off %ds before retrying...",
+                    "LLM provider unavailable/degraded (%s: %s; consecutive=%d). Backing off %ds before retrying...",
                     result.outcome,
                     result.detail or "check credentials/provider",
+                    consecutive_llm_errors,
                     wait_sec,
                 )
                 stop_event.wait(float(wait_sec))
