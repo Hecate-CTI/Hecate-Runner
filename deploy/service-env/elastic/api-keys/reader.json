@@ -1,0 +1,21 @@
+{
+  "name": "hecate-reader-CUSTOMER_SLUG",
+  "role_descriptors": {
+    "hecate_reader": {
+      "cluster": [],
+      "indices": [
+        {
+          "names": [
+            "logs-endpoint.events.*-*",
+            "logs-system.*-*",
+            "winlogbeat-*"
+          ],
+          "privileges": [
+            "read",
+            "view_index_metadata"
+          ]
+        }
+      ]
+    }
+  }
+}

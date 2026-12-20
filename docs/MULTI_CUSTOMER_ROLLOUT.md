@@ -118,5 +118,6 @@ Dry-run deploy remains available for preview (`--dry-run` or `SIEM_DEPLOY_DRY_RU
 ## Related docs
 
 - [SERVICE_ISOLATION.md](SERVICE_ISOLATION.md) — accounts, wheels, `/opt/hecate`
+- [ELASTIC_PILOT_KIT.md](ELASTIC_PILOT_KIT.md) — Elastic Security Step 5 pilot kit (API-key JSONs, operational drills, go/hold scorecard)
 - [ONBOARDING.md](ONBOARDING.md) — source setup, background services, and runtime updates
 - [SERVICES.md](SERVICES.md) — unit topology and upgrade notes
