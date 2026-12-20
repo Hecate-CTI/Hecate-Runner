@@ -356,3 +356,68 @@ def test_isolated_settings_never_read_even_an_explicit_dotenv(tmp_path, monkeypa
         lambda *args, **kwargs: pytest.fail("Isolated Settings must not read dotenv files"),
     )
     assert Settings(hecate_workspace=tmp_path, _env_file=path).min_hours_between_drafts != 91
+
+
+def test_shared_elastic_api_key_warns_without_leaking_secret(tmp_path, capsys):
+    secret = "-".join(["elastic", "shared", "fixture"])
+    for role in installer.ROLES:
+        write_env(
+            tmp_path / f"{role}.env",
+            {"HECATE_RUNNER_QUERY_PROVIDER": "elastic", "ELASTIC_API_KEY": secret},
+        )
+    installer.validate_environments(tmp_path)
+    captured = capsys.readouterr()
+    assert "share the same ELASTIC_API_KEY" in captured.err
+    assert secret not in captured.err
+    assert secret not in captured.out
+
+
+def test_check_mode_supports_no_bas_without_docker_socket(tmp_path, capsys):
+    stage = tmp_path / "stage"
+    (stage / "venv/bin").mkdir(parents=True)
+    (stage / "venv/bin/python").touch()
+    (stage / "python").mkdir()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    env_dir = tmp_path / "env"
+    env_dir.mkdir()
+    for role in installer.ROLES:
+        write_env(
+            env_dir / f"{role}.env",
+            {"HECATE_RUNNER_QUERY_PROVIDER": "elastic", "ELASTIC_API_KEY": f"{role}-key"},
+        )
+    args = type(
+        "Args",
+        (),
+        {
+            "runtime_stage": stage,
+            "workspace": workspace,
+            "env_dir": env_dir,
+            "docker_socket": None,
+            "docker": Path("/usr/bin/docker"),
+            "no_bas": True,
+            "retire_dropin": [],
+            "check": True,
+        },
+    )()
+    installer.install(args)
+    assert "validated" in capsys.readouterr().out
+
+
+def test_install_requires_docker_socket_when_bas_enabled(tmp_path):
+    args = type(
+        "Args",
+        (),
+        {
+            "runtime_stage": tmp_path,
+            "workspace": tmp_path,
+            "env_dir": tmp_path,
+            "docker_socket": None,
+            "docker": Path("/usr/bin/docker"),
+            "no_bas": False,
+            "retire_dropin": [],
+            "check": True,
+        },
+    )()
+    with pytest.raises(ValueError, match="--docker-socket is required"):
+        installer.install(args)

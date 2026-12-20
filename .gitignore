@@ -77,6 +77,7 @@ dmypy.json
 *.env.*
 !.env.example
 !deploy/service-env/*.env.example
+!deploy/service-env/elastic/*.env.example
 
 # Runtime state (should live in the Hecate workspace, not the repo)
 .hecate/

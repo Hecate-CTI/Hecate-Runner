@@ -248,6 +248,22 @@ print('Offline model routing check passed')
     )
 
 
+def installed_service_units() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Include hecate-bas-broker only when it is installed on this host."""
+    load_state = installer.command(
+        "/usr/bin/systemctl",
+        "show",
+        "hecate-bas-broker",
+        "--property=LoadState",
+        "--value",
+    ).stdout.strip()
+    if not load_state:
+        raise RuntimeError("Could not determine whether hecate-bas-broker is installed")
+    if load_state == "not-found":
+        return installer.UNITS[:-1], installer.ROLES
+    return installer.UNITS, (*installer.ROLES, "bas")
+
+
 def update(
     stage: Path, *, complex_model: str | None = None, source_extraction_tier: str | None = None
 ) -> None:
@@ -289,7 +305,10 @@ def update(
     proposed = {
         role: replace_environment_values(originals[role], updates[role]) for role in originals
     }
-    for unit, role in zip(installer.UNITS, (*installer.ROLES, "bas"), strict=True):
+    managed_units, managed_roles = installed_service_units()
+    include_bas = "hecate-bas-broker" in managed_units
+    start_order = ("hecate-bas-broker", *installer.UNITS[:-1]) if include_bas else managed_units
+    for unit, role in zip(managed_units, managed_roles, strict=True):
         installer.command("/usr/bin/systemctl", "is-active", unit)
         user = installer.command(
             "/usr/bin/systemctl", "show", unit, "--property=User", "--value"
@@ -317,15 +336,15 @@ def update(
             )
         phase = "stopping isolated services"
         stopped = True
-        installer.stop_existing_units(*installer.UNITS)
+        installer.stop_existing_units(*managed_units)
         phase = "model configuration update"
         for role, raw in proposed.items():
             write_environment(ENV_ROOT / f"{role}.env", raw)
         select_runtime(current, release)
         phase = "starting updated services"
-        installer.command("/usr/bin/systemctl", "start", "hecate-bas-broker", *installer.UNITS[:-1])
+        installer.command("/usr/bin/systemctl", "start", *start_order)
         time.sleep(3)
-        for unit in installer.UNITS:
+        for unit in managed_units:
             installer.command("/usr/bin/systemctl", "is-active", unit)
         phase = "service-account worker and reference canaries"
         for unit, role in zip(installer.UNITS[:-1], installer.ROLES, strict=True):
@@ -390,15 +409,14 @@ def update(
             installer.record_failure(backup, phase, failure)
         if stopped:
             with suppress(Exception):
-                installer.stop_existing_units(*installer.UNITS)
+                installer.stop_existing_units(*managed_units)
             for role, raw in originals.items():
                 write_environment(ENV_ROOT / f"{role}.env", raw)
             select_runtime(current, previous)
             installer.command(
                 "/usr/bin/systemctl",
                 "start",
-                "hecate-bas-broker",
-                *installer.UNITS[:-1],
+                *start_order,
                 check=False,
             )
         raise RuntimeError(
