@@ -1,0 +1,137 @@
+# Elastic Security Bounded Pilot Kit (Step 5)
+
+Reusable runbook, verified least-privilege API-key descriptors, operational
+drills, and go/hold scorecard for a **single-tenant Elastic Security / Kibana**
+deployment on a **Linux systemd VM without Docker or BAS** (`--no-bas`).
+
+Keep scope deliberately small: **1 authorized tenant, 1 Kibana space, 1
+telemetry source, 1 reviewed hunt** from the customer pack (e.g., `H-0033`).
+All pack rules carry `status: experimental` until baselined against real tenant
+telemetry.
+
+---
+
+## 1. Pre-pilot agreement (fill before install)
+
+| Item | Pilot agreement |
+| --- | --- |
+| Customer / tenant / environment | `<customer-slug>` (`staging` / `pilot`) |
+| Kibana space & target index pattern(s) | `space:<space-id>` / `<index-pattern>` |
+| Pinned Hecate revisions | `Hecate-Core` `<sha>` + `Hecate-Runner` `<sha>` |
+| Single pilot hunt & rule revision | `<H-0033>` / rule rev `<N>` |
+| Telemetry source & required fields verified | `<dataset>` / `<fields via _field_caps>` |
+| Observation window | `<e.g., 7 days>` |
+| Acceptable alert volume / noise ceiling | `<e.g., <= X alerts/day>` |
+| Acceptable ingestion delay | `<e.g., <= 5 min>` |
+| Recovery time objective (RTO) | `<e.g., <= 30 min>` |
+| Tenant operator / Hecate owner | `<name>` / `<name>` |
+
+---
+
+## 2. Least-privilege API keys (verified on Elastic/Kibana 8.17.4)
+
+Templates live in [`deploy/service-env/elastic/api-keys/`](../deploy/service-env/elastic/api-keys/).
+Replace `CUSTOMER_SLUG`, `space:default`, and index patterns before creating keys:
+
+- **`reader.json` (`hecate-reader`):** Elasticsearch `read` + `view_index_metadata` only; zero Kibana or write privileges.
+- **`writer.json` (`hecate-writer`):** Elasticsearch `read` + `view_index_metadata` + Kibana `feature_siem.all` on the target space; zero index write/delete privileges.
+- **`slack-readonly.json` (`hecate-slack`):** Elasticsearch `read` + `view_index_metadata` + Kibana `feature_siem.read` on the target space. Swap to `feature_siem.all` only when enabling Slack HITL live deploys for `HECATE_RUNNER_SLACK_DEPLOY_USERS`.
+
+Create each key with an admin session (not another API key, which restricts
+non-empty role descriptors). Store the returned `encoded` value directly in
+`/etc/hecate/{reader,writer,slack}.env` — never commit or log it.
+
+```bash
+# Example: create one key per role from edited copies (no short expiration on writer!)
+curl -fsS -u "<admin-user>" -X POST "https://<elastic-host>:9200/_security/api_key" \
+  -H "Content-Type: application/json" \
+  -d @/secure/path/reader.json
+```
+
+> **Rotation gotcha:** Kibana executes scheduled Detection Engine rules using
+> the API key that created or last updated the rule. Do **not** set a short
+> automatic `expiration` on `writer.json` without overlapping rotation, or
+> scheduled rules will stop running with HTTP 401 when the key expires.
+
+Verified live permission matrix on Elastic/Kibana 8.17.4:
+
+| Check | `reader` | `writer` | `slack-ro` |
+| --- | :---: | :---: | :---: |
+| `POST /<index>/_eql/search` | `200` | `200` | `200` |
+| `GET /<index>/_field_caps` | `200` | `200` | `200` |
+| `POST /<index>/_bulk` (write) | **`403`** | **`403`** | **`403`** |
+| `GET /api/detection_engine/rules/_find` | **`403`** | `200` | `200` |
+| `POST / DELETE /api/detection_engine/rules` | **`403`** | `200` | **`403`** |
+| `POST /api/detection_engine/signals/search` | **`403`** | `200` | `200` |
+
+Verify `reader.env`, `writer.env`, and `slack.env` use **distinct** `ELASTIC_API_KEY`
+values (the installer warns if `reader.env` and `writer.env` share a key).
+
+---
+
+## 3. Clean VM install (`--no-bas`, pilot-safe defaults)
+
+```bash
+# 1. Build immutable runtime (as non-root)
+./Hecate-Runner/scripts/prepare-service-runtime.sh ./Hecate-Core /tmp/hecate-stage
+
+# 2. Scaffold isolated customer workspace
+WS=/var/lib/hecate/customers/<customer-slug>
+./Hecate-Runner/scripts/init-customer-workspace.sh --workspace "$WS" --public ./Hecate-Public
+# REQUIRED: replace "$WS/knowledge/environment.md" with verified customer estate facts only
+
+# 3. Copy pilot-safe Elastic templates (keep DRY_RUN=true and AUTO_RECONCILE=false)
+sudo install -d -m 0750 /etc/hecate
+for r in reader writer slack; do
+  sudo install -m 0600 "./Hecate-Runner/deploy/service-env/elastic/${r}.env.example" "/etc/hecate/${r}.env"
+done
+# Populate endpoints, index pattern(s), distinct API keys, LLM/TAVILY/Slack tokens & RBAC IDs
+
+# 4. Validate and install without Docker or hecate-bas-broker
+./Hecate-Runner/scripts/setup-services.sh --check --no-bas \
+  --core ./Hecate-Core --workspace "$WS" --env-dir /etc/hecate --runtime-stage /tmp/hecate-stage
+./Hecate-Runner/scripts/setup-services.sh --no-bas \
+  --core ./Hecate-Core --workspace "$WS" --env-dir /etc/hecate --runtime-stage /tmp/hecate-stage
+
+# 5. Verify health and baseline config
+systemctl is-active hecate-runner-daemon hecate-runner-maintenance hecate-slack-bot
+HECATE_WORKSPACE="$WS" hecate-runner doctor
+```
+
+Before enabling live rule deployment for the single pilot hunt, confirm:
+- `audit-siem --target elastic_eql --live --no-reconcile` succeeds cleanly.
+- Live deploy of a `planning` / `parked` / `publish_check: block` hunt is refused (`DeployBlockedError`).
+- Target index `_field_caps` contains every field required by the pilot hunt rule.
+
+---
+
+## 4. Operational drills (record results during pilot)
+
+Run each drill once in the approved pilot environment and record operator
+observations, elapsed recovery time, and any undocumented step.
+
+| Drill | Procedure | Pass criteria | Observed / Recovery time |
+| --- | --- | --- | --- |
+| **1. Credential rotation** | Create replacement `reader` / `writer` keys → update `/etc/hecate/{reader,writer}.env` → restart affected unit(s) → run read probe & confirm scheduled rule still succeeds → revoke old keys | Zero downtime beyond restart; rule continues executing post-revocation; no duplicate alerts | `<TBD>` |
+| **2. Ingestion outage** | Pause log forwarding briefly (or query an empty approved window) → observe hunt sweep output & alert rule execution → restore forwarding | Reports honest `clean`/`0 matches` within tested scope (no false "compromise absent" claim); resumes matching after restore without duplicate alerts | `<TBD>` |
+| **3. Runtime upgrade** | Stage next pinned runtime with `prepare-service-runtime.sh` → run `sudo python3 scripts/update-service-runtime.py --runtime-stage <new-stage>` | Automatically skips absent `hecate-bas-broker`; all 3 core services return `active`; `release-manifest.json` reflects new SHAs; outbox canary passes | `<TBD>` |
+| **4. Rollback** | Repoint `/opt/hecate/runtime` symlink atomically to previous `/opt/hecate/releases/<prev>` (and restart 3 units), and test `hecate-runner undeploy-queries <HUNT-ID> --live` if a rule must be pulled | Previous release active within RTO; removed rule disappears cleanly from Kibana | `<TBD>` |
+
+---
+
+## 5. Go / Hold scorecard
+
+- **Decision:** `[ ] GO` / `[ ] HOLD` (date: `<YYYY-MM-DD>`, tenant: `<customer-slug>`, hunt: `<H-XXXX>`)
+- **Pinned revisions:** Core `<sha>`, Runner `<sha>`, Elastic/Kibana `<version>`
+- **Evidence attached:**
+  - [ ] Signed `knowledge/environment.md` & `_field_caps` snapshot
+  - [ ] `hecate-runner doctor` & CI results for deployed SHAs
+  - [ ] Synthetic positive + near-miss benign control receipts (event IDs, alert ID, timestamps — labeled synthetic)
+  - [ ] Observation-window real-telemetry baseline (alert count, FP rate, ingestion lag)
+  - [ ] Completed operational drill table (rotation, outage, upgrade, rollback)
+  - [ ] Operator feedback & runbook updates applied
+- **Still requiring separate validation:**
+  - Additional datasets not onboarded in this tenant (e.g., CloudTrail, Entra/Azure/O365 audit, DNS answers)
+  - Remaining hunts in `customer-pack-2026-12-19` (`status: experimental`)
+  - Non-Elastic backends (Splunk, Sentinel, CrowdStrike, Rapid7, SentinelOne)
+  - Additional customer tenants (one VM per customer unless systemd units are parameterized)
