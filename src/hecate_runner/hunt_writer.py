@@ -967,10 +967,26 @@ def _render_hypothesis_quality(hyp: HypothesisResult) -> str:
     return "\n".join(lines)
 
 
-def _render_atomic_tests(techniques: list[str], platforms: list[str] | None = None) -> str:
+_CVE_ID_RE = re.compile(r"\bCVE-\d{4}-\d{4,}\b", re.IGNORECASE)
+
+
+def _render_atomic_tests(
+    techniques: list[str],
+    platforms: list[str] | None = None,
+    *,
+    is_cve_hunt: bool = False,
+) -> str:
     """Render Atomic Red Team validation procedures for mapped techniques."""
     if not techniques:
         return ""
+    if is_cve_hunt:
+        techniques = [t for t in techniques if t.strip().upper().split(".")[0] != "T1190"]
+        if not techniques:
+            return (
+                "\n### Validation Procedure (Atomic Red Team)\n\n"
+                "No product-specific Atomic Red Team test is mapped for this CVE hunt. "
+                "Validate using the rule-specific replay fixtures or a controlled staging probe.\n"
+            )
     try:
         from hecate_agent.core.atomic_red_team import format_atomic_tests_markdown
 
@@ -1884,7 +1900,9 @@ Source CTI:
 ### Threat Intel & Research
 
 - **MITRE ATT&CK Techniques:** {techniques_display}
-{_render_attack_chain(req)}- **CTI Sources & References:** {f"[{req.source_url}]({req.source_url})" if req.source_url else "[Review CTI and populate]"}
+{_render_attack_chain(req)}- **CTI Sources & References:** {
+        f"[{req.source_url}]({req.source_url})" if req.source_url else "[Review CTI and populate]"
+    }
 {_research_document_line(req)}
 {_render_technique_evidence(req)}
 {_render_claim_evidence(req)}
@@ -1927,7 +1945,17 @@ Source CTI:
 {_render_detection_guidance(req)}### Hunting Queries
 
 {_render_sigma_rejections(req)}{_render_sigma_section(req)}{_render_review_gaps(req)}
-{_render_atomic_tests(techniques, platforms=req.platforms)}
+{
+        _render_atomic_tests(
+            techniques,
+            platforms=req.platforms,
+            is_cve_hunt=bool(
+                _CVE_ID_RE.search(
+                    f"{hyp.hypothesis} {' '.join(str(r.get('title', '')) for r in req.sigma_rules)}"
+                )
+            ),
+        )
+    }
 {_render_bas_verification(req)}
 {render_lab_probe(req.lab_probe)}
 {_render_siem_deployments(req, readiness=readiness)}

@@ -910,6 +910,23 @@ def test_render_draft_renders_atomic_red_team_validation() -> None:
     assert "procdump.exe" in md
 
 
+def test_render_draft_suppresses_generic_t1190_art_on_cve_hunts() -> None:
+    hyp = HypothesisResult(
+        hypothesis="Adversaries exploit CVE-2026-103406 in Salt Conductor",
+        techniques=["T1190"],
+    )
+    req = DraftHuntRequest(
+        hunt_id="H-0124",
+        threat_intel="CVE-2026-103406",
+        hypothesis=hyp,
+        generated_at=datetime(2026, 7, 4, tzinfo=UTC),
+    )
+    md = render_draft(req)
+    assert "### Validation Procedure (Atomic Red Team)" in md
+    assert "No product-specific Atomic Red Team test is mapped for this CVE hunt." in md
+    assert "127.0.0.1:8080/vulnerable" not in md
+
+
 def test_render_draft_renders_soc_triage_playbook() -> None:
     hyp = HypothesisResult(
         hypothesis="Adversaries dump LSASS memory",
