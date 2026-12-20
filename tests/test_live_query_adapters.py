@@ -360,3 +360,35 @@ def test_elastic_sample_query_preserves_syntax_and_size_bound(transport):
     body = json.loads(requests[0].content)
     assert body["query"] == query
     assert body["size"] == 2
+
+
+@pytest.mark.parametrize(
+    "kind,reason,coverage,detail",
+    [
+        (
+            "verification_exception",
+            "Unknown column [dns.answers.data], did you mean [private.suggestion]? "
+            "Unknown column [sensitive.value]",
+            "missing_fields",
+            "unmapped fields: dns.answers.data",
+        ),
+        (
+            "verification_exception",
+            "Unknown column [sensitive.value]",
+            "unknown",
+            "verification_exception",
+        ),
+        ("parsing_exception", "failed parsing private.expression", "unknown", "parsing_exception"),
+        ("arbitrary_backend_text", "private.expression", "unknown", "HTTP 400"),
+    ],
+)
+def test_elastic_reports_only_safe_field_diagnostics(transport, kind, reason, coverage, detail):
+    transport[1].append(httpx.Response(400, json={"error": {"type": kind, "reason": reason}}))
+    result = get_provider("elastic", env_overrides=CONFIG["elastic"]).execute(
+        proposal("elastic", query_text='network where dns.answers.data == "sensitive.value"')
+    )
+    assert not result.ok and result.coverage == coverage and detail in result.detail
+    assert all(
+        text not in result.detail
+        for text in ("sensitive.value", "private.", "arbitrary_backend_text")
+    )

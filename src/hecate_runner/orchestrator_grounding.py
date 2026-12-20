@@ -30,6 +30,18 @@ if TYPE_CHECKING:
 log = logging.getLogger("hecate_runner.orchestrator")
 
 
+_KEV_REQUIRED_ACTION_RE = re.compile(
+    r"(?is)(?:^|\n)[ \t]*Required Action:\s*\n.*?(?=\n[ \t]*(?:Summary|Technical Details|Description|Affected|References|Indicators)\s*:|\Z)"
+)
+
+
+def _strip_cti_boilerplate(text: str, source: str) -> str:
+    """Drop CISA KEV/advisory boilerplate (e.g. BOD 'cloud services' footers) before TTP matching."""
+    if source in {"cisa_kev", "cisa_advisories"}:
+        return _KEV_REQUIRED_ACTION_RE.sub("", text).strip()
+    return text
+
+
 class OrchestratorGroundingMixin:
     """Mixin providing primary-source evidence extraction, claim auditing, and grounding."""
 
@@ -38,6 +50,7 @@ class OrchestratorGroundingMixin:
     trail: Any
     metrics: Any
     _source_evidence: Any
+    _source_evidence_llm_error: str | None
     _indicator_records: list[Any]
     _detection_guidance: list[dict[str, Any]]
     _specimen: list[str]
@@ -55,7 +68,8 @@ class OrchestratorGroundingMixin:
         """
         from hecate_agent.core.source_evidence import report_body_text, strip_page_furniture
 
-        texts = [("cti", strip_page_furniture(report_body_text(item.content)))]
+        cti_body = _strip_cti_boilerplate(item.content, item.source)
+        texts = [("cti", strip_page_furniture(report_body_text(cti_body)))]
         if self._source_evidence is not None and self._source_evidence.text:
             source = strip_page_furniture(report_body_text(self._source_evidence.text))
             if item.source == "github_poc":
@@ -460,12 +474,20 @@ class OrchestratorGroundingMixin:
                 if isinstance(metadata, dict) and metadata:
                     measured.set_usage(LLMUsage.from_metadata(metadata))
         except Exception as exc:  # evidence is an aid; never fatal
+            from hecate_runner.hecate_client import is_llm_upstream_error
+
+            if is_llm_upstream_error(str(exc)):
+                self._source_evidence_llm_error = str(exc)
             log.warning("Source evidence failed for %s: %s", urls[0], exc)
             self.trail.step(
                 "source", "failed for %s: %s; drafting from the feed text", urls[0], exc
             )
             return
         if evidence.error and not evidence.artifacts:
+            from hecate_runner.hecate_client import is_llm_upstream_error
+
+            if is_llm_upstream_error(evidence.error):
+                self._source_evidence_llm_error = evidence.error
             self.trail.step(
                 "source", "%s: %s; drafting from the feed text", urls[0], clip(evidence.error, 120)
             )

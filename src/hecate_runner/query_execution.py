@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
@@ -391,20 +392,7 @@ class _HTTPQueryProvider(QueryProvider):
         except _QueryError as exc:
             detail = str(exc)
         except httpx.HTTPStatusError as exc:
-            if self.name == "elastic" and exc.response.status_code == 404:
-                try:
-                    payload = exc.response.json()
-                except ValueError:
-                    payload = None
-                error = payload.get("error") if isinstance(payload, dict) else None
-                if isinstance(error, dict) and error.get("type") == "index_not_found_exception":
-                    return QueryResult(
-                        outcome="error",
-                        provider=self.name,
-                        coverage="missing_source",
-                        detail="Elastic reported that the requested index was missing",
-                    )
-            detail = f"HTTP {exc.response.status_code}; check query syntax, endpoint, and access permissions"
+            return self._http_error(exc.response, query)
         except httpx.TimeoutException:
             detail = f"Query timed out after {self.timeout_sec}s"
         except httpx.RequestError:
@@ -412,6 +400,13 @@ class _HTTPQueryProvider(QueryProvider):
         except Exception:
             detail = "Invalid query response or configuration"
         return QueryResult(outcome="error", provider=self.name, detail=detail)
+
+    def _http_error(self, response: httpx.Response, query: ProposedQuery) -> QueryResult:
+        return QueryResult(
+            outcome="error",
+            provider=self.name,
+            detail=f"HTTP {response.status_code}; check query syntax, endpoint, and access permissions",
+        )
 
     @staticmethod
     def _window(query: ProposedQuery) -> tuple[datetime, datetime]:
@@ -464,9 +459,55 @@ class ElasticQueryProvider(_HTTPQueryProvider):
     name = "elastic"
     required = (("ELASTIC_URL",), ("ELASTIC_API_KEY",), ("ELASTIC_INDEX",))
 
-    def _validate_config(self, env: dict[str, str]) -> None:
-        import re
+    def _http_error(self, response: httpx.Response, query: ProposedQuery) -> QueryResult:
+        if response.status_code not in (400, 404) or len(response.content) > 65536:
+            return super()._http_error(response, query)
+        try:
+            payload = response.json()
+        except ValueError:
+            return super()._http_error(response, query)
+        error = payload.get("error") if isinstance(payload, dict) else None
+        if not isinstance(error, dict):
+            return super()._http_error(response, query)
+        kind = error.get("type")
+        if response.status_code == 404 and kind == "index_not_found_exception":
+            return QueryResult(
+                outcome="error",
+                provider=self.name,
+                coverage="missing_source",
+                detail="Elastic reported that the requested index was missing",
+            )
+        if response.status_code == 400 and kind in ("parsing_exception", "verification_exception"):
+            detail = f"HTTP 400: Elastic {kind}"
+            if kind == "verification_exception":
+                # Elastic reasons can echo the query, field suggestions and data values.
+                # Only return column names present as identifiers in the submitted EQL.
+                reason = error.get("reason")
+                unknown = (
+                    re.findall(
+                        r"(?i)\bunknown column \[([A-Za-z_@][\w.@-]{0,95})\]", reason, re.ASCII
+                    )
+                    if isinstance(reason, str)
+                    else []
+                )
+                expressions = re.sub(
+                    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\r\n]*|/\*[\s\S]*?\*/',
+                    " ",
+                    query.query_text,
+                )
+                identifiers = set(re.findall(r"[\w.@-]+", expressions, re.ASCII))
+                fields = sorted(identifiers.intersection(unknown))
+                if fields:
+                    return QueryResult(
+                        outcome="error",
+                        provider=self.name,
+                        coverage="missing_fields",
+                        detail=f"{detail}; unmapped fields: {', '.join(fields[:8])}",
+                    )
+            return QueryResult(outcome="error", provider=self.name, detail=detail)
+        return super()._http_error(response, query)
 
+    def _validate_config(self, env: dict[str, str]) -> None:
         _base_url(env["ELASTIC_URL"])
         if not re.fullmatch(r"[A-Za-z0-9_.:+*?,\-]+", env["ELASTIC_INDEX"]) or any(
             part in {"", ".", ".."} for part in env["ELASTIC_INDEX"].split(",")

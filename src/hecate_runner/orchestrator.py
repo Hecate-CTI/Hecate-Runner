@@ -203,6 +203,7 @@ class Orchestrator(
         # hecate_agent.core.source_evidence.SourceEvidence and the feed's
         # indicators typed against it (IndicatorRecord); reset every cycle.
         self._source_evidence: Any = None
+        self._source_evidence_llm_error: str | None = None
         self._indicator_records: list[Any] = []
         #: The source's detection guidance (hecate_agent.core.detection_guidance
         #: GuidanceItem dicts): cited, routed, and fed to Sigma drafting.
@@ -351,6 +352,7 @@ class Orchestrator(
     def _reset_cycle_context(self) -> None:
         """Reset primary-source and intelligence evidence state for a new cycle."""
         self._source_evidence = None
+        self._source_evidence_llm_error = None
         self._enriched_context = ""
         self._enrichment_citations = []
         self._indicator_records = []
@@ -839,6 +841,30 @@ class Orchestrator(
             self._created_research_path = (
                 research_candidate if research_candidate.is_file() else None
             )
+            if (
+                research_result.usage is not None
+                and research_result.usage.llm_calls == 0
+                and not research_result.usage.models
+            ):
+                reason = "research returned zero LLM calls (LLM unavailable)"
+                log.warning(
+                    "Research %s made zero LLM calls; aborting before hypothesis to avoid a degraded retry loop.",
+                    research_id,
+                )
+                self.trail.step(
+                    "research",
+                    "%s aborted: zero LLM calls completed (LLM unavailable); draft slot refunded",
+                    research_id,
+                )
+                self._rollback_incomplete_research()
+                self._refund_reserved_slot(state)
+                self._record_llm_unhealthy(reason)
+                return (
+                    None,
+                    [],
+                    RunResult(outcome="llm_error", detail=reason, parked_count=parked_count),
+                )
+
             related_hunts = research_result.related_hunts
             self._research_grounding = research_result.grounding
             self._research_grounding_label = research_result.grounding_label()
@@ -1552,6 +1578,28 @@ class Orchestrator(
         ) = self._execute_enrichment_phase(item, state=state, parked_count=parked_count)
         if enrich_result is not None:
             return enrich_result
+        if self._source_evidence_llm_error:
+            skip_research_quota = bool(item.metadata.get("reference_only")) or item.metadata.get(
+                "evidence_profile"
+            ) in {"vulnerability_template"}
+            self._refund_reserved_slot(state)
+            if (
+                not sweep_inventory
+                and self.settings.research_enabled
+                and intel_has_narrative
+                and not skip_research_quota
+            ):
+                self._mutate_state(state, lambda s: s.refund_research())
+            self._record_llm_unhealthy(self._source_evidence_llm_error)
+            self.trail.step(
+                "source",
+                "aborted cycle before research due to upstream LLM error; draft and research slots refunded",
+            )
+            return RunResult(
+                outcome="llm_error",
+                detail=self._source_evidence_llm_error,
+                parked_count=parked_count,
+            )
 
         # 4. Research Phase
         research_id, related_hunts, research_result = self._execute_research_phase(
