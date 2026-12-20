@@ -564,6 +564,9 @@ def test_cisa_ics_and_medical_advisories_from_narrative_feed_are_parked(url: str
         "ANY.RUN Threat Intel: How to Get More from Your Security Investments with Actionable Context",
         "Maximizing Your Security ROI with Automated Triage",
         "Measuring Return on Investment for Threat Intel Feeds",
+        "ANY.RUN Threat Intel: ANY.RUN Celebrates Continued G2 Recognition With New Awards",
+        "Vendor Named a Leader in the 2026 Gartner Magic Quadrant",
+        "Acme Security Wins Cybersecurity Excellence Award",
     ],
 )
 def test_marketing_and_roi_posts_are_parked(title: str) -> None:
@@ -575,3 +578,16 @@ def test_marketing_and_roi_posts_are_parked(title: str) -> None:
     verdict = triage(item)
     assert verdict.park is True
     assert "commentary" in verdict.reason
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Russian APT celebrates anniversary with wiper attack",
+        "Attackers exploit Gartner report phishing lures",
+        "Threat actors target SC Awards winner portals with credential phishing",
+    ],
+)
+def test_award_and_analyst_words_in_real_threats_are_not_parked(title: str) -> None:
+    verdict = triage(_item(title))
+    assert verdict.park is False
