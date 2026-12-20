@@ -357,20 +357,24 @@ def test_advance_ignores_a_stale_older_timestamp() -> None:
     strings, not numerically), no matter its value. A stale/late advance()
     call used to regress the cursor backward, making already-routed events
     look unrouted again and get re-drafted under a new hunt ID."""
-    cursor = MispCursorState(last_timestamp=_epoch_days_ago(1), seen_ids_at_cursor=["uuid-newer"])
+    newer_ts = _epoch_days_ago(1)
+    older_ts = _epoch_days_ago(10)
+    cursor = MispCursorState(last_timestamp=newer_ts, seen_ids_at_cursor=["uuid-newer"])
 
-    cursor.advance(_epoch_days_ago(10), "uuid-older-stale")
+    cursor.advance(older_ts, "uuid-older-stale")
 
-    assert cursor.last_timestamp == _epoch_days_ago(1)
+    assert cursor.last_timestamp == newer_ts
     assert cursor.seen_ids_at_cursor == ["uuid-newer"]
 
 
 def test_advance_still_moves_forward_normally() -> None:
-    cursor = MispCursorState(last_timestamp=_epoch_days_ago(10), seen_ids_at_cursor=["uuid-old"])
+    older_ts = _epoch_days_ago(10)
+    newer_ts = _epoch_days_ago(1)
+    cursor = MispCursorState(last_timestamp=older_ts, seen_ids_at_cursor=["uuid-old"])
 
-    cursor.advance(_epoch_days_ago(1), "uuid-new")
+    cursor.advance(newer_ts, "uuid-new")
 
-    assert cursor.last_timestamp == _epoch_days_ago(1)
+    assert cursor.last_timestamp == newer_ts
     assert cursor.seen_ids_at_cursor == ["uuid-new"]
 
 
