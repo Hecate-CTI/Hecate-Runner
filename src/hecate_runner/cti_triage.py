@@ -126,6 +126,14 @@ _COMMENTARY_TITLE_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(
+        r"\bcelebrat(?:es?|ing)\b.{0,50}\b(?:recognition|awards?|milestone|ranking)\b"
+        r"|\bnamed\s+(?:a\s+)?(?:leader|challenger|visionary|winner|finalist)\b.{0,30}\b(?:in|by|for|at)\b"
+        r"|\b(?:g2|gartner|forrester|idc|sc\s+awards?|cybersecurity\s+excellence)\b"
+        r".{0,40}\b(?:recognition|magic\s+quadrant|wave|badges?|honors?)\b"
+        r"|\b(?:wins?|won|receives?|earns?|honored\s+with)\b.{0,35}\bawards?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
         r"\b(?:state of (?:cloud|application|ai|container|cyber) security|"
         r"threat landscape report|year in review|predictions for 20\d\d|what we're reading)\b|"
         r"\b(?:\d{4}\s+)?cyber\s+threat\s+landscape\b.{0,40}\b(?:trends|insights|report|review)\b",
