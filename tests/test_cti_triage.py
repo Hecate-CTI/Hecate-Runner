@@ -556,3 +556,22 @@ def test_cisa_ics_and_medical_advisories_from_narrative_feed_are_parked(url: str
     verdict = triage(item)
     assert verdict.park is True
     assert "ICS/medical advisory" in verdict.reason
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "ANY.RUN Threat Intel: How to Get More from Your Security Investments with Actionable Context",
+        "Maximizing Your Security ROI with Automated Triage",
+        "Measuring Return on Investment for Threat Intel Feeds",
+    ],
+)
+def test_marketing_and_roi_posts_are_parked(title: str) -> None:
+    item = CTIItem(
+        content=f"Title: {title}\n\nLearn how teams optimize budgets and prove value across the SOC.",
+        source="anyrun",
+        title=title,
+    )
+    verdict = triage(item)
+    assert verdict.park is True
+    assert "commentary" in verdict.reason

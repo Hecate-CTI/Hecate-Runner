@@ -120,6 +120,12 @@ _COMMENTARY_TITLE_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(
+        r"\bhow to get more from your\b.{0,40}\b(?:security|investments?|tools?|siem|soc|edr)\b"
+        r"|\bmaximizing?\s+(?:your\s+)?(?:security\s+)?(?:roi|investments?)\b"
+        r"|\b(?:roi|return on investment)\b.{0,40}\b(?:threat intel|security|soc|siem|edr)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
         r"\b(?:state of (?:cloud|application|ai|container|cyber) security|"
         r"threat landscape report|year in review|predictions for 20\d\d|what we're reading)\b|"
         r"\b(?:\d{4}\s+)?cyber\s+threat\s+landscape\b.{0,40}\b(?:trends|insights|report|review)\b",

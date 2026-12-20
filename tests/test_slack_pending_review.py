@@ -113,7 +113,8 @@ def test_approving_a_rendered_draft_removes_its_draft_markers(tmp_path: Path, sa
         generated_at=datetime(2026, 11, 9, tzinfo=UTC),
     )
     draft = render_draft(req)
-    assert "DRAFT - Automated Hunt Draft" in draft
+    assert "# H-0001: DRAFT - " in draft
+    assert "DRAFT - Automated Hunt Draft" not in draft
     assert "Not production-ready" in draft
     assert "UNVALIDATED" in draft and "UNEXECUTED" in draft
     assert "publish_check: block" in draft

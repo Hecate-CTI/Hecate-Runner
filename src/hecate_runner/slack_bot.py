@@ -258,10 +258,12 @@ def _finalize_approved_body(
     close KEEP — publish_check already blocks unfinished LOCK stubs unless the
     reviewer supplies an explicit override.
     """
-    content = content.replace(
-        f"# {hunt_id}: DRAFT - Automated Hunt Draft\n",
+    content = re.sub(
+        rf"^# {re.escape(hunt_id)}: DRAFT - [^\n]+\n",
         f"# {hunt_id}: {title}\n",
-        1,
+        content,
+        count=1,
+        flags=re.MULTILINE,
     )
     content = re.sub(
         r">\s*\*\*⚠️\s*DRAFT\s*/[^*\n]*\*\*.*\n(?:>\s*.*\n)*\n*",
