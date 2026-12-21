@@ -233,7 +233,9 @@ def evaluate_promotion(
         )
     from hecate_runner.source_review import source_review_blocker
 
-    if blocker := source_review_blocker(text, metadata):
+    # Legacy planning submissions still go through the separate snapshot review.
+    require_review = approved or "source_claims_reviewed" in metadata
+    if require_review and (blocker := source_review_blocker(text, metadata)):
         raise ValueError(blocker)
     # BAS is optional for publish. Only a *live* attempt that failed is a risk.
     # Skipped / mock / synthetic results must not block or look like validation.

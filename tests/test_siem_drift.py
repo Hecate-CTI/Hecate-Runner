@@ -39,12 +39,17 @@ def mock_workspace(tmp_path: Path) -> Path:
         "---\n"
         "hunt_id: H-0007\n"
         "title: 'Test Hunt for Chmod'\n"
-        "status: active\n"
+        "status: active\nreview_decision: approved\n"
         "readiness: lab_validated\n"
         "publish_check: pass\n"
         "---\n\n"
         "# H-0007: Test Hunt\n",
         encoding="utf-8",
+    )
+    from hecate_runner.source_review import approve_source_review, inspect_source_review
+
+    approve_source_review(
+        ws, "H-0007", digest=inspect_source_review(ws, "H-0007"), reviewer="fixture"
     )
     return ws
 
@@ -1266,11 +1271,20 @@ def test_audit_workspace_splits_planning_hunts_from_missing_remote(
         "---\n"
         "hunt_id: H-0008\n"
         "title: 'Promoted Hunt'\n"
+        "review_decision: approved\n"
         "status: active\n"
         "readiness: lab_validated\n"
         "publish_check: pass\n"
         "---\n",
         encoding="utf-8",
+    )
+    from hecate_runner.source_review import approve_source_review, inspect_source_review
+
+    approve_source_review(
+        mock_workspace,
+        "H-0008",
+        digest=inspect_source_review(mock_workspace, "H-0008"),
+        reviewer="fixture",
     )
     promoted_report = audit_workspace_queries(mock_workspace, target="splunk_spl", dry_run=False)
     assert promoted_report["not_deployed_count"] == 0

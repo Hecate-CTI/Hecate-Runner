@@ -7,6 +7,7 @@ and not still ``readiness: unvalidated``.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from datetime import UTC, datetime
 from pathlib import Path
@@ -152,6 +153,25 @@ def _tag_set(frontmatter: dict[str, Any]) -> set[str]:
     return {str(tag).strip().lower() for tag in raw if str(tag).strip()}
 
 
+def release_query_blockers(workspace: Path, hunt_id: str, metadata: dict[str, Any]) -> list[str]:
+    """Check every release artifact against the inventory bound by the hunt review."""
+    expected = metadata.get("query_sha256")
+    if not isinstance(expected, dict) or not expected:
+        return ["release query inventory missing"]
+    directory = Path(workspace) / "queries" / hunt_id
+    try:
+        actual = {}
+        for path in directory.iterdir():
+            if path.is_symlink() or not path.is_file():
+                return ["unexpected release query entry"]
+            actual[path.name] = hashlib.sha256(read_artifact(path, workspace).encode()).hexdigest()
+    except (OSError, ValueError, UnicodeError):
+        return ["release query inventory unreadable"]
+    if actual != expected:
+        return ["release query inventory changed since review"]
+    return []
+
+
 def live_deploy_blockers(workspace: Path, hunt_id: str) -> list[str]:
     """Return human-readable reasons a live deploy must not proceed (empty = ok)."""
     try:
@@ -172,8 +192,14 @@ def live_deploy_blockers(workspace: Path, hunt_id: str) -> list[str]:
     reasons: list[str] = []
 
     publish_check = str(fm.get("publish_check") or "").strip().lower()
-    if publish_check == "block":
-        reasons.append("publish_check=block")
+    if publish_check != "pass":
+        reasons.append(f"publish_check={publish_check or 'missing'}")
+    if fm.get("review_decision") != "approved":
+        reasons.append("explicit analyst approval required (review_decision=approved)")
+    if "release_tier" in fm or "query_sha256" in fm:
+        if fm.get("status") != "active":
+            reasons.append("release requires active status")
+        reasons.extend(release_query_blockers(workspace, norm_id, fm))
 
     from hecate_runner.source_review import source_review_blocker
 

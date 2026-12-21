@@ -82,9 +82,7 @@ def source_review_digest(content: str) -> str:
 
 
 def source_review_blocker(content: str, metadata: dict[str, Any]) -> str | None:
-    """Legacy hunts remain unchanged; new drafts require a matching review."""
-    if "source_claims_reviewed" not in metadata:
-        return None
+    """Missing attestations also block legacy hunts."""
     if metadata.get("source_claims_reviewed") is not True:
         return "source claims have not been reviewed against their sources"
     try:
