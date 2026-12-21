@@ -170,3 +170,31 @@ def purple_exercise_cmd(
 
     if fail_on_gap and summary["has_actionable_gaps"]:
         raise typer.Exit(1)
+
+
+def replay_challenge(
+    hunt_id: Annotated[str, typer.Argument(help="Hunt ID to evaluate")],
+    cases: Annotated[Path, typer.Option(help="Private challenge directory")],
+    workspace: Annotated[Path, typer.Option(help="Catalog checkout")] = Path("."),
+    withheld_sha256: Annotated[
+        str | None,
+        typer.Option(
+            help="Opt in to frozen withheld scoring using its previously recorded SHA-256"
+        ),
+    ] = None,
+) -> None:
+    """Check independent Sigma cases offline without changing rules or review state."""
+    from hecate_runner.replay_challenge import ChallengeError, evaluate_challenge
+
+    try:
+        report = evaluate_challenge(workspace, hunt_id, cases, withheld_sha256)
+    except Exception as exc:
+        # Parse errors may contain case text. Never send raw errors to logs.
+        message = (
+            str(exc) if isinstance(exc, ChallengeError) else "Unreadable or invalid challenge input"
+        )
+        typer.echo(json.dumps({"assessed": False, "error": message}))
+        raise typer.Exit(2) from None
+    typer.echo(json.dumps(report))
+    if not report["passed"]:
+        raise typer.Exit(1)
