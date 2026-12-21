@@ -37,6 +37,7 @@ def _write_hunt(
         f"title: Deploy safety fixture\n"
         f"status: {status}\n"
         f"readiness: {readiness}\n"
+        "review_decision: approved\n"
         f"{tag_line}"
         f"publish_check: {publish_check}\n"
         "---\n\n# Body\n",
@@ -45,7 +46,17 @@ def _write_hunt(
     q = workspace / "queries" / hunt_id
     q.mkdir(parents=True, exist_ok=True)
     (q / "proc__test.spl").write_text('Image="*\\\\cmd.exe"', encoding="utf-8")
+    if status == "testing":
+        _attest(workspace, hunt_id)
     return path
+
+
+def _attest(workspace: Path, hunt_id: str) -> None:
+    from hecate_runner.source_review import approve_source_review, inspect_source_review
+
+    approve_source_review(
+        workspace, hunt_id, digest=inspect_source_review(workspace, hunt_id), reviewer="fixture"
+    )
 
 
 def test_live_deploy_allowed_for_validated_hunt(tmp_path: Path) -> None:
@@ -241,6 +252,7 @@ def test_reconcile_all_skips_blocked_hunts(tmp_path: Path, monkeypatch: pytest.M
         status="active",
     )
 
+    _attest(ws, "H-0201")
     monkeypatch.setattr(
         "hecate_runner.siem_drift.audit_workspace_queries",
         lambda *args, **kwargs: {
@@ -360,3 +372,44 @@ def test_source_review_survives_routine_execution_sweeps_but_not_claims(tmp_path
         + "\n\n## Incremental Threat Intel Update (2026-12-11T00:09:08Z)\n\nNew IOC\n"
     )
     assert any("stale" in reason for reason in live_deploy_blockers(ws, "H-0200"))
+
+
+def test_active_legacy_and_pending_hunts_fail_closed(tmp_path: Path) -> None:
+    path = _write_hunt(tmp_path, status="active")
+    assert any("source claims" in s for s in live_deploy_blockers(tmp_path, "H-0200"))
+    for decision in ("pending", "rejected", ""):
+        path.write_text(
+            path.read_text().replace("review_decision: approved", f"review_decision: {decision}")
+        )
+        _attest(tmp_path, "H-0200")
+        assert any(
+            "explicit analyst approval" in s for s in live_deploy_blockers(tmp_path, "H-0200")
+        )
+        path.write_text(
+            path.read_text().replace(f"review_decision: {decision}", "review_decision: approved")
+        )
+
+
+def test_attestation_binds_release_query_set(tmp_path: Path) -> None:
+    import hashlib
+
+    path = _write_hunt(tmp_path, status="active")
+    query = tmp_path / "queries/H-0200/proc__test.spl"
+    header = "release_tier: experimental\n"
+    path.write_text(path.read_text().replace("status: active", header + "status: active"))
+    _attest(tmp_path, "H-0200")
+    assert "release query inventory missing" in live_deploy_blockers(tmp_path, "H-0200")
+    digest = hashlib.sha256(query.read_bytes()).hexdigest()
+    path.write_text(
+        path.read_text().replace(header, header + f"query_sha256:\n  {query.name}: {digest}\n")
+    )
+    _attest(tmp_path, "H-0200")
+    assert not live_deploy_blockers(tmp_path, "H-0200")
+    extra = query.with_suffix(".eql")
+    extra.write_text("extra")
+    assert live_deploy_blockers(tmp_path, "H-0200")
+    extra.unlink()
+    query.write_text("edited")
+    assert live_deploy_blockers(tmp_path, "H-0200")
+    query.unlink()
+    assert live_deploy_blockers(tmp_path, "H-0200")

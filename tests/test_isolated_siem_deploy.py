@@ -228,11 +228,16 @@ def test_maintenance_wildcard_sync_deploy_reconcile_skip_unconfigured_targets(
         "---\n"
         "id: H-0050\n"
         "title: Validated active hunt\n"
-        "status: active\n"
+        "status: active\nreview_decision: approved\n"
         "readiness: lab_validated\n"
         "publish_check: pass\n"
         "---\n\n# Body\n",
         encoding="utf-8",
+    )
+    from hecate_runner.source_review import approve_source_review, inspect_source_review
+
+    approve_source_review(
+        ws, "H-0050", digest=inspect_source_review(ws, "H-0050"), reviewer="fixture"
     )
     q_dir = ws / "queries" / "H-0050"
     q_dir.mkdir(parents=True)

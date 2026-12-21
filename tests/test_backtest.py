@@ -198,7 +198,16 @@ def test_backtest_elastic_detects_ceiling_truncation_as_noisy(tmp_path: Path) ->
 def test_backtest_deploy_safety_noise_gate_and_require_backtest_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from hecate_runner.source_review import approve_source_review, inspect_source_review
+
     _seed_hunt(tmp_path, "H-0504")
+    path = next(tmp_path.rglob("H-0504.md"))
+    path.write_text(
+        path.read_text().replace("status: active", "status: active\nreview_decision: approved")
+    )
+    approve_source_review(
+        tmp_path, "H-0504", digest=inspect_source_review(tmp_path, "H-0504"), reviewer="fixture"
+    )
 
     # Default require_backtest=False allows deployment when no backtest has run yet.
     monkeypatch.delenv("HECATE_RUNNER_REQUIRE_BACKTEST", raising=False)

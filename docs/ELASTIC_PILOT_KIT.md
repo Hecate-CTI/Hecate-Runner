@@ -135,3 +135,16 @@ observations, elapsed recovery time, and any undocumented step.
   - Remaining hunts in `customer-pack-2026-12-19` (`status: experimental`)
   - Non-Elastic backends (Splunk, Sentinel, CrowdStrike, Rapid7, SentinelOne)
   - Additional customer tenants (one VM per customer unless systemd units are parameterized)
+
+## Review before enabling a customer rule
+
+Live deployment and reconciliation require an explicit publication pass,
+an approved analyst decision and a source review bound to the current hunt.
+Legacy records with missing attestations also stop. Preview remains available.
+For release-tier hunts the query inventory must exactly match the reviewed
+Sigma and native files, including names. Keep private evidence outside that tree.
+
+Run `hecate-runner source-review H-XXXX` to inspect the digest after review
+and validation metadata are final. A changed claim or inventory requires fresh
+review. A successful review does not establish that the tenant has the required
+fields, that a scheduled alert fired, or that paging is appropriate.

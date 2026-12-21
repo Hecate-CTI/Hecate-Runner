@@ -16,7 +16,15 @@ def query_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     hunt_path = tmp_path / "hunts" / "H-0200.md"
     hunt_path.parent.mkdir()
-    hunt_path.write_text("---\nhunt_id: H-0200\nstatus: active\n---\n\n## Hunt\n", encoding="utf-8")
+    hunt_path.write_text(
+        "---\nhunt_id: H-0200\nstatus: active\nreview_decision: approved\npublish_check: pass\n---\n\n## Hunt\n",
+        encoding="utf-8",
+    )
+    from hecate_runner.source_review import approve_source_review, inspect_source_review
+
+    approve_source_review(
+        tmp_path, "H-0200", digest=inspect_source_review(tmp_path, "H-0200"), reviewer="fixture"
+    )
     query_path = tmp_path / "queries" / "H-0200" / "proc.spl"
     query_path.parent.mkdir(parents=True)
     query_path.write_text("search index=original\n", encoding="utf-8")

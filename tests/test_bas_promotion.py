@@ -165,7 +165,14 @@ def test_a_hunt_approved_in_review_can_be_promoted(tmp_path: Path) -> None:
     workspace = _setup_test_workspace(
         tmp_path, bas_verified=True, bas_status="verified_true_positive"
     )
+    from hecate_runner.source_review import approve_source_review, inspect_source_review
+
     _set_status(workspace, "active", "approved")
+    with pytest.raises(ValueError, match="source claims"):
+        evaluate_promotion(workspace, "H-0010")
+    approve_source_review(
+        workspace, "H-0010", digest=inspect_source_review(workspace, "H-0010"), reviewer="fixture"
+    )
     assert evaluate_promotion(workspace, "H-0010").hunt_id == "H-0010"
 
 

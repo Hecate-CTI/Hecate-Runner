@@ -197,6 +197,14 @@ Indicators:
         )
         result.draft_path.write_text(approved_hunt_content, encoding="utf-8")
 
+        from hecate_runner.source_review import approve_source_review, inspect_source_review
+
+        approve_source_review(
+            workspace,
+            "H-0001",
+            digest=inspect_source_review(workspace, "H-0001"),
+            reviewer="fixture",
+        )
         # 8. Publication Promotion Preview: Validate deterministic promotion logic
         decision = evaluate_promotion(workspace, "H-0001")
         assert decision.eligible, f"Promotion preview failed: {decision.reasons}"
