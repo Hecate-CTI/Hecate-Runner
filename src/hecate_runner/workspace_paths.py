@@ -172,7 +172,7 @@ def write_artifact(path: Path, content: str, workspace: Path) -> None:
         if parent_fd is None:
             from hecate_agent.core.atomic_write import atomic_write_text
 
-            atomic_write_text(checked, content)
+            atomic_write_text(checked, content, newline="")
             return
         temporary = f".{checked.name}.{secrets.token_hex(12)}.tmp"
         try:

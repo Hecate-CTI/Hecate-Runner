@@ -195,3 +195,13 @@ def test_continuous_replay_refuses_a_symlinked_suggestion_directory(tmp_path):
     with pytest.raises(ValueError):
         run_continuous_replay_sweep(Settings(hecate_workspace=workspace))
     assert not list(outside.iterdir())
+
+
+def test_workspace_fallback_preserves_snapshot_line_endings(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    path = tmp_path / "query.spl"
+    snapshot = b"original\r\nsecond line\n"
+    monkeypatch.setattr(wp, "_parent", lambda workspace, path: nullcontext((path, None)))
+    wp.write_artifact(path, snapshot.decode(), tmp_path)
+    assert path.read_bytes() == snapshot
