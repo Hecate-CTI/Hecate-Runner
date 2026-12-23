@@ -35,7 +35,7 @@ from hecate_runner.purple_team import (
     replay_rule,
 )
 
-_FILE_RULE = """title: File the source says the malware writes
+_FILE_RULE = """title: Staged file creation under var
 logsource:
   category: file_event
 detection:

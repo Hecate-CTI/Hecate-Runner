@@ -685,8 +685,10 @@ class OrchestratorRulesMixin:
             if r_yaml and r_path.parent.exists():
                 try:
                     r_entry["_transpile"] = transpile_and_write_native(r_path, r_yaml)
-                except Exception as t_err:
-                    log.debug("Native EDR query generation for %s skipped (%s)", r_path.name, t_err)
+                except (OSError, ValueError, RuntimeError) as t_err:
+                    log.error("Cannot refresh native queries for %s: %s", r_path.name, t_err)
+                    self.trail.step("sigma", "Stopped before deploy and probe for %s", req.hunt_id)
+                    return
 
         if is_parked_draft:
             self.trail.step(

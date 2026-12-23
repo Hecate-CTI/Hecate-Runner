@@ -305,6 +305,16 @@ class RuleTuner:
 
         try:
             new_yaml, summary = self.tune_rule_yaml(original_yaml, instruction)
+            candidate = yaml.safe_load(new_yaml)
+            if not isinstance(candidate, dict) or not isinstance(candidate.get("detection"), dict):
+                raise ValueError("Expected a Sigma detection mapping")
+            # An edit must not inherit the prior revision's synthetic evidence.
+            if candidate != yaml.safe_load(original_yaml):
+                candidate.pop("x_hecate_replay_matched", None)
+                candidate.pop("x_hecate_tuned", None)
+                if candidate.get("x_hecate_synthetic_holdout_status") == "passed":
+                    candidate["x_hecate_synthetic_holdout_status"] = "pending"
+                new_yaml = yaml.safe_dump(candidate, sort_keys=False)
         except Exception as exc:
             return RuleTuningResult(
                 ok=False,
@@ -325,33 +335,23 @@ class RuleTuner:
         )
         diff_text = "".join(diff_lines)
 
-        # Transpile across all targets
-        from hecate_agent.api import transpile_sigma_rule
+        from hecate_runner.native_queries import transpile_and_write_native
 
-        trans_results = transpile_sigma_rule(new_yaml)
-        successful_targets: list[str] = []
-
-        ext_map = {
-            "sentinel_kql": ".kql",
-            "crowdstrike_cql": ".cql",
-            "rapid7_leql": ".leql",
-            "sentinelone_s1ql": ".s1ql",
-            "splunk_spl": ".spl",
-            "elastic_eql": ".eql",
-        }
-
-        # Atomically write updated Sigma rule
-        write_artifact(rule_file, new_yaml, self.workspace)
-
-        # Update transpiled query files
-        stem = rule_file.stem
-        for tgt, t_res in trans_results.items():
-            if getattr(t_res, "success", False) and getattr(t_res, "query", None):
-                ext = ext_map.get(tgt)
-                if ext:
-                    q_path = query_dir / f"{stem}{ext}"
-                    write_artifact(q_path, t_res.query.strip() + "\n", self.workspace)
-                    successful_targets.append(tgt)
+        try:
+            trans_results = transpile_and_write_native(
+                rule_file, new_yaml, workspace=self.workspace
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            return RuleTuningResult(
+                ok=False,
+                hunt_id=norm_hunt_id,
+                action_summary="",
+                rule_file=rule_file,
+                error=str(exc),
+            )
+        successful_targets = [
+            target for target, result in trans_results.items() if result.success and result.query
+        ]
 
         # Check for subsumption or duplication against existing rules
         subsumption_warnings: list[str] = []

@@ -1,4 +1,4 @@
-"""Native artifact materialization, compatible with older Core installations."""
+"""Review and refresh native artifacts for one generated Sigma revision."""
 
 from __future__ import annotations
 
@@ -22,11 +22,37 @@ def write_query_if_changed(path: Path, query: str) -> bool:
     return write(path, query)
 
 
-def transpile_and_write_native(rule_path: Path, rule_yaml: str) -> dict[str, Any]:
+def transpile_and_write_native(
+    rule_path: Path, rule_yaml: str, *, workspace: Path | None = None
+) -> dict[str, Any]:
+    import yaml
     from hecate_agent.api import transpile_sigma_rule
+    from hecate_agent.core.sigma_review_policy import review_block_reason
+    from hecate_agent.core.sigma_transpiler import write_generated_rule
 
+    try:
+        document = yaml.safe_load(rule_yaml)
+    except yaml.YAMLError as exc:
+        raise ValueError("Malformed Sigma YAML") from exc
+    if not isinstance(document, dict) or not isinstance(document.get("detection"), dict):
+        raise ValueError("Expected a Sigma detection mapping")
+    reason = review_block_reason(document, filename=rule_path.name)
+    if reason:
+        raise ValueError(reason)
     results = transpile_sigma_rule(rule_yaml)
-    for result in results.values():
-        if getattr(result, "success", False) and getattr(result, "query", None):
-            write_query_if_changed(rule_path.with_suffix(result.file_extension), result.query)
+    if workspace is None:
+        write_generated_rule(rule_path, rule_yaml, results)
+    else:
+        from functools import partial
+
+        from hecate_runner.workspace_paths import read_artifact, remove_artifact, write_artifact
+
+        write_generated_rule(
+            rule_path,
+            rule_yaml,
+            results,
+            read=partial(read_artifact, workspace=workspace),
+            write=partial(write_artifact, workspace=workspace),
+            remove=partial(remove_artifact, workspace=workspace),
+        )
     return results

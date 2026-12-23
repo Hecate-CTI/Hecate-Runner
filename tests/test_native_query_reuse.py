@@ -128,3 +128,70 @@ def test_deploy_reuses_cached_transpile_without_reconversion(tmp_path, monkeypat
         [r for r in cached.values() if getattr(r, "success", False) and getattr(r, "query", None)]
     )
     assert conversions == before
+
+
+def test_generated_scope_rejection_preserves_previous_rule_and_queries(tmp_path):
+    rule = tmp_path / "service.yml"
+    transpile_and_write_native(rule, RULE)
+    previous = {p: p.read_bytes() for p in tmp_path.iterdir()}
+    unguarded = """title: Service egress
+logsource: {category: network_connection, product: linux}
+detection:
+  service:
+    Initiated: true
+  internal:
+    DestinationIp|cidr: 10.0.0.0/8
+  condition: service and not internal
+"""
+    with pytest.raises(ValueError, match="DestinationIp"):
+        transpile_and_write_native(rule, unguarded)
+    assert {p: p.read_bytes() for p in tmp_path.iterdir()} == previous
+
+
+def test_regeneration_drops_unsupported_translations(tmp_path):
+    path = tmp_path / "watch.yml"
+    transpile_and_write_native(path, RULE)
+    assert path.with_suffix(".kql").exists()
+    request = """title: Administrative requests
+logsource: {category: webserver}
+detection:
+  selection:
+    cs-method: POST
+    cs-uri-stem: /admin
+  condition: selection
+"""
+    transpile_and_write_native(path, request, workspace=tmp_path)
+    assert not path.with_suffix(".kql").exists()
+    assert not path.with_suffix(".s1ql").exists()
+    assert path.with_suffix(".eql").read_text().startswith("web where ")
+    assert path.read_text() == request
+
+
+def test_documentation_echo_cannot_become_executable_after_replay(tmp_path):
+    path = tmp_path / "staged.yml"
+    proposed = RULE.replace(
+        "Suspicious Process Execution", "File the source says the malware writes"
+    )
+    with pytest.raises(ValueError, match="Auto-echo"):
+        transpile_and_write_native(path, proposed)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("proposal", ["title: [", "title: No detection", "[]"])
+def test_invalid_revision_cannot_overwrite_sigma_only_rule(tmp_path, proposal):
+    path = tmp_path / "draft.yml"
+    path.write_text(RULE)
+    with pytest.raises(ValueError, match="Sigma"):
+        transpile_and_write_native(path, proposal)
+    assert path.read_text() == RULE
+
+
+def test_workspace_rejects_symlinked_native_sibling(tmp_path):
+    path = tmp_path / "draft.yml"
+    existing = tmp_path / "other.spl"
+    existing.write_text("untouched")
+    path.with_suffix(".spl").symlink_to(existing)
+    with pytest.raises(ValueError, match="Unsafe"):
+        transpile_and_write_native(path, RULE, workspace=tmp_path)
+    assert existing.read_text() == "untouched"
+    assert not path.exists()

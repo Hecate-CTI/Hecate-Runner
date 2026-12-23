@@ -148,21 +148,12 @@ def run_purple_team_validation(
                 + str(outcome.holdout.get("status", "unavailable"))
                 + "\n"
             )
-            path.write_text(text, encoding="utf-8")
-            rule["rule_yaml"] = text
-            if not (outcome.tuned or outcome.matched):
-                continue
-            try:
-                from hecate_agent.api import transpile_sigma_rule
+            from hecate_runner.native_queries import transpile_and_write_native
 
-                trans_queries = transpile_sigma_rule(text)
-                for t_res in trans_queries.values():
-                    if getattr(t_res, "success", False) and getattr(t_res, "query", None):
-                        path.with_suffix(t_res.file_extension).write_text(
-                            t_res.query.strip() + "\n", encoding="utf-8"
-                        )
-            except Exception as exc:
-                log.warning("Failed transpiling tuned Sigma rule %s: %s", path, exc)
+            # Recheck and refresh the exact revision before validation consumes it.
+            # Never continue with a stale sibling after a failed conversion.
+            transpile_and_write_native(path, text)
+            rule["rule_yaml"] = text
 
     req.purple_team_rules_evaluated = replayed
     req.purple_team_rules_replay_matched = matched
