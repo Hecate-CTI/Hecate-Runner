@@ -29,6 +29,8 @@ dependencies = [
     "PyJWT[crypto]>=2.15.0",
     "PyYAML>=6.0",
     "feedparser>=6.0.12",
+    # CertStream and its connectivity check use the synchronous client.
+    "websockets>=16.1.1",
     # [all] deliberately, not the bare package. The runner drives hecate_agent
     # in-process, so the agent's optional capabilities resolve against *this*
     # environment, not the one HECATE_BIN points at. Installing it bare left
