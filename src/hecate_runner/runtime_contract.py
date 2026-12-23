@@ -82,6 +82,7 @@ def check_runtime_contract() -> dict[str, object]:
     from hecate_agent.core.sigma_review_policy import review_block_reason
 
     from hecate_runner.config import Settings
+    from hecate_runner.native_queries import transpile_and_write_native
     from hecate_runner.sigma_review_gate import discard_rejected_rules
 
     _check_source_context()
@@ -158,6 +159,30 @@ def check_runtime_contract() -> dict[str, object]:
             "Benign platform control matched",
         )
 
+        # Exercise the installed Core writer and policy before accepting a new
+        # runtime. Keep the last usable revision intact on a failed edit.
+        path = out / "platform.yml"
+        transpile_and_write_native(path, rule.rule_yaml, workspace=workspace)
+        require(
+            path.read_text() == rule.rule_yaml and path.with_suffix(".spl").is_file(),
+            "Generated rule and native query were not refreshed together",
+        )
+        artifacts = {p.name: p.read_bytes() for p in out.iterdir()}
+        document["detection"] = {
+            "selection": {"CommandLine|contains": "-d"},
+            "condition": "selection",
+        }
+        try:
+            transpile_and_write_native(path, yaml.safe_dump(document), workspace=workspace)
+        except ValueError as exc:
+            require("filename" in str(exc), "Unexpected rejection for argument fixture")
+        else:
+            raise RuntimeError("Core accepts a filename as a short command option")
+        require(
+            artifacts == {p.name: p.read_bytes() for p in out.iterdir()},
+            "Rejected revision changed executable artifacts",
+        )
+
         settings = Settings(
             _env_file=None,
             hecate_workspace=workspace,
@@ -190,6 +215,7 @@ def check_runtime_contract() -> dict[str, object]:
         "ok": True,
         "review_gate": True,
         "artifact_gate": True,
+        "generation_precision": True,
         "platform_scope": True,
         "routing": True,
         "source_context": True,

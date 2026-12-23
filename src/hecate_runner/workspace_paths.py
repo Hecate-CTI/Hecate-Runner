@@ -191,3 +191,12 @@ def write_artifact(path: Path, content: str, workspace: Path) -> None:
         finally:
             with suppress(FileNotFoundError):
                 os.unlink(temporary, dir_fd=parent_fd)
+
+
+def remove_artifact(path: Path, workspace: Path) -> None:
+    """Remove a stale translation using the same pinned parent as writes."""
+    with _parent(workspace, path) as (checked, parent_fd), suppress(FileNotFoundError):
+        if parent_fd is None:
+            checked.unlink()
+        else:
+            os.unlink(checked.name, dir_fd=parent_fd)

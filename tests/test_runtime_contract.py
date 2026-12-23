@@ -56,3 +56,9 @@ def test_release_contract_detects_applicability_used_as_scope(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="applicability"):
         check_runtime_contract()
+
+
+def test_release_contract_detects_lost_generation_precision(monkeypatch):
+    monkeypatch.setattr("hecate_agent.core.sigma_precision.precision_problem", lambda *a, **k: None)
+    with pytest.raises(RuntimeError, match="accepts a filename"):
+        check_runtime_contract()

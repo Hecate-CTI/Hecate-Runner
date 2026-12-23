@@ -171,11 +171,8 @@ def test_exclude_tune_records_filters_and_nudges_level_under_fp_pressure(
     hunt = _seed_hunt(tmp_path, false_positives=3, true_positives=0)
     rule = tmp_path / "queries" / "H-0099" / "process_creation__core.yml"
 
-    with patch(
-        "hecate_agent.api.transpile_sigma_rule",
-        return_value={},
-    ):
-        res = RuleTuner(tmp_path).tune_hunt_rule("H-0099", "Exclude Image svchost.exe")
+    res = RuleTuner(tmp_path).tune_hunt_rule("H-0099", "Exclude Image svchost.exe")
+    assert "svchost" in rule.with_suffix(".spl").read_text().lower()
     assert res.ok is True
 
     fm, _, body = parse_hunt_frontmatter(hunt.read_text(encoding="utf-8"))
@@ -440,3 +437,28 @@ def test_include_tune_does_not_count_as_filter(tmp_path: Path) -> None:
     assert fm["last_tune_action"] == "include"
     assert fm.get("filters_applied_count") in (None, 0)
     assert yaml.safe_load(rule.read_text(encoding="utf-8"))["level"] == "high"
+
+
+def test_failed_conversion_keeps_rule_queries_and_review_state(tmp_path: Path) -> None:
+    hunt = _seed_hunt(tmp_path)
+    directory = tmp_path / "queries/H-0099"
+    previous = {p: p.read_bytes() for p in [hunt, *directory.iterdir()]}
+    with patch("hecate_agent.api.transpile_sigma_rule", return_value={}):
+        res = RuleTuner(tmp_path).tune_hunt_rule("H-0099", "Exclude Image svchost.exe")
+    assert not res.ok
+    assert "No native query" in str(res.error)
+    assert {p: p.read_bytes() for p in [hunt, *directory.iterdir()]} == previous
+
+
+def test_edited_rule_does_not_inherit_holdout_pass(tmp_path: Path) -> None:
+    _seed_hunt(tmp_path)
+    path = tmp_path / "queries/H-0099/process_creation__core.yml"
+    path.write_text(
+        path.read_text()
+        + "x_hecate_replay_matched: true\nx_hecate_synthetic_holdout_status: passed\n"
+    )
+    res = RuleTuner(tmp_path).tune_hunt_rule("H-0099", "Exclude Image svchost.exe")
+    assert res.ok, res.error
+    data = yaml.safe_load(path.read_text())
+    assert "x_hecate_replay_matched" not in data
+    assert data["x_hecate_synthetic_holdout_status"] == "pending"

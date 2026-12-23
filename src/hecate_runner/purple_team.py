@@ -726,6 +726,12 @@ def replay_rule(
         matched = list(result.triggering_events or [])
         try:
             tuning = tuner.tune(rule_yaml, copy.deepcopy(matched), copy.deepcopy(split.benign))
+            import yaml
+            from hecate_agent.core.sigma_review_policy import review_block_reason
+
+            problem = review_block_reason(yaml.safe_load(tuning.final_rule))
+            if problem:
+                raise ValueError(problem)
             candidate = SigmaEvaluator.evaluate_rule(
                 tuning.final_rule, split.positive, split.benign
             )
