@@ -23,15 +23,28 @@ from hecate_runner.purple_exercise import (
 def replay_check(
     hunt_id: Annotated[str, typer.Argument(help="Hunt ID to evaluate")],
     workspace: Annotated[Path, typer.Option(help="Selected private workspace")] = Path("."),
+    holdout_sha256: Annotated[
+        str | None,
+        typer.Option(
+            "--holdout-sha256",
+            help="Opt in to scoring the pinned private .hecate/replay_holdouts/H-XXXX.json file.",
+        ),
+    ] = None,
 ) -> None:
     """Evaluate reviewed synthetic cases offline; never tune, notify or execute."""
     try:
-        report = evaluate_hunt_replay(workspace, hunt_id)
+        report = evaluate_hunt_replay(workspace, hunt_id, holdout_sha256=holdout_sha256)
     except (ValueError, OSError) as exc:
         Console().print_json(data={"ok": False, "error": str(exc)})
         raise typer.Exit(1) from None
     Console().print_json(data=report)
-    if not report.get("ok") or report.get("failed_rules") or report.get("error_rules"):
+    if (
+        not report.get("ok")
+        or report.get("failed_rules")
+        or report.get("error_rules")
+        or report.get("holdout_rules_failed")
+        or report.get("holdout_rules_unsupported")
+    ):
         raise typer.Exit(1)
     if report.get("not_assessed_rules"):
         raise typer.Exit(2)

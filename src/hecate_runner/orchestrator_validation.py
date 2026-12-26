@@ -123,6 +123,9 @@ def run_purple_team_validation(
         replayed += 1
         matched += outcome.matched
         baseline_matches += outcome.status == "baseline_match"
+        if outcome.status == "error":
+            # Keep the evaluation error visible without recompiling a broken rule.
+            continue
         if outcome.tuned:
             tuned += 1
             rule["rule_yaml"] = outcome.final_rule

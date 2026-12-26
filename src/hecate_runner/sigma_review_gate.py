@@ -9,8 +9,8 @@ from typing import Any
 
 import yaml
 from hecate_agent.core.atomic_write import atomic_write_text
-from hecate_agent.core.sigma_review_policy import review_block_reason
 
+from hecate_runner.draft_quality import rule_problem
 from hecate_runner.workspace_paths import read_artifact, workspace_path
 
 _NATIVE_SUFFIXES = (".spl", ".kql", ".eql", ".cql", ".s1ql", ".leql")
@@ -31,23 +31,32 @@ def discard_rejected_rules(
     snapshots: list[dict[str, Any]] = []
 
     def parse(raw: str) -> dict[str, Any]:
-        doc = yaml.safe_load(raw)
+        try:
+            doc = yaml.safe_load(raw)
+        except yaml.YAMLError:
+            return {}
         return doc if isinstance(doc, dict) else {}
 
     def local(path: Any) -> Path | None:
         if not path:
             return None
         value = Path(str(path))
-        if value.parent.resolve() != out_dir.resolve() or value.is_symlink():
+        if (
+            value.suffix not in {".yml", ".yaml"}
+            or value.parent.resolve() != out_dir.resolve()
+            or value.is_symlink()
+        ):
             raise ValueError("Generated Sigma artifact is outside its query directory")
         return value
 
     for rule in rules:
         path = local(rule.get("path"))
         doc = parse(str(rule.get("rule_yaml") or ""))
-        reason = review_block_reason(
-            doc, filename=str(path.name if path else rule.get("title") or "")
-        )
+        reason = rule_problem(doc, filename=str(path.name if path else rule.get("title") or ""))
+        if not reason and path is not None and path.is_file():
+            stored = parse(read_artifact(path, workspace))
+            if stored != doc:
+                reason = rule_problem(stored, path.name) or "Generated rule differs from file"
         if reason:
             title = str(rule.get("title") or doc.get("title") or "Untitled rule")
             rejected.append({"title": title, "reason": reason})
@@ -57,14 +66,14 @@ def discard_rejected_rules(
             if path:
                 discarded_paths.add(path)
         else:
-            accepted.append(rule)
+            accepted.append(dict(rule))
 
     kept_paths = {path for rule in accepted if (path := local(rule.get("path"))) is not None}
     for path in sorted([*out_dir.glob("*.yml"), *out_dir.glob("*.yaml")]):
         if path in kept_paths:
             continue
         doc = parse(read_artifact(path, workspace))
-        reason = review_block_reason(doc, filename=path.name)
+        reason = rule_problem(doc, filename=path.name)
         if reason:
             discarded_paths.add(path)
             title = str(doc.get("title") or path.stem)

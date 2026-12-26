@@ -16,6 +16,7 @@ from typing import Any
 import yaml
 from hecate_agent.core.sigma_evaluator import SigmaEvaluator
 
+from hecate_runner.replay_challenge import score_frozen_pairs
 from hecate_runner.workspace_paths import (
     list_query_hunt_ids,
     normalize_hunt_id,
@@ -39,7 +40,9 @@ def _events(value: Any, product: str, category: str) -> list[dict[str, Any]]:
     return value
 
 
-def evaluate_hunt_replay(workspace: Path, hunt_id: str) -> dict[str, Any]:
+def evaluate_hunt_replay(
+    workspace: Path, hunt_id: str, *, holdout_sha256: str | None = None
+) -> dict[str, Any]:
     """Read-only evaluation. Missing/stale cases are not assessed, never misses."""
     hunt_id = normalize_hunt_id(hunt_id)
     directory = query_directory(workspace, hunt_id)
@@ -60,6 +63,8 @@ def evaluate_hunt_replay(workspace: Path, hunt_id: str) -> dict[str, Any]:
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             case_error = str(exc)
             cases = {}
+    # Never infer fresh validation from the embedded generation-time status.
+    frozen: dict[str, str] = {}
     results: list[dict[str, Any]] = []
     for file in files:
         row: dict[str, Any] = {"rule_file": file.name, "status": "not_assessed", "sample_count": 0}
@@ -69,6 +74,14 @@ def evaluate_hunt_replay(workspace: Path, hunt_id: str) -> dict[str, Any]:
             parsed = yaml.safe_load(raw)
             if not isinstance(parsed, dict):
                 raise ValueError("Rule must be a YAML object")
+            recorded = parsed.get("x_hecate_synthetic_holdout_status")
+            row["generation_holdout"] = (
+                recorded
+                if recorded in ("passed", "failed", "unavailable", "pending", "error")
+                else "unrecorded"
+            )
+            if holdout_sha256 is not None:
+                frozen[file.name] = raw
             source = parsed.get("logsource") or {}
             product, category = str(source.get("product", "")), str(source.get("category", ""))
             row.update(product=product, category=category)
@@ -122,6 +135,22 @@ def evaluate_hunt_replay(workspace: Path, hunt_id: str) -> dict[str, Any]:
         for status in ("passed", "failed", "not_assessed", "error")
     }
     assessed = counts["passed"] + counts["failed"]
+    scores: dict[str, tuple[bool, bool] | None] = {}
+    if holdout_sha256 is not None:
+        if case_error or len(frozen) != len(files) or counts["error"]:
+            raise ValueError("Cannot score an invalid rule or case inventory")
+        scores = score_frozen_pairs(workspace, hunt_id, frozen, cases, holdout_sha256)
+    for row in results:
+        row["holdout_status"] = "not_scored"
+        if row["rule_file"] in scores:
+            outcome = scores[row["rule_file"]]
+            if outcome is None:
+                row["holdout_status"] = "unsupported"
+            else:
+                row["holdout_positive_matched"], row["holdout_benign_matched"] = outcome
+                row["holdout_status"] = "passed" if outcome == (True, False) else "failed"
+    scored = sum(v is not None for v in scores.values())
+    passed = sum(v == (True, False) for v in scores.values())
     return {
         "ok": True,
         "hunt_id": hunt_id,
@@ -137,10 +166,16 @@ def evaluate_hunt_replay(workspace: Path, hunt_id: str) -> dict[str, Any]:
         "sanity_passed_rules": sum(r.get("sanity_status") == "passed" for r in results),
         "evaluation_scope": "source_reviewed_synthetic_cases",
         "live_validated": False,
-        "holdout_rules_scored": 0,
-        "holdout_rules_passed": 0,
-        "holdout_rules_failed": 0,
-        "holdout_rules_unavailable": len(results),
+        "generation_holdout_counts": {
+            name: sum(r.get("generation_holdout", "unrecorded") == name for r in results)
+            for name in ("passed", "failed", "pending", "unavailable", "error", "unrecorded")
+        },
+        "holdout_sha256": holdout_sha256,
+        "holdout_rules_scored": scored,
+        "holdout_rules_unsupported": len(scores) - scored,
+        "holdout_rules_passed": passed,
+        "holdout_rules_failed": scored - passed,
+        "holdout_rules_unavailable": len(results) - scored,
         "rule_results": results,
     }
 

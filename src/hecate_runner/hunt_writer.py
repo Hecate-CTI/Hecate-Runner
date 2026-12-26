@@ -20,6 +20,7 @@ from hecate_agent.core.atomic_write import atomic_write_text
 from hecate_agent.core.lab_probe import summarize_probe
 
 from hecate_runner.bas.approved import confirms_technique, result_fidelity_scope, result_status
+from hecate_runner.draft_quality import InvalidDraftError, current_techniques, validate_markdown
 from hecate_runner.hecate_client import HypothesisResult
 
 log = logging.getLogger(__name__)
@@ -2108,9 +2109,74 @@ Source CTI:
 
 def write_draft(req: DraftHuntRequest, hunts_root: Path) -> Path:
     """Render and write the draft. Returns the file path."""
+    from hecate_runner.orchestrator_derivations import platforms_evidenced_in
+
+    req.hypothesis.techniques = current_techniques(req.hypothesis.techniques)
+    req.tactics = list(
+        dict.fromkeys(t.strip().lower().replace(" ", "-") for t in req.tactics if t.strip())
+    )
+    req.platforms = list(
+        dict.fromkeys(
+            p.strip()
+            for p in req.platforms
+            if isinstance(p, str)
+            and p.strip().casefold()
+            not in {"", "unknown", "tbd", "unclassified", "n/a", "none", "unspecified"}
+        )
+    )
+    if not req.platforms:
+        req.platforms = platforms_evidenced_in(req.threat_intel)
+    if not req.platforms and req.hypothesis.is_indicator_only:
+        # Scoping a feed to network telemetry makes no claim about the target OS.
+        from hecate_runner.indicator_sweep import parse_indicator_inventory
+
+        types = set(parse_indicator_inventory(req.threat_intel))
+        if types and types <= {
+            "domain",
+            "hostname",
+            "url",
+            "ip-dst",
+            "ip-src",
+            "ip-dst|port",
+            "ip-src|port",
+            "ipv4",
+            "ipv6",
+        }:
+            req.platforms = ["Network"]
+        elif types and types <= {
+            "sha256-hash",
+            "sha1-hash",
+            "md5-hash",
+            "filehash-md5",
+            "filehash-sha1",
+            "filehash-sha256",
+            "md5",
+            "sha1",
+            "sha256",
+        }:
+            req.platforms = ["Endpoint"]
+    if (
+        not req.platforms
+        and req.activation_gate_reason
+        and re.search(r"(?<![\w/])/bin/sh\b", req.threat_intel)
+    ):
+        # Parked web server reports that name a POSIX shell give no specific OS.
+        req.platforms = ["Unix"]
+    if not req.platforms:
+        # A specific collection target in the proposed observables can scope
+        # a planning draft, but is not evidence of activity in that estate.
+        req.platforms = platforms_evidenced_in(*req.hypothesis.observables)
+        if req.platforms:
+            req.activation_gate_reason = req.activation_gate_reason or (
+                "Platform comes only from proposed observables. Verify source scope before activation."
+            )
+    if not req.platforms:
+        raise InvalidDraftError("No platform evidence for this draft")
     path = draft_hunt_path(hunts_root, req.hunt_id, req.generated_at)
+    markdown = render_draft(req)
+    validate_markdown(req.hunt_id, markdown)
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, render_draft(req))
+    atomic_write_text(path, markdown)
     log.info("Wrote draft hunt %s (%d bytes)", path, path.stat().st_size)
     return path
 

@@ -280,7 +280,7 @@ Placeholder for queries.
                 "domain": ["new-c2-beacon.org"],
                 "sha256": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
             },
-            "techniques": ["T1071.001"],
+            "techniques": ["T1071.001", "T1562.001", "T1562", "t1071.001"],
         },
     )
 

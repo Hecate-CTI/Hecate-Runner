@@ -94,6 +94,11 @@ def check_runtime_contract() -> dict[str, object]:
         for verdict in ("reject", "revise", "keep"):
             doc = {
                 "title": verdict,
+                "logsource": {"category": "process_creation", "product": "windows"},
+                "detection": {
+                    "selection": {"Image": "release-fixture.exe"},
+                    "condition": "selection",
+                },
                 "hecate_review": {"verdict": verdict, "issues": ["release fixture"]},
             }
             if verdict != "keep":

@@ -29,6 +29,7 @@ from hecate_runner.config import Settings
 from hecate_runner.context_metrics import log_payload_metrics
 from hecate_runner.cti import CTIItem, CTIProvider, get_provider
 from hecate_runner.dead_letter import clear_retry
+from hecate_runner.draft_quality import InvalidDraftError, current_techniques
 from hecate_runner.estate_scope import EstateScopeFilter
 from hecate_runner.github_publisher import enqueue_hunt, sync_outbox
 from hecate_runner.hecate_client import HecateClient, HecateError, is_llm_upstream_error
@@ -151,6 +152,7 @@ class RunResult:
             "parked_after_research",
             "parked_after_hypothesis",
             "parked_no_techniques",
+            "parked_metadata",
             "parked_out_of_scope",
             "dead_letter",
         }
@@ -1158,6 +1160,11 @@ class Orchestrator(
                     item=item,
                 )
 
+            # Discard retired impairment labels before deriving tactics or
+            # consuming a technique slot. Keep the original CTI as evidence.
+            hypothesis.techniques = [
+                tid for tid in hypothesis.techniques if tid.strip().upper().split(".")[0] != "T1562"
+            ]
             max_techniques = int(getattr(self.settings, "max_techniques_per_hunt", 12))
             hypothesis.techniques, dropped_excess = cap_techniques(
                 hypothesis.techniques,
@@ -1264,7 +1271,17 @@ class Orchestrator(
         ]
         if unknown:
             self.trail.step("techniques", "dropped IDs not in ATT&CK: %s", listing(unknown))
-        hypothesis.techniques = kept_techniques
+        # Keep historical citations in grounding. A broad impairment tag alone
+        # does not identify the specific security control that was affected.
+        resolved = []
+        for tid in kept_techniques:
+            fact = technique_facts.get(tid.upper())
+            if fact and fact.superseded_by:
+                if tid.upper().split(".")[0] == "T1562":
+                    continue
+                tid = fact.superseded_by
+            resolved.append(tid)
+        hypothesis.techniques = current_techniques(resolved)
         self._technique_evidence = [
             e
             for e in self._technique_evidence
@@ -1393,6 +1410,22 @@ class Orchestrator(
                 with self.metrics.measure("draft_write"):
                     path = write_draft(req, self.settings.hunts_root)
                 self.trail.step("write", "%s written to %s", hunt_id, path)
+        except InvalidDraftError as exc:
+            try:
+                park(self.settings.cti_queue_dir_resolved, item, str(exc))
+            except OSError as error:
+                return self._handle_item_failure(
+                    item, "write_error", str(error), parked_count, state
+                )
+            self._refund_reserved_slot(state)
+            self._advance_past(item)
+            self.trail.step("draft", "parked before saving: %s", exc)
+            return RunResult(
+                outcome="parked_metadata",
+                detail=str(exc),
+                research_id=research_id,
+                parked_count=parked_count + 1,
+            )
         except OSError as exc:
             log.error("Failed to allocate/write draft hunt file: %s", exc)
             return self._handle_item_failure(item, "write_error", str(exc), parked_count, state)
