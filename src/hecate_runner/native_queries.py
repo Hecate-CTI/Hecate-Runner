@@ -27,8 +27,9 @@ def transpile_and_write_native(
 ) -> dict[str, Any]:
     import yaml
     from hecate_agent.api import transpile_sigma_rule
-    from hecate_agent.core.sigma_review_policy import review_block_reason
     from hecate_agent.core.sigma_transpiler import write_generated_rule
+
+    from hecate_runner.draft_quality import rule_problem
 
     try:
         document = yaml.safe_load(rule_yaml)
@@ -36,10 +37,12 @@ def transpile_and_write_native(
         raise ValueError("Malformed Sigma YAML") from exc
     if not isinstance(document, dict) or not isinstance(document.get("detection"), dict):
         raise ValueError("Expected a Sigma detection mapping")
-    reason = review_block_reason(document, filename=rule_path.name)
+    reason = rule_problem(document, rule_path.name, check_translation=False)
     if reason:
         raise ValueError(reason)
     results = transpile_sigma_rule(rule_yaml)
+    if not any(r.success and r.query and r.query.strip() for r in results.values()):
+        raise ValueError("No native query could be generated for this Sigma rule")
     if workspace is None:
         write_generated_rule(rule_path, rule_yaml, results)
     else:

@@ -64,7 +64,12 @@ def guided(mock_hecate: MagicMock) -> MagicMock:
                 "logsource_category": "process_creation",
                 "title": "Source guidance G2: cmd.exe launching winword.exe",
                 "filename": "process_creation__guidance.yml",
-                "rule_yaml": "title: x\n",
+                "rule_yaml": (
+                    "title: Launch Word from cmd\n"
+                    "logsource: {category: process_creation, product: windows}\n"
+                    "detection:\n  selection: {Image: winword.exe, ParentImage: cmd.exe}\n"
+                    "  condition: selection\n"
+                ),
                 "techniques": [],
                 "level": "medium",
             }

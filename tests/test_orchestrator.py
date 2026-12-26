@@ -41,7 +41,11 @@ _SIGMA_RULE = {
     "title": "Chrysalis C2 beacon",
     "level": "high",
     "techniques": ["T1071.001"],
-    "rule_yaml": "title: Chrysalis C2 beacon\n",
+    "rule_yaml": (
+        "title: Chrysalis C2 beacon\n"
+        "logsource: {category: network_connection, product: windows}\n"
+        "detection:\n  selection: {Image|endswith: chrysalis.exe}\n  condition: selection\n"
+    ),
 }
 
 
@@ -2251,3 +2255,22 @@ def test_small_indicator_sweep_routes_to_watchlist_without_spending_quota(
     assert final_state.drafts_today == initial_drafts
     assert final_state.sweeps_today == initial_sweeps
     mock_hecate.hypothesis_generator.assert_not_called()
+
+
+def test_invalid_metadata_parks_before_generation_and_refunds(
+    settings, file_queue_with_cti, workspace, mock_hecate, monkeypatch
+):
+    from hecate_runner.draft_quality import InvalidDraftError
+    from hecate_runner.parked_store import list_parked
+
+    def invalid(*args):
+        raise InvalidDraftError("Missing target")
+
+    monkeypatch.setattr("hecate_runner.hunt_writer.validate_markdown", invalid)
+    orch = Orchestrator(settings=settings, hecate=mock_hecate, cti_provider=file_queue_with_cti)
+    result = orch.run_once()
+    assert result.outcome == "parked_metadata"
+    assert OrchestratorState.load(settings.state_file).drafts_today == 0
+    assert len(list_parked(settings.cti_queue_dir_resolved)) == 1
+    assert not list(workspace.rglob("H-*.md"))
+    mock_hecate.sigma_generator.assert_not_called()

@@ -124,3 +124,49 @@ Exit 0 means every requested check passed. Without a digest, withheld status sta
 `not_scored`. Exit 1 means at least one scored case failed. Exit 2 indicates an
 invalid, incomplete or stale input. Treat replay of a previously examined pair as
 reproduction of the original result only.
+
+## Pinned pairs for private drafts
+
+Use a separate private workspace to test a draft before it has an analyst-reviewed
+regression suite. Copy the complete Sigma inventory to `queries/H-0001/` and any
+existing regression cases to `.hecate/replay_cases/H-0001.json`. Keep the workspace
+out of Git and outside the input directories used by the tuner. Prepare one flat
+positive event and one flat benign event per rule from the evidence and expected
+telemetry. Record the SHA-256 of the exact bytes of each rule. Save the following
+structure in `.hecate/replay_holdouts/H-0001.json`.
+
+~~~json
+{
+  "schema": 1,
+  "hunt_id": "H-0001",
+  "rules": {
+    "dns.yml": {
+      "rule_sha256": "replace with the lowercase hash of dns.yml",
+      "source_reference": "internal incident 123, DNS timeline",
+      "rationale": "Reported lookup and a separate routine resolver request",
+      "positive": {"QueryName": "reported.invalid"},
+      "benign": {"QueryName": "updates.invalid"}
+    }
+  }
+}
+~~~
+
+Before scoring, store the file digest separately. Supply that original digest
+for every replay of this revision.
+
+~~~bash
+hecate-runner replay-check H-0001 --workspace "$PRIVATE" --holdout-sha256 "$PIN"
+~~~
+
+The command binds each event to the rule's log source. Omit source labels from
+events. The entire file must match the supplied digest, hunt ID and inventory.
+Duplicate behavior groups within the hunt or shared with the supplied private
+regression cases invalidate the run, even if only timestamps or process IDs
+changed. The command checks only the supplied cases. A digest establishes file
+identity. A reviewer still needs to establish provenance and independence.
+
+The report separates historical generation labels, current regression results
+and pinned pair scores. Unsupported rules count as unavailable and trigger exit
+code 1, as do failed pairs. Missing regression coverage still returns 2 if the
+remaining checks pass. Without a pin the file stays unopened. Background sweeps
+never read pinned pairs. A pass grants no review, validation or deployment state.

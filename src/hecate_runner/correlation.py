@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 from hecate_agent.core.atomic_write import atomic_write_text
 
 from hecate_runner.cti.base import CTIItem
+from hecate_runner.draft_quality import current_techniques, enrich_header, frontmatter_techniques
 from hecate_runner.indicator_sweep import parse_indicator_inventory
 
 log = logging.getLogger(__name__)
@@ -866,14 +867,7 @@ class ThreatEntityCorrelator:
                 network_iocs = ThreatEntityExtractor.extract_network_iocs(text)
                 file_hashes = ThreatEntityExtractor.extract_file_hashes(text)
 
-                # Extract techniques from frontmatter
-                techniques: set[str] = set()
-                m_tech = re.search(r"techniques:\s*\[(.*?)\]", text)
-                if m_tech:
-                    for t in m_tech.group(1).split(","):
-                        clean_t = t.strip().strip("'\"").upper()
-                        if clean_t:
-                            techniques.add(clean_t)
+                techniques = frontmatter_techniques(text)
 
                 inv = parse_indicator_inventory(text)
                 source_refs = {m.group(0).rstrip(").,];'\"") for m in _URL_RE.finditer(text)}
@@ -1079,24 +1073,13 @@ class IncrementalEnricher:
         item_cves = ThreatEntityExtractor.extract_cves(source_text, item.metadata)
         item_net = ThreatEntityExtractor.extract_network_iocs(source_text, item.metadata)
         item_hashes = ThreatEntityExtractor.extract_file_hashes(source_text, item.metadata)
-        item_techniques = {
-            str(t).strip().upper()
-            for t in (item.metadata.get("techniques") or [])
-            if str(t).strip()
-        }
+        item_techniques = set(current_techniques(item.metadata.get("techniques")))
 
         new_cves = [c for c in item_cves if c not in text]
         new_net = [n for n in item_net if n not in text]
         new_hashes = [h for h in item_hashes if h not in text]
 
-        existing_techniques: set[str] = set()
-        m_tech = re.search(r"techniques:\s*\[(.*?)\]", text)
-        if m_tech:
-            existing_techniques = {
-                t.strip().strip("'\"").upper()
-                for t in m_tech.group(1).split(",")
-                if t.strip().strip("'\"")
-            }
+        existing_techniques = frontmatter_techniques(text)
         added_techniques = sorted(item_techniques - existing_techniques)
         total_new_indicators = len(new_cves) + len(new_net) + len(new_hashes)
 
@@ -1134,15 +1117,8 @@ class IncrementalEnricher:
 
         # 3. Update Frontmatter
         now_iso = datetime.now(UTC).isoformat()
-        if added_techniques:
-            all_tech = sorted(existing_techniques | set(added_techniques))
-            tech_yaml = "[" + ", ".join(f'"{t}"' for t in all_tech) + "]"
-            text = re.sub(r"techniques:\s*\[.*?\]", f"techniques: {tech_yaml}", text)
-
-        if "last_enriched_at:" in text:
-            text = re.sub(r"last_enriched_at:\s*.*", f"last_enriched_at: {now_iso}", text)
-        else:
-            text = re.sub(r"^---\n", f"---\nlast_enriched_at: {now_iso}\n", text)
+        merged = sorted(existing_techniques | item_techniques) if added_techniques else None
+        text = enrich_header(text, merged, now_iso)
 
         # 4. Append chronological campaign update (IOCs in dossier only — no stub rules)
         indicator_rows = []

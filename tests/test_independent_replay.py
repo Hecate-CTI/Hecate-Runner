@@ -209,3 +209,101 @@ def test_candidate_must_cover_every_miss(tmp_path):
     assert not result.ok
     assert "all misses" in result.error
     assert query.read_text() == RULE
+
+
+def frozen_case(tmp_path, *, mutation=None):
+    query, case, doc = setup_case(
+        tmp_path, positive=[{"QueryName": "campaign.invalid", "Image": "test"}]
+    )
+    folder = tmp_path / ".hecate/replay_holdouts"
+    folder.mkdir()
+    dest = folder / case.name
+    pair = doc["rules"]["dns.yml"]
+    pair.update(
+        positive={"QueryName": "campaign.invalid"},
+        benign={"QueryName": "benign.invalid"},
+        rationale="Synthetic query and unrelated control",
+    )
+    if mutation:
+        mutation(pair)
+    dest.write_text(json.dumps(doc))
+    return query, case, dest, hashlib.sha256(dest.read_bytes()).hexdigest()
+
+
+def test_holdout_requires_pin_and_never_overrides_missing_regressions(tmp_path):
+    _query, case, dest, pin = frozen_case(tmp_path)
+    case.unlink()
+    report = evaluate_hunt_replay(tmp_path, "H-0001")
+    assert report["holdout_rules_scored"] == 0
+    report = evaluate_hunt_replay(tmp_path, "H-0001", holdout_sha256=pin)
+    assert report["not_assessed_rules"] == 1 and not report["live_validated"]
+    assert report["holdout_rules_scored"] == report["holdout_rules_passed"] == 1
+    assert report["rule_results"][0]["holdout_benign_matched"] is False
+    dest.write_text("malformed")
+    assert evaluate_hunt_replay(tmp_path, "H-0001")["holdout_rules_scored"] == 0
+    with pytest.raises(ValueError, match="pin mismatch"):
+        evaluate_hunt_replay(tmp_path, "H-0001", holdout_sha256=pin)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda p: p.update(rule_sha256="0" * 64),
+        lambda p: p.update(
+            positive={"QueryName": "campaign.invalid", "Image": "test", "ProcessId": 811}
+        ),
+        lambda p: p.update(benign=p["positive"]),
+        lambda p: p.update(positive={"product": "windows"}),
+        lambda p: p.update(rationale=""),
+        lambda p: p.pop("benign"),
+    ],
+)
+def test_frozen_inventory_fails_closed(tmp_path, mutation):
+    _, _, _, pin = frozen_case(tmp_path, mutation=mutation)
+    with pytest.raises(ValueError):
+        evaluate_hunt_replay(tmp_path, "H-0001", holdout_sha256=pin)
+
+
+def test_holdout_rejects_uncovered_rule(tmp_path):
+    query, _, _, pin = frozen_case(tmp_path)
+    query.with_name("extra.yml").write_text(RULE)
+    with pytest.raises(ValueError, match="inventory"):
+        evaluate_hunt_replay(tmp_path, "H-0001", holdout_sha256=pin)
+
+
+@pytest.mark.parametrize("side", ["positive", "benign"])
+def test_holdout_miss_or_false_positive_fails_cli(tmp_path, side):
+    from typer.testing import CliRunner
+
+    from hecate_runner.cli import app
+
+    def mutate(pair):
+        pair[side] = {
+            "QueryName": "miss.invalid" if side == "positive" else "campaign.invalid",
+            "Image": "resolver",
+        }
+
+    _, _, _, pin = frozen_case(tmp_path, mutation=mutate)
+    result = CliRunner().invoke(
+        app, ["replay-check", "H-0001", "--workspace", str(tmp_path), "--holdout-sha256", pin]
+    )
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["holdout_rules_failed"] == 1
+
+
+def test_unsupported_aggregation_remains_unscored_and_preserves_history(tmp_path):
+    query, case, dest, _ = frozen_case(tmp_path)
+    case.unlink()
+    query.write_text(
+        RULE.replace("condition: selection", "condition: selection | count(QueryName) by Image > 3")
+        + "x_hecate_synthetic_holdout_status: failed\n"
+    )
+    doc = json.loads(dest.read_text())
+    doc["rules"]["dns.yml"]["rule_sha256"] = hashlib.sha256(query.read_bytes()).hexdigest()
+    dest.write_text(json.dumps(doc))
+    report = evaluate_hunt_replay(
+        tmp_path, "H-0001", holdout_sha256=hashlib.sha256(dest.read_bytes()).hexdigest()
+    )
+    assert report["holdout_rules_scored"] == 0
+    assert report["holdout_rules_unavailable"] == report["holdout_rules_unsupported"] == 1
+    assert report["generation_holdout_counts"]["failed"] == 1

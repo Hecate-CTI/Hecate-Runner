@@ -215,3 +215,86 @@ def evaluate_challenge(
         "passed": all(r["passed"] for r in rows.values()),
         "rules": rows,
     }
+
+
+def score_frozen_pairs(
+    workspace: Path,
+    hunt_id: str,
+    rules: dict[str, str],
+    regression: Record,
+    expected_sha256: str,
+) -> dict[str, tuple[bool, bool] | None]:
+    """Opt-in offline score for a full, externally pinned inventory of private pairs.
+
+    Scoring a draft does not require a published test suite or training events.
+    A pin binds the exact bytes. It cannot establish authorship or analyst approval.
+    """
+    import re
+
+    _require(bool(re.fullmatch("[0-9a-f]{64}", expected_sha256)), "Invalid holdout pin")
+    path = workspace_path(workspace, ".hecate", "replay_holdouts", f"{hunt_id}.json")
+    raw = read_artifact(path, workspace)
+    _require(_digest(raw) == expected_sha256, "Holdout pin mismatch")
+    try:
+        doc = json.loads(raw, object_pairs_hook=_unique)
+    except json.JSONDecodeError:
+        raise ChallengeError("Invalid holdout JSON") from None
+    _require(
+        isinstance(doc, dict)
+        and type(doc.get("schema")) is int
+        and doc["schema"] == 1
+        and doc.get("hunt_id") == hunt_id
+        and isinstance(doc.get("rules"), dict)
+        and set(doc["rules"]) == set(rules)
+        and bool(rules),
+        "Incorrect holdout identity or rule inventory",
+    )
+    seen = set()
+    for item in regression.values():
+        _require(isinstance(item, dict), "Invalid regression cases")
+        for key in ("positive", "benign", "context_only"):
+            examples = item.get(key, [])
+            _require(isinstance(examples, list), "Invalid regression events")
+            for event in examples:
+                _require(isinstance(event, dict), "Invalid regression event")
+                seen.add(event_group({k: v for k, v in event.items() if k.lower() not in _SOURCE}))
+    # Validate the whole inventory before scoring a single rule.
+    for name, text in rules.items():
+        pair = doc["rules"][name]
+        _require(
+            isinstance(pair, dict)
+            and set(pair) == {"rule_sha256", "source_reference", "rationale", "positive", "benign"}
+            and pair.get("rule_sha256") == _digest(text)
+            and isinstance(pair.get("source_reference"), str)
+            and pair["source_reference"].strip()
+            and isinstance(pair.get("rationale"), str)
+            and pair["rationale"].strip(),
+            "Stale rule or missing holdout provenance",
+        )
+        for label in ("positive", "benign"):
+            group = _group(pair.get(label))
+            _require(group not in seen, "Overlapping holdout or regression events")
+            seen.add(group)
+    scores: dict[str, tuple[bool, bool] | None] = {}
+    for name, text in rules.items():
+        pair = doc["rules"][name]
+        evaluator = SigmaEvaluator(text, strict_logsource=True)
+        if evaluator.errors or not evaluator.category or evaluator.service:
+            # Aggregate or service-scoped rules cannot be assessed by a single
+            # category-scoped pair. Preserve the gap and fail the command.
+            scores[name] = None
+            continue
+        scope = {"category": evaluator.category}
+        if evaluator.product:
+            scope["product"] = evaluator.product
+        decisions = []
+        for label in ("positive", "benign"):
+            result = evaluator.evaluate_event({**scope, **pair[label]})
+            _require(
+                result.logsource_matched
+                and not any(r.startswith("Condition evaluation error") for r in result.reasons),
+                "Holdout evaluation failed",
+            )
+            decisions.append(result.matched)
+        scores[name] = (decisions[0], decisions[1])
+    return scores

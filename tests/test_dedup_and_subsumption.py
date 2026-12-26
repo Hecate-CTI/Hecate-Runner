@@ -91,7 +91,7 @@ def test_rule_tuner_populates_subsumption_warnings(tmp_path: Path) -> None:
     other_query_dir.mkdir(parents=True)
     (other_query_dir / "broad_ps.yml").write_text("""
 title: Generic PowerShell Detection
-id: broad-ps-01
+id: 51bd9558-3719-4cae-95f8-56effdd32160
 logsource:
   category: process_creation
 detection:
@@ -104,7 +104,7 @@ detection:
     rule_file = queries_dir / "test_rule.yml"
     rule_file.write_text("""
 title: Tuned PowerShell Detection
-id: tuned-ps-01
+id: 07d2f376-ea76-4d52-911e-0ef007e66f9a
 logsource:
   category: process_creation
 detection:

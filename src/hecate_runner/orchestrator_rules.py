@@ -7,6 +7,7 @@ import re
 import uuid
 from datetime import date
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 import yaml
@@ -17,16 +18,24 @@ from hecate_agent.core.sigma_semantics import repair_sigma_semantics, semantic_p
 from hecate_runner.context_metrics import log_payload_metrics
 from hecate_runner.cti import CTIItem
 from hecate_runner.cti.reference_rules import reference_candidates
+from hecate_runner.draft_quality import current_techniques, validate_markdown
 from hecate_runner.hecate_client import HecateError, is_llm_upstream_error
 from hecate_runner.hunt_writer import DraftHuntRequest, render_draft
 from hecate_runner.native_queries import transpile_and_write_native
 from hecate_runner.orchestrator_derivations import _RULE_IOC_RE
 from hecate_runner.trail import clip, listing
+from hecate_runner.workspace_paths import workspace_path
 
 if TYPE_CHECKING:
     from hecate_agent.core.grounding import TechniqueFact
 
 log = logging.getLogger("hecate_runner.orchestrator")
+
+
+def _save_rendered_draft(path: Path, req: DraftHuntRequest) -> None:
+    text = render_draft(req)
+    validate_markdown(req.hunt_id, text)
+    atomic_write_text(path, text)
 
 
 class OrchestratorRulesMixin:
@@ -489,11 +498,11 @@ class OrchestratorRulesMixin:
             if self._source_evidence is not None
             else []
         )
-        out_dir = self.settings.hecate_workspace / "queries" / req.hunt_id
+        workspace = self.settings.hecate_workspace.resolve()
 
         pivot_techniques = list(getattr(self, "_vt_pivot_techniques", []))
         if not techniques and pivot_techniques:
-            techniques = pivot_techniques
+            techniques = current_techniques(pivot_techniques)
         pivot_observables = list(getattr(self, "_vt_pivot_observables", []))
         pivot_context = str(getattr(self, "_vt_pivot_context", "") or "")
         threat_intel_text = (
@@ -542,117 +551,147 @@ class OrchestratorRulesMixin:
             listing(indicators.keys()),
             listing(req.platforms, "unscoped"),
         )
-        sigma_started = self.trail.elapsed
-        try:
-            with self.metrics.measure("sigma_generation") as measured:
-                result = self.hecate.sigma_generator(
-                    payload, out_dir, timeout_sec=self.settings.sigma_timeout_sec
-                )
-                measured.set_usage(result.usage)
-                from hecate_runner.sigma_review_gate import discard_rejected_rules
+        # Core may emit native siblings before returning its rule list. Keep both
+        # generation passes out of queries/ until every proposal has been checked.
+        staging = workspace_path(workspace, ".hecate", "proposals")
+        staging.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=staging) as tmp:
+            out_dir = Path(tmp)
+            sigma_started = self.trail.elapsed
+            try:
+                with self.metrics.measure("sigma_generation") as measured:
+                    result = self.hecate.sigma_generator(
+                        payload, out_dir, timeout_sec=self.settings.sigma_timeout_sec
+                    )
+                    measured.set_usage(result.usage)
+                    from hecate_runner.sigma_review_gate import discard_rejected_rules
 
-                result.rules, discarded = discard_rejected_rules(
-                    result.rules,
-                    workspace=self.settings.hecate_workspace,
-                    out_dir=out_dir,
-                    hunt_id=req.hunt_id,
-                )
-                req.sigma_rejections.extend(discarded)
-                if not result.success or not result.rules:
-                    measured.set_status("partial")
-        except HecateError as exc:
-            if is_llm_upstream_error(str(exc)):
-                self._sigma_upstream_error = str(exc)
-            self.trail.step(
-                "sigma",
-                "no rules after %.0fs: %s",
-                self.trail.elapsed - sigma_started,
-                clip(str(exc), 160),
-            )
-            log.warning(
-                "Sigma drafting failed for %s (%s); draft keeps its placeholder query section.",
-                req.hunt_id,
-                exc,
-            )
-            return
-
-        req.review_gaps = result.review_gaps
-        req.sigma_rejections.extend(
-            {"title": "Generated proposal", "reason": reason}
-            for reason in result.rejected
-            if not any(row["reason"] == reason for row in req.sigma_rejections)
-        )
-        real_rejections = [
-            r for r in result.rejected if "no rule returned" not in r and "unsupported" not in r
-        ]
-        omitted = getattr(result, "omitted", []) or [
-            r for r in result.rejected if "no rule returned" in r or "unsupported" in r
-        ]
-        for reason in real_rejections:
-            self.trail.step("sigma", "rejected %s", clip(reason, 160))
-            log.info("Sigma rule rejected for %s: %s", req.hunt_id, reason)
-        for note in omitted:
-            log.debug("Sigma log source omitted for %s: %s", req.hunt_id, note)
-
-        self.trail.step(
-            "sigma",
-            "done in %.0fs: %d rule(s) kept (%s), %d rejected",
-            self.trail.elapsed - sigma_started,
-            len(result.rules or []),
-            listing(sorted({str(r.get("logsource_category")) for r in result.rules or []})),
-            len(real_rejections),
-        )
-
-        self._audit_rule_provenance(result.rules or [])
-        self._log_rule_review(result.rules or [], result.review_gaps)
-
-        if not result.success or not result.rules:
-            upstream_reasons = [
-                reason
-                for reason in [result.error or "", *result.rejected]
-                if is_llm_upstream_error(reason)
-            ]
-            if upstream_reasons:
-                self._sigma_upstream_error = upstream_reasons[0]
-                log.warning(
-                    "Sigma drafting hit upstream LLM error for %s (%s); aborting draft persistence.",
-                    req.hunt_id,
-                    upstream_reasons[0],
-                )
-                return
-            log.warning(
-                "Sigma drafting produced no usable rules for %s (%s); draft keeps its placeholder query section.",
-                req.hunt_id,
-                result.error or "no rules returned",
-            )
-            if req.sigma_rejections:
-                req.sigma_rules = []
-                atomic_write_text(path, render_draft(req))
-            return
-
-        if result.review_gaps:
-            pass2_rules = self._generate_pass2_uncovered_rules(
-                req, result.review_gaps, item, out_dir, result.rules
-            )
-            if pass2_rules:
-                result.rules.extend(pass2_rules)
+                    result.rules, discarded = discard_rejected_rules(
+                        result.rules,
+                        workspace=self.settings.hecate_workspace,
+                        out_dir=out_dir,
+                        hunt_id=req.hunt_id,
+                    )
+                    req.sigma_rejections.extend(discarded)
+                    if not result.success or not result.rules:
+                        measured.set_status("partial")
+            except HecateError as exc:
+                if is_llm_upstream_error(str(exc)):
+                    self._sigma_upstream_error = str(exc)
                 self.trail.step(
                     "sigma",
-                    "pass 2: generated %d rule(s) for uncovered behaviors: %s",
-                    len(pass2_rules),
-                    listing([str(r.get("title", "")) for r in pass2_rules]),
+                    "no rules after %.0fs: %s",
+                    self.trail.elapsed - sigma_started,
+                    clip(str(exc), 160),
                 )
+                log.warning(
+                    "Sigma drafting failed for %s (%s); draft keeps its placeholder query section.",
+                    req.hunt_id,
+                    exc,
+                )
+                return
 
-        result.rules, discarded = discard_rejected_rules(
-            result.rules,
-            workspace=self.settings.hecate_workspace,
-            out_dir=out_dir,
-            hunt_id=req.hunt_id,
-        )
-        req.sigma_rejections.extend(discarded)
-        if not result.rules:
-            atomic_write_text(path, render_draft(req))
-            return
+            req.review_gaps = result.review_gaps
+            req.sigma_rejections.extend(
+                {"title": "Generated proposal", "reason": reason}
+                for reason in result.rejected
+                if not any(row["reason"] == reason for row in req.sigma_rejections)
+            )
+            real_rejections = [
+                r for r in result.rejected if "no rule returned" not in r and "unsupported" not in r
+            ]
+            omitted = getattr(result, "omitted", []) or [
+                r for r in result.rejected if "no rule returned" in r or "unsupported" in r
+            ]
+            for reason in real_rejections:
+                self.trail.step("sigma", "rejected %s", clip(reason, 160))
+                log.info("Sigma rule rejected for %s: %s", req.hunt_id, reason)
+            for note in omitted:
+                log.debug("Sigma log source omitted for %s: %s", req.hunt_id, note)
+
+            self.trail.step(
+                "sigma",
+                "done in %.0fs: %d rule(s) kept (%s), %d rejected",
+                self.trail.elapsed - sigma_started,
+                len(result.rules or []),
+                listing(sorted({str(r.get("logsource_category")) for r in result.rules or []})),
+                len(real_rejections),
+            )
+
+            self._audit_rule_provenance(result.rules or [])
+            self._log_rule_review(result.rules or [], result.review_gaps)
+
+            if not result.success or not result.rules:
+                upstream_reasons = [
+                    reason
+                    for reason in [result.error or "", *result.rejected]
+                    if is_llm_upstream_error(reason)
+                ]
+                if upstream_reasons:
+                    self._sigma_upstream_error = upstream_reasons[0]
+                    log.warning(
+                        "Sigma drafting hit upstream LLM error for %s (%s); aborting draft persistence.",
+                        req.hunt_id,
+                        upstream_reasons[0],
+                    )
+                    return
+                log.warning(
+                    "Sigma drafting produced no usable rules for %s (%s); draft keeps its placeholder query section.",
+                    req.hunt_id,
+                    result.error or "no rules returned",
+                )
+                if req.sigma_rejections:
+                    req.sigma_rules = []
+                    _save_rendered_draft(path, req)
+                return
+
+            if result.review_gaps:
+                pass2_rules = self._generate_pass2_uncovered_rules(
+                    req, result.review_gaps, item, out_dir, result.rules
+                )
+                if pass2_rules:
+                    result.rules.extend(pass2_rules)
+                    self.trail.step(
+                        "sigma",
+                        "pass 2: generated %d rule(s) for uncovered behaviors: %s",
+                        len(pass2_rules),
+                        listing([str(r.get("title", "")) for r in pass2_rules]),
+                    )
+
+            result.rules, discarded = discard_rejected_rules(
+                result.rules,
+                workspace=self.settings.hecate_workspace,
+                out_dir=out_dir,
+                hunt_id=req.hunt_id,
+            )
+            req.sigma_rejections.extend(discarded)
+            if not result.rules:
+                _save_rendered_draft(path, req)
+                return
+            # Recompile only the accepted YAML. Never promote a stale sibling or an
+            # unreported file that the generator happened to leave in staging.
+            out_dir = workspace_path(workspace, "queries", req.hunt_id)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            reserved = {file.stem for file in out_dir.iterdir()}
+            for entry in result.rules:
+                if entry.get("path"):
+                    name = Path(entry["path"]).name
+                else:
+                    category = re.sub(
+                        r"[^a-zA-Z0-9_]", "_", str(entry.get("logsource_category") or "rule")
+                    )[:60]
+                    slug = re.sub(r"[^a-z0-9]+", "_", str(entry.get("title", "")).lower()).strip(
+                        "_"
+                    )[:60]
+                    name = f"{category}__{slug or 'rule'}.yml"
+                target = out_dir / name
+                suffix = 2
+                while target.stem in reserved:
+                    target = out_dir / f"{Path(name).stem}_{suffix}.yml"
+                    suffix += 1
+                reserved.add(target.stem)
+                transpile_and_write_native(target, entry["rule_yaml"], workspace=workspace)
+                entry["path"] = str(target)
         is_parked_draft = bool(getattr(req, "activation_gate_reason", ""))
         if not is_parked_draft:
             if self.settings.purple_team_validation_enabled:
@@ -674,17 +713,14 @@ class OrchestratorRulesMixin:
         # Single native transpile pass after purple/BAS may have tuned YAML.
         for r_entry in result.rules:
             r_yaml = r_entry.get("rule_yaml")
-            r_path_str = r_entry.get("path")
-            r_path = Path(r_path_str) if r_path_str else None
-            if not r_path or not r_path.is_file():
-                cat = str(r_entry.get("logsource_category", "rule"))
-                title = str(r_entry.get("title", "rule"))
-                slug = "".join(c if c.isalnum() else "_" for c in title.lower())
-                slug = "_".join(part for part in slug.split("_") if part)[:60]
-                r_path = out_dir / f"{cat}__{slug or 'rule'}.yml"
+            r_path = Path(r_entry["path"])
+            if r_path.parent != out_dir or r_path.suffix not in {".yml", ".yaml"}:
+                raise ValueError("Unexpected query path after validation")
             if r_yaml and r_path.parent.exists():
                 try:
-                    r_entry["_transpile"] = transpile_and_write_native(r_path, r_yaml)
+                    r_entry["_transpile"] = transpile_and_write_native(
+                        r_path, r_yaml, workspace=workspace
+                    )
                 except (OSError, ValueError, RuntimeError) as t_err:
                     log.error("Cannot refresh native queries for %s: %s", r_path.name, t_err)
                     self.trail.step("sigma", "Stopped before deploy and probe for %s", req.hunt_id)
@@ -711,7 +747,7 @@ class OrchestratorRulesMixin:
         # exists to surface.
         req.grounding_section = self._grounding_section(req, item, technique_facts)
         try:
-            atomic_write_text(path, render_draft(req))
+            _save_rendered_draft(path, req)
         except OSError as exc:
             log.warning(
                 "Generated %d Sigma rule(s) for %s but could not rewrite the draft (%s); "
