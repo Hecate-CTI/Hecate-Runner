@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from hecate_agent.core.sigma_evaluator import SigmaEvaluator
 
+from hecate_runner.rdp_replay import RdpRule, batch, login_group
 from hecate_runner.replay_holdout import event_group
 from hecate_runner.workspace_paths import (
     normalize_hunt_id,
@@ -30,7 +31,7 @@ def _require(ok: bool, reason: str) -> None:
         raise ChallengeError(reason)
 
 
-def _unique(pairs: list[tuple[str, Any]]) -> Record:
+def unique_json_keys(pairs: list[tuple[str, Any]]) -> Record:
     result: Record = {}
     for key, value in pairs:
         _require(key not in result, "Duplicate JSON key")
@@ -44,7 +45,7 @@ def _digest(raw: str) -> str:
 
 def _document(root: Path, folder: str, hunt: str, inventory: set[str]) -> tuple[Record, str]:
     raw = read_artifact(workspace_path(root, folder, f"{hunt}.json"), root)
-    data = json.loads(raw, object_pairs_hook=_unique)
+    data = json.loads(raw, object_pairs_hook=unique_json_keys)
     _require(
         isinstance(data, dict)
         and type(data.get("schema")) is int
@@ -217,13 +218,23 @@ def evaluate_challenge(
     }
 
 
+class PairScore(NamedTuple):
+    positive: bool
+    benign: bool
+    aggregation: Record | None = None
+
+    @property
+    def passed(self) -> bool:
+        return self.positive and not self.benign
+
+
 def score_frozen_pairs(
     workspace: Path,
     hunt_id: str,
     rules: dict[str, str],
     regression: Record,
     expected_sha256: str,
-) -> dict[str, tuple[bool, bool] | None]:
+) -> dict[str, PairScore | None]:
     """Opt-in offline score for a full, externally pinned inventory of private pairs.
 
     Scoring a draft does not require a published test suite or training events.
@@ -236,7 +247,7 @@ def score_frozen_pairs(
     raw = read_artifact(path, workspace)
     _require(_digest(raw) == expected_sha256, "Holdout pin mismatch")
     try:
-        doc = json.loads(raw, object_pairs_hook=_unique)
+        doc = json.loads(raw, object_pairs_hook=unique_json_keys)
     except json.JSONDecodeError:
         raise ChallengeError("Invalid holdout JSON") from None
     _require(
@@ -255,15 +266,22 @@ def score_frozen_pairs(
         for key in ("positive", "benign", "context_only"):
             examples = item.get(key, [])
             _require(isinstance(examples, list), "Invalid regression events")
-            for event in examples:
-                _require(isinstance(event, dict), "Invalid regression event")
-                seen.add(event_group({k: v for k, v in event.items() if k.lower() not in _SOURCE}))
+            for example in examples:
+                events = batch(example) if "aggregation" in item else [example]
+                for event in events:
+                    _require(isinstance(event, dict), "Invalid regression event")
+                    fields = {k: v for k, v in event.items() if k.lower() not in _SOURCE}
+                    seen.add(event_group(fields))
+                    if "TargetUserName" in fields:
+                        seen.add(login_group(fields))
+    profiles: dict[str, RdpRule] = {}
     # Validate the whole inventory before scoring a single rule.
     for name, text in rules.items():
         pair = doc["rules"][name]
         _require(
             isinstance(pair, dict)
-            and set(pair) == {"rule_sha256", "source_reference", "rationale", "positive", "benign"}
+            and set(pair) - {"aggregation"}
+            == {"rule_sha256", "source_reference", "rationale", "positive", "benign"}
             and pair.get("rule_sha256") == _digest(text)
             and isinstance(pair.get("source_reference"), str)
             and pair["source_reference"].strip()
@@ -271,13 +289,33 @@ def score_frozen_pairs(
             and pair["rationale"].strip(),
             "Stale rule or missing holdout provenance",
         )
+        if "aggregation" in pair:
+            profiles[name] = RdpRule.parse(text, pair["aggregation"])
+            if name in regression:
+                _require(
+                    regression[name].get("aggregation") == pair["aggregation"],
+                    "Inconsistent replay windows",
+                )
         for label in ("positive", "benign"):
-            group = _group(pair.get(label))
-            _require(group not in seen, "Overlapping holdout or regression events")
-            seen.add(group)
-    scores: dict[str, tuple[bool, bool] | None] = {}
+            if name in profiles:
+                # Repeated logons in one batch are legitimate, including exact repeats.
+                records = batch(pair[label])
+                groups = {login_group(e) for e in records}
+            else:
+                groups = {_group(pair[label])}
+                if "TargetUserName" in pair[label]:
+                    groups.add(login_group(pair[label]))
+            _require(groups.isdisjoint(seen), "Overlapping holdout or regression events")
+            seen.update(groups)
+    scores: dict[str, PairScore | None] = {}
     for name, text in rules.items():
         pair = doc["rules"][name]
+        if name in profiles:
+            rule = profiles[name]
+            scores[name] = PairScore(
+                rule.matches(pair["positive"]), rule.matches(pair["benign"]), pair["aggregation"]
+            )
+            continue
         evaluator = SigmaEvaluator(text, strict_logsource=True)
         if evaluator.errors or not evaluator.category or evaluator.service:
             # Aggregate or service-scoped rules cannot be assessed by a single
@@ -296,5 +334,5 @@ def score_frozen_pairs(
                 "Holdout evaluation failed",
             )
             decisions.append(result.matched)
-        scores[name] = (decisions[0], decisions[1])
+        scores[name] = PairScore(decisions[0], decisions[1])
     return scores
