@@ -16,7 +16,8 @@ from typing import Any
 import yaml
 from hecate_agent.core.sigma_evaluator import SigmaEvaluator
 
-from hecate_runner.replay_challenge import score_frozen_pairs
+from hecate_runner.rdp_replay import score_windows
+from hecate_runner.replay_challenge import PairScore, score_frozen_pairs, unique_json_keys
 from hecate_runner.workspace_paths import (
     list_query_hunt_ids,
     normalize_hunt_id,
@@ -54,7 +55,9 @@ def evaluate_hunt_replay(
     case_error = ""
     if case_path.exists():
         try:
-            document = json.loads(read_artifact(case_path, workspace))
+            document = json.loads(
+                read_artifact(case_path, workspace), object_pairs_hook=unique_json_keys
+            )
             if document.get("schema") != 1 or document.get("hunt_id") != hunt_id:
                 raise ValueError("Unsupported replay case schema or hunt identity")
             cases = document["rules"]
@@ -110,23 +113,31 @@ def evaluate_hunt_replay(
                 reference = case.get("source_reference")
                 if not isinstance(reference, str) or not reference.strip():
                     raise ValueError("Independent cases require a source reference")
-                positive = _events(case.get("positive"), product, category)
-                benign = _events(case.get("benign"), product, category)
-                if any(event in benign for event in positive):
-                    raise ValueError("Positive and benign cases overlap")
-                score = SigmaEvaluator.evaluate_rule(raw, positive, benign)
-                row.update(
-                    sample_count=len(positive) + len(benign),
-                    positive_count=len(positive),
-                    benign_count=len(benign),
-                    source_reference=reference,
-                    tp=score.true_positives,
-                    fp=score.false_positives,
-                    fn=score.false_negatives,
-                    tn=score.true_negatives,
-                    errors=list(score.errors),
-                    status="error" if score.errors else "passed" if score.is_perfect else "failed",
-                )
+                if "aggregation" in case:
+                    row.update(score_windows(raw, case))
+                    row.update(source_reference=reference, sanity_status="not_applicable")
+                else:
+                    positive = _events(case.get("positive"), product, category)
+                    benign = _events(case.get("benign"), product, category)
+                    if any(event in benign for event in positive):
+                        raise ValueError("Positive and benign cases overlap")
+                    score = SigmaEvaluator.evaluate_rule(raw, positive, benign)
+                    row.update(
+                        sample_count=len(positive) + len(benign),
+                        positive_count=len(positive),
+                        benign_count=len(benign),
+                        source_reference=reference,
+                        tp=score.true_positives,
+                        fp=score.false_positives,
+                        fn=score.false_negatives,
+                        tn=score.true_negatives,
+                        errors=list(score.errors),
+                        status="error"
+                        if score.errors
+                        else "passed"
+                        if score.is_perfect
+                        else "failed",
+                    )
         except Exception as exc:
             row.update(status="error", reason=str(exc))
         results.append(row)
@@ -135,7 +146,7 @@ def evaluate_hunt_replay(
         for status in ("passed", "failed", "not_assessed", "error")
     }
     assessed = counts["passed"] + counts["failed"]
-    scores: dict[str, tuple[bool, bool] | None] = {}
+    scores: dict[str, PairScore | None] = {}
     if holdout_sha256 is not None:
         if case_error or len(frozen) != len(files) or counts["error"]:
             raise ValueError("Cannot score an invalid rule or case inventory")
@@ -147,10 +158,18 @@ def evaluate_hunt_replay(
             if outcome is None:
                 row["holdout_status"] = "unsupported"
             else:
-                row["holdout_positive_matched"], row["holdout_benign_matched"] = outcome
-                row["holdout_status"] = "passed" if outcome == (True, False) else "failed"
+                row["holdout_positive_matched"] = outcome.positive
+                row["holdout_benign_matched"] = outcome.benign
+                row["holdout_status"] = "passed" if outcome.passed else "failed"
+                if outcome.aggregation:
+                    row.update(
+                        holdout_aggregation=outcome.aggregation,
+                        holdout_evaluation_unit="window",
+                        sanity_status="not_applicable",
+                    )
     scored = sum(v is not None for v in scores.values())
-    passed = sum(v == (True, False) for v in scores.values())
+    passed = sum(v.passed for v in scores.values() if v is not None)
+    windows = sum(row.get("window_count", 0) for row in results)
     return {
         "ok": True,
         "hunt_id": hunt_id,
@@ -162,9 +181,14 @@ def evaluate_hunt_replay(
         "assessed_rules": assessed,
         "fidelity": f"{100 * counts['passed'] / assessed:.0f}%" if assessed else "unavailable",
         "sample_events_count": sum(row["sample_count"] for row in results),
-        "sample_count_scope": "positive and benign rule-event evaluations",
+        "sample_windows_count": windows,
+        "sample_count_scope": "input records across windows and single-event evaluations"
+        if windows
+        else "positive and benign rule-event evaluations",
         "sanity_passed_rules": sum(r.get("sanity_status") == "passed" for r in results),
-        "evaluation_scope": "source_reviewed_synthetic_cases",
+        "evaluation_scope": "offline_synthetic_windows_and_events"
+        if windows or any(v and v.aggregation for v in scores.values())
+        else "source_reviewed_synthetic_cases",
         "live_validated": False,
         "generation_holdout_counts": {
             name: sum(r.get("generation_holdout", "unrecorded") == name for r in results)

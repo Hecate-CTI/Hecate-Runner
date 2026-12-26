@@ -170,3 +170,69 @@ and pinned pair scores. Unsupported rules count as unavailable and trigger exit
 code 1, as do failed pairs. Missing regression coverage still returns 2 if the
 remaining checks pass. Without a pin the file stays unopened. Background sweeps
 never read pinned pairs. A pass grants no review, validation or deployment state.
+
+## Distinct Windows RDP accounts per source
+
+`replay-check` can evaluate a bounded sequence of authentication records as one
+synthetic example. Select this mode in the private case file for the specific
+rule. It only supports the legacy condition
+`selection | count(TargetUserName) by IpAddress > N` with a positive integer
+threshold, an authentication log source, LogonType 10 and a list of private
+IPv4 CIDRs. An explicit Windows product and EventID 4624 are optional in the
+rule. Extra predicates, other groupings and native correlation documents are
+rejected. Single-event replay remains unchanged when the profile is absent.
+
+For the regression file, use this entry inside the existing `rules` object.
+
+~~~json
+{
+  "authentication.yml": {
+    "rule_sha256": "replace with the exact lowercase rule digest",
+    "source_reference": "private evidence reference",
+    "aggregation": {"type": "windows_rdp_distinct_accounts", "window": "batch"},
+    "positive": [[
+      {"EventID": 4624, "LogonType": 10, "IpAddress": "10.0.0.8", "TargetUserName": "one"},
+      {"EventID": 4624, "LogonType": 10, "IpAddress": "10.0.0.8", "TargetUserName": "two"},
+      {"EventID": 4624, "LogonType": 10, "IpAddress": "10.0.0.8", "TargetUserName": "three"},
+      {"EventID": 4624, "LogonType": 10, "IpAddress": "10.0.0.8", "TargetUserName": "four"}
+    ]],
+    "benign": [[
+      {"EventID": 4624, "LogonType": 10, "IpAddress": "10.0.0.9", "TargetUserName": "one"},
+      {"EventID": 4624, "LogonType": 10, "IpAddress": "10.0.0.9", "TargetUserName": " ONE "}
+    ]]
+  }
+}
+~~~
+
+For a threshold of three, the first window fires and the second has just one
+distinct account. Each inner list is independent. Supply 1–1,000 records per
+list and up to 10,000 records per rule across the visible cases. Project inputs
+to the four fields shown above and the optional `@timestamp` field. Each list
+needs login evidence. Failed logons, other logon types, invalid addresses,
+missing identities and the placeholder `-` cannot contribute to a match.
+Names are trimmed and case-folded. Provide domain-qualified names upstream
+if the same short name can identify different accounts.
+
+Choose the time semantics explicitly.
+
+- `"window": "batch"` treats each list as a preselected interval. The caller
+  chooses its boundaries. No clock information is inferred.
+- Replace that field with `"window_seconds": 600` to test a ten-minute rolling
+  interval. Every record must then include an ISO 8601 `@timestamp` with a
+  timezone. Replay sorts by time within each source. The oldest and newest
+  qualifying records must be less than 600 seconds apart. The example duration
+  is a test parameter only.
+
+For pinned holdouts, use the same aggregation profile, digest, source reference
+and a rationale. Supply a **single flat list of records per label** in place of
+the lists of windows above. Freeze the full inventory before scoring. Choose
+different login records for positive and benign holdouts and keep them disjoint
+from visible cases. Changing a timestamp or account case does not establish
+independence. Repeated records within a single holdout are permitted.
+
+The report counts input records separately from labeled observation windows.
+Each window contributes one decision to the confusion matrix, including when
+several source addresses qualify. Replay outputs no account names or addresses.
+The result establishes offline behavior only. It cannot create native rules,
+enable deployment or attest to the source, VPN pool, field mapping or operational
+time window. The single-event Sigma validator still rejects aggregate queries.
