@@ -875,7 +875,9 @@ class ThreatEntityCorrelator:
                 techniques = frontmatter_techniques(text)
 
                 inv = parse_indicator_inventory(text)
-                source_refs = {m.group(0).rstrip(").,];'\"") for m in _URL_RE.finditer(identity_text)}
+                source_refs = {
+                    m.group(0).rstrip(").,];'\"") for m in _URL_RE.finditer(identity_text)
+                }
 
                 prof = HuntEntityProfile(
                     hunt_id=hunt_id,
