@@ -637,3 +637,119 @@ title: "macOS ClickFix"
             metadata={"indicators": {"domain": [host]}},
         )
         assert correlator.correlate(item) is None
+
+
+def test_correlator_ignores_cves_in_incremental_update_appendices(tmp_path: Path) -> None:
+    """Incidental CVEs appended in prior updates must not snowball into false matches."""
+    ThreatEntityCorrelator.clear_cache()
+    hunts_dir = tmp_path / "hunts" / "2026"
+    hunts_dir.mkdir(parents=True)
+    (hunts_dir / "H-0052.md").write_text(
+        """---
+hunt_id: H-0052
+title: "DRAFT - Unauthenticated HTTP/2 exploitation of CVE-2026-123633"
+status: planning
+techniques:
+- T1190
+- T1059.004
+---
+# H-0052
+Primary CVE: CVE-2026-123633.
+
+---
+
+## Incremental Threat Intel Update (2026-12-15T00:00:00Z)
+
+> **Source:** [dfir_report](https://example.org/old-report)
+> **Correlation Match:** `actor_alias` on `Example` (Confidence: 0.85)
+
+### Newly Added Campaign Indicators
+
+| Type | Value | Recorded |
+|---|---|---|
+| CVE | `CVE-2020-1472` | 2026-12-15 |
+| IPv4 | `198.51.100.77` | 2026-12-15 |
+""",
+        encoding="utf-8",
+    )
+
+    correlator = ThreatEntityCorrelator(hunts_dir)
+
+    incidental = CTIItem(
+        source="dfir_report",
+        identifier="crushftp-inc",
+        title="CrushFTP Exploit Leads to Data Exfiltration and INC Ransomware",
+        source_url="https://example.org/old-report",
+        content="Mentions historical CVE-2020-1472 and CVE-2025-54309 and 198.51.100.77.",
+        metadata={"indicators": {"cve": ["CVE-2020-1472", "CVE-2025-54309"]}},
+    )
+    assert correlator.correlate(incidental) is None
+
+    primary = CTIItem(
+        source="rss",
+        identifier="http2-followup",
+        title="New HTTP/2 exploit details for CVE-2026-123633",
+        content="Follow-up analysis for CVE-2026-123633.",
+        metadata={"indicators": {"cve": ["CVE-2026-123633"]}},
+    )
+    match = correlator.correlate(primary)
+    assert match is not None
+    assert match.hunt_id == "H-0052"
+
+
+def test_incremental_enricher_defers_bulk_techniques_instead_of_overwriting_frontmatter(
+    tmp_path: Path,
+) -> None:
+    """Broad multi-stage reports must not flood a focused hunt's frontmatter techniques."""
+    ThreatEntityCorrelator.clear_cache()
+    workspace = tmp_path / "workspace"
+    hunts_dir = workspace / "hunts" / "2026"
+    hunts_dir.mkdir(parents=True)
+    hunt_file = hunts_dir / "H-0052.md"
+    hunt_file.write_text(
+        """---
+hunt_id: H-0052
+title: "Unauthenticated HTTP/2 exploitation of CVE-2026-123633"
+status: planning
+techniques:
+- T1190
+- T1059.004
+---
+# H-0052
+Primary CVE: CVE-2026-123633.
+""",
+        encoding="utf-8",
+    )
+
+    correlator = ThreatEntityCorrelator(hunts_dir)
+    item = CTIItem(
+        source="dfir_report",
+        identifier="broad-report",
+        title="Broad ransomware report touching CVE-2026-123633",
+        source_url="https://example.org/broad",
+        content="Uses CVE-2026-123633 plus new beacon 203.0.113.42.",
+        metadata={
+            "indicators": {"cve": ["CVE-2026-123633"], "ipv4": ["203.0.113.42"]},
+            "techniques": [
+                "T1003.001",
+                "T1021.001",
+                "T1021.002",
+                "T1047",
+                "T1053.005",
+                "T1082",
+                "T1486",
+                "T1569.002",
+            ],
+        },
+    )
+    match = correlator.correlate(item)
+    assert match is not None
+
+    result = IncrementalEnricher.enrich(item, match, workspace)
+    assert result.changed is True
+    assert result.added_techniques == []
+    updated = hunt_file.read_text(encoding="utf-8")
+    assert "techniques:\n- T1190\n- T1059.004\n" in updated
+    assert "T1486" in updated
+    assert "Candidate Techniques (not auto-merged" in updated
+    assert "203.0.113.42" in updated
