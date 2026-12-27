@@ -69,9 +69,11 @@ Starter `env` checklist for the customer workspace / role env files:
 - Safe publication & BAS posture: `HECATE_RUNNER_GITHUB_PUBLISHING_ENABLED=false` (unless configured for a private customer repo), `HECATE_BAS_ENABLED=false`
 - Research depth: `HECATE_RUNNER_RESEARCH_DEPTH=basic` unless intentionally raised
 
-Validate before enabling services:
+Validate before enabling services (on a fresh operator or service `HOME`, download
+the ATT&CK STIX bundle first or `doctor` will exit `1`):
 
 ```bash
+HECATE_WORKSPACE="${WS}" hecate-agent attack update
 HECATE_WORKSPACE="${WS}" hecate-runner doctor
 # Confirm environment.md loads and foreign vendors are NOT treated as in-scope.
 ```
@@ -111,7 +113,7 @@ Dry-run deploy remains available for preview (`--dry-run` or `SIEM_DEPLOY_DRY_RU
 2. `HECATE_WORKSPACE="${WS}" hecate-runner doctor` passes with zero errors
 3. Dry-run draft cycle produces in-scope drafts only; foreign vendor alerts park at intake (`EstateScopeFilter`)
 4. Live deploy of a `planning`, `parked`, or `publish_check: block` hunt is refused (`DeployBlockedError`)
-5. Live SIEM connector (`sync-siem`, `deploy-queries --live`, `undeploy`) verified on one reviewed test hunt, with zero errors for unconfigured platforms
+5. Live SIEM connector (`sync-siem`, `deploy-queries --live`, `undeploy`) verified on one reviewed test hunt, with zero errors for unconfigured platforms. For **Elastic**, remember: `deploy-queries --live` creates Kibana rules `enabled: false` (`interval: 5m`, `from: now-6m`, `actions: 0`), so explicitly enable, tune schedule/lookback, and configure alert delivery. On **Elastic Basic** (the baseline pilot tier), only `.index` and `.server-log` Kibana connectors are enabled (`.slack`, `.webhook`, `.email`, `.jira`, and `.pagerduty` require Gold+; `.servicenow` requires Platinum), so route notifications through Hecate's Slack bot or signal polling instead of native Kibana connectors. Use `writer` or `slack-readonly` (not `reader`, which lacks `feature_siem.read`) for `sync-queries` / `audit-siem`.
 6. Slack HITL deploy/approve/sweep returns promptly without timing out (async after `ack()`) and enforces `slack_deploy_users`
 7. Rollback path documented and tested (`hecate-runner undeploy-queries <HUNT-ID> --live` + switching `/opt/hecate/runtime` back to the prior release directory or snapshot in `/var/backups/hecate-service-isolation/`)
 
