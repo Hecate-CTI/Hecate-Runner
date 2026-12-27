@@ -25,6 +25,7 @@ from hecate_agent.core.atomic_write import atomic_write_text
 
 from hecate_runner.cti.base import CTIItem
 from hecate_runner.draft_quality import current_techniques, enrich_header, frontmatter_techniques
+from hecate_runner.hunt_audit import strip_incremental_updates
 from hecate_runner.indicator_sweep import parse_indicator_inventory
 
 log = logging.getLogger(__name__)
@@ -862,15 +863,21 @@ class ThreatEntityCorrelator:
                 elif text.startswith("# "):
                     title = text.splitlines()[0].lstrip("# ").strip()
 
-                cves = ThreatEntityExtractor.extract_cves(text)
-                actors = ThreatEntityExtractor.extract_actors(text, title=title)
-                network_iocs = ThreatEntityExtractor.extract_network_iocs(text)
-                file_hashes = ThreatEntityExtractor.extract_file_hashes(text)
+                # Only index the hunt's own core dossier (not previously appended
+                # incremental intel tables) so incidental CVEs/IOCs from broad
+                # articles cannot snowball into unrelated future matches.
+                identity_text = strip_incremental_updates(text)
+                cves = ThreatEntityExtractor.extract_cves(identity_text)
+                actors = ThreatEntityExtractor.extract_actors(identity_text, title=title)
+                network_iocs = ThreatEntityExtractor.extract_network_iocs(identity_text)
+                file_hashes = ThreatEntityExtractor.extract_file_hashes(identity_text)
 
                 techniques = frontmatter_techniques(text)
 
                 inv = parse_indicator_inventory(text)
-                source_refs = {m.group(0).rstrip(").,];'\"") for m in _URL_RE.finditer(text)}
+                source_refs = {
+                    m.group(0).rstrip(").,];'\"") for m in _URL_RE.finditer(identity_text)
+                }
 
                 prof = HuntEntityProfile(
                     hunt_id=hunt_id,
@@ -1033,6 +1040,11 @@ class EnrichmentResult:
         return self.changed and self.new_rules_count > 0
 
 
+#: Cap automatic frontmatter technique additions per incremental enrichment so a
+#: broad multi-stage report cannot overwrite a focused hunt's ATT&CK profile.
+_MAX_AUTO_MERGED_TECHNIQUES = 5
+
+
 class IncrementalEnricher:
     """Enriches an existing hunt dossier with net-new indicators and techniques."""
 
@@ -1081,9 +1093,13 @@ class IncrementalEnricher:
 
         existing_techniques = frontmatter_techniques(text)
         added_techniques = sorted(item_techniques - existing_techniques)
+        auto_techniques = (
+            added_techniques if len(added_techniques) <= _MAX_AUTO_MERGED_TECHNIQUES else []
+        )
+        deferred_techniques = [] if auto_techniques else added_techniques
         total_new_indicators = len(new_cves) + len(new_net) + len(new_hashes)
 
-        if total_new_indicators == 0 and not added_techniques:
+        if total_new_indicators == 0 and not auto_techniques:
             return EnrichmentResult(
                 hunt_id=match.hunt_id,
                 hunt_path=hunt_path,
@@ -1093,7 +1109,7 @@ class IncrementalEnricher:
                 rule_paths=[],
                 details=(
                     f"Correlated {match.hunt_id} but found no net-new indicators "
-                    "or techniques; left dossier unchanged."
+                    "or auto-mergeable techniques; left dossier unchanged."
                 ),
                 changed=False,
             )
@@ -1117,7 +1133,7 @@ class IncrementalEnricher:
 
         # 3. Update Frontmatter
         now_iso = datetime.now(UTC).isoformat()
-        merged = sorted(existing_techniques | item_techniques) if added_techniques else None
+        merged = sorted(existing_techniques | set(auto_techniques)) if auto_techniques else None
         text = enrich_header(text, merged, now_iso)
 
         # 4. Append chronological campaign update (IOCs in dossier only — no stub rules)
@@ -1137,6 +1153,13 @@ class IncrementalEnricher:
             else "_No net-new unique indicators in this update._"
         )
 
+        deferred_note = (
+            "\n\n### Candidate Techniques (not auto-merged — review required)\n"
+            + ", ".join(f"`{t}`" for t in deferred_techniques)
+            if deferred_techniques
+            else ""
+        )
+
         update_block = f"""
 
 ---
@@ -1148,7 +1171,7 @@ class IncrementalEnricher:
 > **Summary:** {item.title or "Incremental campaign intelligence"}
 
 ### Newly Added Campaign Indicators
-{table_text}
+{table_text}{deferred_note}
 
 ### Detection Notes
 _IOCs recorded in this dossier only. Behavioral Sigma under ``queries/{match.hunt_id}/`` is not auto-extended with incremental IOC stubs._
@@ -1161,11 +1184,17 @@ _IOCs recorded in this dossier only. Behavioral Sigma under ``queries/{match.hun
             hunt_path=hunt_path,
             new_indicators_count=total_new_indicators,
             new_rules_count=0,
-            added_techniques=added_techniques,
+            added_techniques=auto_techniques,
             rule_paths=[],
             details=(
                 f"Enriched {match.hunt_id} with {total_new_indicators} new indicator(s) "
-                f"and {len(added_techniques)} technique(s); no incremental rule stubs written."
+                f"and {len(auto_techniques)} technique(s)"
+                + (
+                    f" ({len(deferred_techniques)} candidate technique(s) deferred for review)"
+                    if deferred_techniques
+                    else ""
+                )
+                + "; no incremental rule stubs written."
             ),
             changed=True,
         )
