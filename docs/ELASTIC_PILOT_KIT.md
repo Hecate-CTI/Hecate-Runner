@@ -93,15 +93,21 @@ done
 ./Hecate-Runner/scripts/setup-services.sh --no-bas \
   --core ./Hecate-Core --workspace "$WS" --env-dir /etc/hecate --runtime-stage /tmp/hecate-stage
 
-# 5. Verify health and baseline config
+# 5. Bootstrap ATT&CK STIX data on a fresh operator/service HOME, then verify health
+HECATE_WORKSPACE="$WS" hecate-agent attack update
 systemctl is-active hecate-runner-daemon hecate-runner-maintenance hecate-slack-bot
 HECATE_WORKSPACE="$WS" hecate-runner doctor
 ```
 
 Before enabling live rule deployment for the single pilot hunt, confirm:
-- `audit-siem --target elastic_eql --live --no-reconcile` succeeds cleanly.
+- `audit-siem --target elastic_eql --live --no-reconcile` and `sync-queries` succeed cleanly using `writer` or `slack-readonly` (`reader` lacks Kibana `feature_siem.read` and receives `403`).
 - Live deploy of a `planning` / `parked` / `publish_check: block` hunt is refused (`DeployBlockedError`).
 - Target index `_field_caps` contains every field required by the pilot hunt rule.
+
+After `deploy-queries --live`, complete the post-deploy activation step explicitly:
+- `deploy-queries --live` creates Kibana rules **`enabled: false`** with `interval: 5m`, `from: now-6m`, and `actions: 0` (fail-closed default).
+- Enable the rule, set the agreed schedule/lookback, and attach alert actions (`action_type_id`, `group: "default"`, `frequency.notifyWhen` in the Kibana Detection Engine Rules API).
+- **Baseline license tier (`Elastic Basic`):** Kibana 8.17.4 Basic enables only **`.index`** and **`.server-log`** connectors. **`.slack`**, **`.slack_api`**, **`.webhook`**, **`.email`**, **`.jira`**, **`.teams`**, and **`.pagerduty`** require **Gold+**; **`.servicenow`** requires **Platinum**. Because the initial pilot target is **Elastic Basic**, route alert notifications through Hecate's Slack bot or signal polling rather than native Kibana rule actions (and keep `actions: 0` on Kibana rules unless a customer upgrades to Gold+).
 
 ---
 
@@ -112,10 +118,12 @@ observations, elapsed recovery time, and any undocumented step.
 
 | Drill | Procedure | Pass criteria | Observed / Recovery time |
 | --- | --- | --- | --- |
-| **1. Credential rotation** | Create replacement `reader` / `writer` keys → update `/etc/hecate/{reader,writer}.env` → restart affected unit(s) → run read probe & confirm scheduled rule still succeeds → revoke old keys | Zero downtime beyond restart; rule continues executing post-revocation; no duplicate alerts | `<TBD>` |
-| **2. Ingestion outage** | Pause log forwarding briefly (or query an empty approved window) → observe hunt sweep output & alert rule execution → restore forwarding | Reports honest `clean`/`0 matches` within tested scope (no false "compromise absent" claim); resumes matching after restore without duplicate alerts | `<TBD>` |
-| **3. Runtime upgrade** | Stage next pinned runtime with `prepare-service-runtime.sh` → run `sudo python3 scripts/update-service-runtime.py --runtime-stage <new-stage>` | Automatically skips absent `hecate-bas-broker`; all 3 core services return `active`; `release-manifest.json` reflects new SHAs; outbox canary passes | `<TBD>` |
-| **4. Rollback** | Repoint `/opt/hecate/runtime` symlink atomically to previous `/opt/hecate/releases/<prev>` (and restart 3 units), and test `hecate-runner undeploy-queries <HUNT-ID> --live` if a rule must be pulled | Previous release active within RTO; removed rule disappears cleanly from Kibana | `<TBD>` |
+| **1. Credential rotation** | Create replacement `reader` / `writer` keys → update `/etc/hecate/{reader,writer}.env` → restart affected unit(s) → run read probe & confirm scheduled rule still succeeds → revoke old keys | Zero downtime beyond restart; rule continues executing post-revocation; no duplicate alerts | `<TBD — needs admin basic-auth session>` |
+| **2. Ingestion outage** | Pause log forwarding briefly (or query an empty approved window) → observe hunt sweep output & alert rule execution → restore forwarding | Reports honest `clean`/`0 matches` within tested scope (no false "compromise absent" claim); resumes matching after restore without duplicate alerts | `Synthetic 8.17.4 (2026-12-27): PASS — 0 matches, 0 new alerts, 3/3 recovery alerts, 0 dupes` |
+| **3. Runtime upgrade** | Stage next pinned runtime with `prepare-service-runtime.sh` → run `sudo python3 scripts/update-service-runtime.py --runtime-stage <new-stage>` | Automatically skips absent `hecate-bas-broker`; all 3 core services return `active`; `release-manifest.json` reflects new SHAs; outbox canary passes | `<TBD — real VM rehearsal>` |
+| **4. Rollback** | Repoint `/opt/hecate/runtime` symlink atomically to previous `/opt/hecate/releases/<prev>` (and restart 3 units), and test `hecate-runner undeploy-queries <HUNT-ID> --live` if a rule must be pulled | Previous release active within RTO; removed rule disappears cleanly from Kibana | `Synthetic 8.17.4 (2026-12-27): PASS — undeploy-queries deleted 2/2 rules in 2.27s (GET 404); symlink rollback TBD on pilot VM` |
+
+*Synthetic 8.17.4 rehearsal note (2026-12-27, `H-0033` staged as `H-9933` in an isolated index):* fail-closed gate refused unreviewed deploy (`exit=1`, 0 rules); `source-review` + `deploy-queries --live` deployed 2 rules disabled; `_field_caps` (7/7), direct EQL (`proc` 2/2+0/4, `web` 2/2+0/3), scheduled alerts (4/4 pos, 0/7 neg, 0 dupes, lag 2.11–5.11s), Basic `.index` action connector delivery (2/2 signals + 2/2 action docs, lag 2.64–5.57s, 0/2 neg), and drift/restore/undeploy all passed. These synthetic results do **not** replace real tenant baselining or the admin-session role-key tests above.
 
 ---
 
