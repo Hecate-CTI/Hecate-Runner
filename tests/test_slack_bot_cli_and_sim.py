@@ -1,6 +1,8 @@
+import signal
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 from typer.testing import CliRunner
 
 from hecate_runner.cli import app
@@ -219,3 +221,40 @@ def test_cli_slack_bot_daemon_start(tmp_path: Path):
         assert res.exit_code == 0
         assert mock_start.called
         assert "Starting Hecate Interactive Slack Bot" in res.stdout
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_slack_bot_shutdown_exits_cleanly(tmp_path: Path, signum: signal.Signals):
+    previous = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+
+    def shutdown():
+        handler = signal.getsignal(signum)
+        assert callable(handler) and handler != previous[signum]
+        handler(signum, None)
+
+    with (
+        patch("hecate_runner.commands.slack._get_settings") as settings,
+        patch("hecate_runner.slack_bot.SlackBotService") as service,
+    ):
+        settings.return_value.hecate_workspace = tmp_path
+        service.return_value.start.side_effect = shutdown
+        res = runner.invoke(app, ["slack-bot"])
+
+    assert res.exit_code == 0, res.stdout
+    service.return_value.close.assert_called_once_with()
+    assert "Received shutdown signal" in res.stdout
+    assert "stopped with error" not in res.stdout
+    assert {sig: signal.getsignal(sig) for sig in previous} == previous
+
+
+def test_slack_bot_start_failure_is_an_error():
+    with (
+        patch("hecate_runner.commands.slack._get_settings"),
+        patch("hecate_runner.slack_bot.SlackBotService") as service,
+    ):
+        service.return_value.start.side_effect = RuntimeError("socket failed")
+        res = runner.invoke(app, ["slack-bot"])
+
+    assert res.exit_code == 1
+    assert "Slack Bot stopped with error" in res.stdout
+    assert "socket failed" in res.stdout

@@ -555,11 +555,18 @@ def slack_bot_cmd(
         service.close()
         raise typer.Exit(0)
 
-    signal.signal(signal.SIGINT, _sig_handler)
-    signal.signal(signal.SIGTERM, _sig_handler)
-
+    previous = {}
     try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            previous[sig] = signal.signal(sig, _sig_handler)
         service.start()
+    except typer.Exit:
+        # The signal handler requests a clean CLI exit after closing Socket Mode.
+        raise
     except Exception as exc:
         console.print(f"[red]Slack Bot stopped with error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
+    finally:
+        for sig, handler in previous.items():
+            if handler is not None:
+                signal.signal(sig, handler)
