@@ -39,6 +39,7 @@ def scheduler(settings, monkeypatch):
 
     monkeypatch.setattr(maintenance.subprocess, "Popen", spawn)
     monkeypatch.setattr(maintenance.os, "killpg", Mock())
+    monkeypatch.setattr(maintenance, "_job_has_due_work", lambda *_args: True)
     instance = MaintenanceScheduler(settings)
     yield instance, processes, clock
     instance.close()
@@ -166,6 +167,7 @@ def test_maintenance_once_reaps_finished_work_and_reports_failure(
     monkeypatch.setattr(maintenance.subprocess, "Popen", spawn)
     kill = Mock()
     monkeypatch.setattr(maintenance.os, "killpg", kill)
+    monkeypatch.setattr(maintenance, "_job_has_due_work", lambda *_args: True)
     result = CliRunner().invoke(cli.app, ["maintenance", "--once"])
     assert result.exit_code == returncode, result.output
     assert spawn.call_count == 1
@@ -201,6 +203,7 @@ maintenance.run_job = block
         "PYTHONPATH", os.pathsep.join(filter(None, [str(bootstrap), os.environ.get("PYTHONPATH")]))
     )
     monkeypatch.setenv("TEST_MARKER", str(marker))
+    monkeypatch.setattr(maintenance, "_job_has_due_work", lambda *_args: True)
     instance = MaintenanceScheduler(settings)
     try:
         instance.tick()
@@ -220,5 +223,40 @@ maintenance.run_job = block
             if status.exists():
                 assert status.read_text().split(")", 1)[1].split()[0] == "Z"
         assert json.loads((instance.root / "alerts.json").read_text())["status"] == "timed_out"
+    finally:
+        instance.close()
+
+
+def test_idle_outboxes_skip_spawning_worker_subprocesses(settings, monkeypatch):
+    import sqlite3
+
+    settings.github_publishing_enabled = True
+    settings.misp_publishing_enabled = True
+    settings.siem_drift_audit_interval_sec = 0
+    settings.maintenance_interval_sec = 60
+    spawn = Mock()
+    monkeypatch.setattr(maintenance.subprocess, "Popen", spawn)
+    instance = MaintenanceScheduler(settings)
+    try:
+        instance.tick()
+        assert spawn.call_count == 0
+        for job in ("github", "misp", "alerts"):
+            state = json.loads((instance.root / f"{job}.json").read_text())
+            assert state["status"] == "idle"
+            assert state["next_run"] > time.time()
+
+        # Creating a due row in alerts.db causes alerts to spawn on next tick.
+        alerts_db = settings.hecate_workspace / ".hecate/siem/drift_alerts.db"
+        alerts_db.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(alerts_db) as conn:
+            conn.execute("CREATE TABLE outbox (hunt TEXT, next_attempt REAL, lease_until REAL)")
+            conn.execute("INSERT INTO outbox VALUES ('H-1', 0, 0)")
+        (instance.root / "alerts.json").unlink()
+        proc = Mock(pid=12345)
+        proc.poll.return_value = 0
+        spawn.return_value = proc
+        instance.tick()
+        assert spawn.call_count == 1
+        assert spawn.call_args.args[0][-1] == "alerts"
     finally:
         instance.close()
