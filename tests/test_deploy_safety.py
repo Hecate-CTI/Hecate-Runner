@@ -413,3 +413,142 @@ def test_attestation_binds_release_query_set(tmp_path: Path) -> None:
     assert live_deploy_blockers(tmp_path, "H-0200")
     query.unlink()
     assert live_deploy_blockers(tmp_path, "H-0200")
+
+
+def test_source_review_edge_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hecate_runner.source_review import (
+        approve_source_review,
+        inspect_source_review,
+        source_review_blocker,
+        source_review_digest,
+    )
+
+    with pytest.raises(ValueError, match="Valid hunt frontmatter"):
+        source_review_digest("# no frontmatter\n")
+    assert (
+        source_review_blocker("# no frontmatter\n", {"source_claims_reviewed": True})
+        == "source claim review cannot be verified"
+    )
+    with pytest.raises(ValueError, match="Hunt not found"):
+        inspect_source_review(tmp_path, "H-9999")
+    with pytest.raises(ValueError, match="Reviewer is required"):
+        approve_source_review(tmp_path, "H-0200", digest="abc", reviewer="  ")
+    with pytest.raises(ValueError, match="Hunt not found"):
+        approve_source_review(tmp_path, "H-9999", digest="abc", reviewer="analyst")
+
+    ws = tmp_path / "ws"
+    _write_hunt(ws)
+    digest = inspect_source_review(ws, "H-0200")
+    monkeypatch.setattr("hecate_runner.slack_bot._update_frontmatter", lambda *_args: None)
+    with pytest.raises(ValueError, match="Valid hunt frontmatter"):
+        approve_source_review(ws, "H-0200", digest=digest, reviewer="analyst")
+
+
+def test_deploy_safety_malformed_yaml_tags_and_release_inventory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hecate_runner.deploy_safety import _tag_set, release_query_blockers
+
+    assert _tag_set({"tags": "Parked"}) == {"parked"}
+    assert _tag_set({"tags": 123}) == set()
+    assert any("invalid hunt id" in r for r in live_deploy_blockers(tmp_path, "../bad"))
+
+    ws = tmp_path / "ws"
+    hunt = _write_hunt(ws, status="testing")
+    bad_rule = ws / "queries" / "H-0200" / "broken.yml"
+    bad_rule.write_text("logsource: [unclosed\n", encoding="utf-8")
+    reasons = live_deploy_blockers(ws, "H-0200")
+    assert any("cannot verify telemetry" in r for r in reasons)
+    assert any("cannot verify validation status" in r for r in reasons)
+
+    bad_rule.write_text("- just\n- a\n- list\n", encoding="utf-8")
+    assert live_deploy_blockers(ws, "H-0200") == []
+    bad_rule.write_text(
+        "logsource:\n  category: process_creation\ndetection: not-a-dict\n", encoding="utf-8"
+    )
+    assert live_deploy_blockers(ws, "H-0200") == []
+
+    # Release tier requires active status and rejects nested dirs / unreadable files
+    hunt.write_text(
+        hunt.read_text().replace("status: testing", "status: testing\nrelease_tier: t1")
+    )
+    _attest(ws, "H-0200")
+    assert "release requires active status" in live_deploy_blockers(ws, "H-0200")
+
+    nested = ws / "queries" / "H-0200" / "subdir"
+    nested.mkdir()
+    assert release_query_blockers(ws, "H-0200", {"query_sha256": {"a": "b"}}) == [
+        "unexpected release query entry"
+    ]
+    nested.rmdir()
+    bad_rule.write_bytes(b"\xff\xfe")
+    assert release_query_blockers(ws, "H-0200", {"query_sha256": {"a": "b"}}) == [
+        "release query inventory unreadable"
+    ]
+
+    # OSError reading hunt file fails closed
+    monkeypatch.setattr(
+        "hecate_runner.deploy_safety.read_artifact",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("denied")),
+    )
+    assert any("could not read hunt file" in r for r in live_deploy_blockers(ws, "H-0200"))
+
+
+def test_backtest_blockers_age_and_verdict_edges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from hecate_runner.deploy_safety import backtest_blockers
+
+    naive_clean = SimpleNamespace(
+        executed_at="2026-12-27T00:00:00",
+        verdict="clean",
+        max_rule_daily_hit_rate=0,
+        max_daily_hits=5,
+        detail="",
+    )
+    monkeypatch.setattr("hecate_runner.backtest.load_backtest_report", lambda *_: naive_clean)
+    monkeypatch.setenv("HECATE_RUNNER_BACKTEST_MAX_AGE_DAYS", "not-an-int")
+    assert backtest_blockers(tmp_path, "H-0200") == []
+
+    bad_ts_inconclusive = SimpleNamespace(
+        executed_at="not-a-timestamp",
+        verdict="inconclusive",
+        max_rule_daily_hit_rate=0,
+        max_daily_hits=5,
+        detail="missing data",
+    )
+    monkeypatch.setattr(
+        "hecate_runner.backtest.load_backtest_report", lambda *_: bad_ts_inconclusive
+    )
+    assert backtest_blockers(tmp_path, "H-0200") == []
+    assert any(
+        "older than 7d" in r
+        for r in backtest_blockers(
+            tmp_path,
+            "H-0200",
+            settings=SimpleNamespace(require_backtest=True, backtest_max_age_days=7),
+        )
+    )
+
+    from datetime import UTC, datetime
+
+    fresh_inconclusive = SimpleNamespace(
+        executed_at=datetime.now(UTC).isoformat(),
+        verdict="inconclusive",
+        max_rule_daily_hit_rate=0,
+        max_daily_hits=5,
+        detail="empty index",
+    )
+    monkeypatch.setattr(
+        "hecate_runner.backtest.load_backtest_report", lambda *_: fresh_inconclusive
+    )
+    assert any(
+        "verdict is 'inconclusive'" in r
+        for r in backtest_blockers(
+            tmp_path,
+            "H-0200",
+            settings=SimpleNamespace(require_backtest=True, backtest_max_age_days=7),
+        )
+    )

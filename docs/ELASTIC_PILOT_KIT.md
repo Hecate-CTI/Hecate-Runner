@@ -60,9 +60,13 @@ Verified live permission matrix on Elastic/Kibana 8.17.4:
 | `POST /<index>/_eql/search` | `200` | `200` | `200` |
 | `GET /<index>/_field_caps` | `200` | `200` | `200` |
 | `POST /<index>/_bulk` (write) | **`403`** | **`403`** | **`403`** |
+| Unauthorized index isolation | **`404`** | **`404`** | **`404`** |
 | `GET /api/detection_engine/rules/_find` | **`403`** | `200` | `200` |
+| `GET /api/detection_engine/rules?rule_id=<id>` | **`403`** | `200` | `200` |
 | `POST / DELETE /api/detection_engine/rules` | **`403`** | `200` | **`403`** |
-| `POST /api/detection_engine/signals/search` | **`403`** | `200` | `200` |
+| `POST /api/detection_engine/signals/search` | **`403`** | `200` | `200`\* |
+
+\*Elasticsearch/Kibana 8.17.4 returns `404` (not `403`) on unauthorized indices to hide index names. During the `ae3630ce` key drill, `slack-ro` received HTTP `200` from `POST /api/detection_engine/signals/search` but returned empty hits (`[]`) for the `term` query on `rule_id` while the rule had fired; verify alert-read query scoping on the target tenant before relying on `slack-ro` for signal polling.
 
 Verify `reader.env`, `writer.env`, and `slack.env` use **distinct** `ELASTIC_API_KEY`
 values (the installer warns if `reader.env` and `writer.env` share a key).
@@ -118,7 +122,7 @@ observations, elapsed recovery time, and any undocumented step.
 
 | Drill | Procedure | Pass criteria | Observed / Recovery time |
 | --- | --- | --- | --- |
-| **1. Credential rotation** | Create replacement `reader` / `writer` keys → update `/etc/hecate/{reader,writer}.env` → restart affected unit(s) → run read probe & confirm scheduled rule still succeeds → revoke old keys | Zero downtime beyond restart; rule continues executing post-revocation; no duplicate alerts | `<TBD — needs admin basic-auth session>` |
+| **1. Credential rotation** | Create replacement `reader` / `writer` keys → update `/etc/hecate/{reader,writer}.env` → restart affected unit(s) → run read probe & confirm scheduled rule still succeeds → revoke old keys | Zero downtime beyond restart; rule continues executing post-revocation; no duplicate alerts | `Lab 8.17.4 (2026-12-27, ae3630ce): 4-key matrix PASS (mismatches=[], other_index=404); writer_v1 revoked (ES=401, Kibana=401); post-revoke run succeeded under writer_v2 (54ms index / 5ms search); cleanup 401/404, rule count 16→16. Note: slack_ro signals/search returned [] (raw receipt overall_pass=false); pilot tenant rotation TBD` |
 | **2. Ingestion outage** | Pause log forwarding briefly (or query an empty approved window) → observe hunt sweep output & alert rule execution → restore forwarding | Reports honest `clean`/`0 matches` within tested scope (no false "compromise absent" claim); resumes matching after restore without duplicate alerts | `Synthetic 8.17.4 (2026-12-27): PASS — 0 matches, 0 new alerts, 3/3 recovery alerts, 0 dupes` |
 | **3. Runtime upgrade** | Stage next pinned runtime with `prepare-service-runtime.sh` → run `sudo python3 scripts/update-service-runtime.py --runtime-stage <new-stage>` | Automatically skips absent `hecate-bas-broker`; all 3 core services return `active`; `release-manifest.json` reflects new SHAs; outbox canary passes | `<TBD — real VM rehearsal>` |
 | **4. Rollback** | Repoint `/opt/hecate/runtime` symlink atomically to previous `/opt/hecate/releases/<prev>` (and restart 3 units), and test `hecate-runner undeploy-queries <HUNT-ID> --live` if a rule must be pulled | Previous release active within RTO; removed rule disappears cleanly from Kibana | `Synthetic 8.17.4 (2026-12-27): PASS — undeploy-queries deleted 2/2 rules in 2.27s (GET 404); symlink rollback TBD on pilot VM` |
