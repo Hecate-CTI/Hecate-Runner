@@ -67,7 +67,8 @@ dedicated credential files in `/etc/hecate/` (permissions `0640`, owner
 
 * **`writer.env` (`hecate-writer`):**
   Publishing and maintenance permissions. Contains `SPLUNK_WRITE_TOKEN`, `SPLUNK_READ_TOKEN` (for SIEM audits), GitHub App private key paths, and MISP export keys.
-  - Enable autonomous SIEM drift reconciliation: `HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=true`.
+  - Keep `HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=false` during customer pilots and initial onboarding; enable `true` only after hunts are human-reviewed and promoted and drift handling is rehearsed.
+  - For **Elastic Basic** (baseline customer tier), Kibana enables only `.index` and `.server-log` connectors (`.slack`, `.webhook`, `.email`, `.jira`, `.teams`, and `.pagerduty` require Gold+; `.servicenow` requires Platinum). Route alerts through Hecate's Slack bot or signal polling instead of native Kibana actions.
   - Keep `TAVILY_API_KEY` here too when research-capable helpers may run under the writer role.
 
 * **`slack.env` (`hecate-slack`):**
@@ -129,6 +130,12 @@ sudo /opt/hecate/runtime/venv/bin/python scripts/update-service-runtime.py --run
 rm -rf /tmp/hecate-runtime-stage
 ```
 Snapshots of prior runtimes are saved in `/var/backups/hecate-service-isolation/`.
+
+### Fresh-Host ATT&CK STIX Bootstrap
+On a fresh operator or service `HOME` where the ATT&CK STIX cache does not exist yet, bootstrap it before running `hecate-runner doctor` (otherwise `doctor` exits `1`):
+```bash
+HECATE_WORKSPACE=/path/to/workspace hecate-agent attack update
+```
 
 ---
 
