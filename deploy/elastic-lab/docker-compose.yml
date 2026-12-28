@@ -9,6 +9,7 @@ services:
     restart: unless-stopped
     environment:
       - discovery.type=single-node
+      - readiness.port=9399
       - ELASTIC_PASSWORD=${ES_PASSWORD}
       - xpack.security.enabled=true
       - xpack.security.http.ssl.enabled=false
@@ -19,7 +20,8 @@ services:
     volumes:
       - es-data:/usr/share/elasticsearch/data
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf -u elastic:${ES_PASSWORD} http://127.0.0.1:9200/_cluster/health >/dev/null"]
+      # Check node readiness over the container network namespace. Keep 9399 unpublished.
+      test: ["CMD", "/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9399"]
       interval: 10s
       timeout: 5s
       retries: 30
