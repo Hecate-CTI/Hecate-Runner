@@ -1,0 +1,15 @@
+{
+  "engagement": "REPLACE_CASE_ID",
+  "authorization": "REPLACE_APPROVAL_REF",
+  "endpoint": "https://elastic.invalid:9200",
+  "from": "REPLACE_UTC_START",
+  "until": "REPLACE_UTC_EXPIRY",
+  "delay_minutes": 5,
+  "window_minutes": 60,
+  "hunts": {
+    "WIN-01": {
+      "index": "replace-exact-data-stream",
+      "host.id": ["REPLACE_HOST_ID"]
+    }
+  }
+}

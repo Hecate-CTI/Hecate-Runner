@@ -1,0 +1,123 @@
+{
+  "WIN-01": {
+    "index": "replace-exact-data-stream",
+    "host.id": [
+      "REPLACE_HOST_ID"
+    ]
+  },
+  "WIN-02": {
+    "index": "replace-exact-data-stream",
+    "host.id": [
+      "REPLACE_HOST_ID"
+    ]
+  },
+  "WIN-03": {
+    "index": "replace-exact-data-stream",
+    "host.id": [
+      "REPLACE_HOST_ID"
+    ]
+  },
+  "WIN-04": {
+    "index": "replace-exact-data-stream",
+    "host.id": [
+      "REPLACE_HOST_ID"
+    ]
+  },
+  "AD-01": {
+    "index": "replace-exact-data-stream",
+    "host.id": [
+      "REPLACE_HOST_ID"
+    ]
+  },
+  "AD-02": {
+    "index": "replace-exact-data-stream",
+    "host.id": [
+      "REPLACE_HOST_ID"
+    ],
+    "baseline": {
+      "sid": "REPLACE_APPROVED_SID",
+      "approved_ipv4": [
+        "REPLACE_APPROVED_IPV4"
+      ]
+    }
+  },
+  "AD-03": {
+    "index": "replace-exact-data-stream",
+    "host.id": [
+      "REPLACE_HOST_ID"
+    ]
+  },
+  "AD-04": {
+    "index": "replace-exact-data-stream",
+    "host.id": [
+      "REPLACE_HOST_ID"
+    ]
+  },
+  "M365-01": {
+    "index": "replace-exact-data-stream",
+    "organization.id": [
+      "REPLACE_TENANT_ID"
+    ]
+  },
+  "M365-02": {
+    "index": "replace-exact-data-stream",
+    "organization.id": [
+      "REPLACE_TENANT_ID"
+    ]
+  },
+  "M365-03": {
+    "index": "replace-exact-data-stream",
+    "organization.id": [
+      "REPLACE_TENANT_ID"
+    ]
+  },
+  "M365-04": {
+    "index": "replace-exact-data-stream",
+    "organization.id": [
+      "REPLACE_TENANT_ID"
+    ]
+  },
+  "CRED-01": {
+    "index": "replace-exact-data-stream",
+    "host.id": [
+      "REPLACE_HOST_ID"
+    ]
+  },
+  "CRED-02": {
+    "index": "replace-exact-data-stream",
+    "host.id": [
+      "REPLACE_HOST_ID"
+    ]
+  },
+  "CRED-03": {
+    "index": "replace-exact-data-stream",
+    "host.id": [
+      "REPLACE_HOST_ID"
+    ]
+  },
+  "CRED-04": {
+    "index": "replace-exact-data-stream",
+    "host.id": [
+      "REPLACE_HOST_ID"
+    ]
+  },
+  "RANS-01": {
+    "index": "replace-exact-data-stream",
+    "host.id": [
+      "REPLACE_HOST_ID"
+    ]
+  },
+  "RANS-02": {
+    "index": "replace-exact-data-stream",
+    "host.id": [
+      "REPLACE_HOST_ID",
+      "REPLACE_SECOND_HOST_ID"
+    ]
+  },
+  "RANS-03": {
+    "index": "replace-exact-data-stream",
+    "host.id": [
+      "REPLACE_HOST_ID"
+    ]
+  }
+}

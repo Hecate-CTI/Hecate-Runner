@@ -1,0 +1,10 @@
+sequence by host.id with maxspan=10m
+  [any where host.os.type:"windows" and winlog.provider_name:"Microsoft-Windows-Security-Auditing" and winlog.channel:"Security" and
+    event.code:"4624" and winlog.event_data.LogonType:"3" and
+    winlog.event_data.TargetUserSid regex~ "S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+" and
+    winlog.event_data.TargetLogonId regex~ "0x[1-9a-f][0-9a-f]*" and source.ip != null and
+    not cidrMatch(source.ip, "127.0.0.0/8", "::1/128", "0.0.0.0/32", "::/128")]
+    by winlog.event_data.TargetUserSid, winlog.event_data.TargetLogonId
+  [any where host.os.type:"windows" and winlog.provider_name:"Microsoft-Windows-Security-Auditing" and winlog.channel:"Security" and
+    event.code:"4697" and winlog.event_data.ServiceName != null and winlog.event_data.ServiceName != ""]
+    by winlog.event_data.SubjectUserSid, winlog.event_data.SubjectLogonId

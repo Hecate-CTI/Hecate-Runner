@@ -1,0 +1,3 @@
+sequence by organization.id, user.id with maxspan=30m
+  [any where organization.id != null and user.id != null and organization.id != "" and user.id != "" and event.outcome : "success" and event.dataset : "m365.directory" and event.action : "User registered security info" and m365.category : "UserManagement"]
+  [any where organization.id != null and user.id != null and organization.id != "" and user.id != "" and event.outcome : "success" and event.dataset : "m365.signin" and event.action : "SignIn" and m365.risk : ("medium", "high")]

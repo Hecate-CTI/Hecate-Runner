@@ -1,0 +1,1 @@
+any where host.os.type : "windows" and winlog.channel : "Microsoft-Windows-Windows Defender/Operational" and winlog.provider_name : "Microsoft-Windows-Windows Defender" and event.code in ("5001","5010","5012")

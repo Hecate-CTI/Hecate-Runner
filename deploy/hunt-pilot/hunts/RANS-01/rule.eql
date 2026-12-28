@@ -1,0 +1,4 @@
+any where host.os.type:"windows" and host.id != null and event.code:"13" and
+  winlog.provider_name:"Microsoft-Windows-Sysmon" and winlog.channel:"Microsoft-Windows-Sysmon/Operational" and
+  winlog.event_data.TargetObject regex~ "HKLM\\\\SYSTEM\\\\(CurrentControlSet|ControlSet[0-9]{3})\\\\Services\\\\(VSS|wbengine)\\\\Start" and
+  winlog.event_data.Details regex~ "DWORD \\(0x00000004\\)"

@@ -1,0 +1,1 @@
+process where event.type == "start" and host.os.type:"windows" and ((process.executable like~ ("*\\rundll32.exe", "*\\regsvr32.exe")) and process.command_line regex~ ".* (\\\"[A-Za-z]:\\\\Users\\\\[^\\\\\\\":]+\\\\(Downloads|AppData\\\\Local\\\\Temp)\\\\[^\\\":]+\\.dll\\\"|[A-Za-z]:\\\\Users\\\\[^\\\\\\\":]+\\\\(Downloads|AppData\\\\Local\\\\Temp)\\\\[^ \\\":]+\\.dll)((,| ).*)?")

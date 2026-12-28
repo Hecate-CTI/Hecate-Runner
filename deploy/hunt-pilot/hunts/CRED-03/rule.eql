@@ -1,0 +1,6 @@
+any where host.os.type : "windows" and
+  winlog.channel : "Security" and
+  winlog.provider_name : "Microsoft-Windows-Security-Auditing" and
+  event.code : "4657" and
+  winlog.event_data.ObjectName regex~ "\\\\REGISTRY\\\\(MACHINE|USER\\\\S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+)\\\\SOFTWARE\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run(Once)?" and
+  winlog.event_data.NewValue regex~ "(\\\"[A-Za-z]:\\\\Users\\\\[^\\\\\\\":]+\\\\(Downloads|AppData\\\\Local\\\\Temp)\\\\[^\\\":]+\\.exe\\\"|[A-Za-z]:\\\\Users\\\\[^ \\\\\\\":]+\\\\(Downloads|AppData\\\\Local\\\\Temp)\\\\[^ \\\":]+\\.exe)( .*)?"
