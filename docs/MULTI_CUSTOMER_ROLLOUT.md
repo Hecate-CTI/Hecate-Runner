@@ -13,6 +13,17 @@ planning or activation-gated drafts into customer SIEMs.
 | Workspace (`HECATE_WORKSPACE`) | **Per customer** | Own `knowledge/environment.md`, `.env`, hunts, queries, CTI queue |
 | SIEM / LLM / Slack credentials | **Per customer** (per role env) | Put isolated role secrets in `/etc/hecate/{reader,writer,slack}.env` (`0640`) |
 
+## Zero-AI on-premises deployment modes
+
+Customers do **not** need to run LLMs or send raw logs off-premises to use Hecate:
+
+| Mode | What runs on-prem | AI / LLM keys required? | Customer value |
+| --- | --- | :---: | --- |
+| **Option A — Hunt Pack Only** | Nothing persistent; load reviewed Sigma / native EQL rules and playbooks directly into the customer SIEM | **No** | Static, analyst-reviewed detection pack (`experimental` until baselined); zero new runtime surface |
+| **Option B — On-Prem Ops VM (no AI)** | `hecate-runner-maintenance` (plus optional `hecate-slack-bot`) against a pinned workspace; keep `hecate-runner-daemon` disabled, set `HECATE_RUNNER_RESEARCH_ENABLED=false`, omit all LLM/`TAVILY_API_KEY` tokens, and keep `HECATE_RUNNER_SIEM_DRIFT_AUTO_RECONCILE=false` during pilot | **No** | Automated drift audit (`audit-siem`), fail-closed deploy gates, replay/backtest checks, versioned hunt packs, and optional Slack workflows with zero raw-log egress and zero AI spend |
+
+Use Option A for customers who only want reviewed rule packs, and Option B for customers who want operational lifecycle management (auditing, gating, rollback, pack upgrades) without operating an autonomous AI intake daemon.
+
 ## Before rolling out to customers (required gates & boundaries)
 
 Verify these prerequisites before deploying Hecate onto any customer environment:

@@ -437,7 +437,8 @@ def _submission(reason: str | None) -> dict:
 
 def test_reject_submission_suppresses_and_refreshes_list(tmp_path: Path):
     path = _write_hunt(tmp_path, "H-0001")
-    _, app = _service(tmp_path)
+    service, app = _service(tmp_path)
+    service._run_hitl = lambda _label, work, *, report_error: work()  # type: ignore[method-assign]
     listener = _listener(
         app,
         {
@@ -466,7 +467,8 @@ def test_reject_submission_suppresses_and_refreshes_list(tmp_path: Path):
 
 def test_reject_submission_errors_keep_modal_open(tmp_path: Path):
     path = _write_hunt(tmp_path, "H-0001")
-    _, app = _service(tmp_path)
+    service, app = _service(tmp_path)
+    service._run_hitl = lambda _label, work, *, report_error: work()  # type: ignore[method-assign]
     listener = _listener(
         app,
         {

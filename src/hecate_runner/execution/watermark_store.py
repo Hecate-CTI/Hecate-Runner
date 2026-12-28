@@ -9,6 +9,7 @@ import contextlib
 import json
 import logging
 import sqlite3
+import threading
 import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -20,6 +21,8 @@ from typing import Any
 from hecate_agent.core.sqlite_utils import connect_sqlite
 
 log = logging.getLogger(__name__)
+_INIT_LOCK = threading.Lock()
+_INITIALIZED_DBS: set[Path] = set()
 
 
 @dataclass
@@ -82,6 +85,10 @@ class WatermarkStore:
             conn.close()
 
     def _init_db(self) -> None:
+        resolved = self.db_path.resolve()
+        with _INIT_LOCK:
+            if resolved in _INITIALIZED_DBS and self.db_path.exists():
+                return
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.execute(
@@ -203,6 +210,28 @@ class WatermarkStore:
             for col, col_def in (("composite_queries_json", "TEXT DEFAULT '[]'"),):
                 with contextlib.suppress(sqlite3.OperationalError):
                     conn.execute(f"ALTER TABLE hunt_staged_sweeps ADD COLUMN {col} {col_def}")
+        with _INIT_LOCK:
+            _INITIALIZED_DBS.add(resolved)
+
+    def get_watermarks_map(self) -> dict[str, HuntExecutionWatermark]:
+        with self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("SELECT * FROM hunt_execution_watermarks").fetchall()
+            return {
+                str(row["hunt_id"]).upper(): HuntExecutionWatermark(
+                    hunt_id=row["hunt_id"],
+                    target_siem=row["target_siem"],
+                    query_file=row["query_file"],
+                    last_executed_at=row["last_executed_at"],
+                    last_window_start=row["last_window_start"],
+                    last_window_end=row["last_window_end"],
+                    run_count=row["run_count"],
+                    last_outcome=row["last_outcome"],
+                    last_matched_count=row["last_matched_count"],
+                    updated_at=row["updated_at"],
+                )
+                for row in rows
+            }
 
     def get_watermark(self, hunt_id: str) -> HuntExecutionWatermark | None:
         with self._connect() as conn:

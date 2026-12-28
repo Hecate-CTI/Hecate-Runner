@@ -299,14 +299,26 @@ def _finalize_approved_body(
     return content
 
 
+_PENDING_HUNT_FM_CACHE: dict[str, tuple[int, int, dict[str, Any]]] = {}
+
+
 def list_pending_hunts(workspace: Path) -> list[dict[str, Any]]:
     """Hunts whose frontmatter status is `planning`, oldest ID first."""
     from hecate_runner.lifecycle import parse_hunt_frontmatter
 
     pending = []
+    live_keys: set[str] = set()
     for path in sorted(workspace_path(workspace, "hunts").glob("**/H-*.md")):
         try:
-            fm, _, _ = parse_hunt_frontmatter(read_artifact(path, workspace))
+            stat = path.stat()
+            cache_key = str(path.resolve())
+            live_keys.add(cache_key)
+            cached = _PENDING_HUNT_FM_CACHE.get(cache_key)
+            if cached is not None and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+                fm = cached[2]
+            else:
+                fm, _, _ = parse_hunt_frontmatter(read_artifact(path, workspace))
+                _PENDING_HUNT_FM_CACHE[cache_key] = (stat.st_mtime_ns, stat.st_size, fm)
         except (OSError, ValueError) as exc:
             log.warning("Could not read hunt %s: %s", path, exc)
             continue
@@ -326,6 +338,11 @@ def list_pending_hunts(workspace: Path) -> list[dict[str, Any]]:
                 **{key: value for key, value in fm.items() if key.startswith("lab_probe")},
             }
         )
+    ws_prefix = str(workspace.resolve())
+    for stale in [
+        k for k in _PENDING_HUNT_FM_CACHE if k.startswith(ws_prefix) and k not in live_keys
+    ]:
+        _PENDING_HUNT_FM_CACHE.pop(stale, None)
     return pending
 
 
@@ -1217,7 +1234,13 @@ class SlackBotService:
                     report_error=lambda msg: _post_review_result(client, metadata, msg),
                 )
             else:
-                _post_review_result(client, metadata, notice)
+                self._run_hitl(
+                    f"approve notice {hunt_id}",
+                    lambda: _post_review_result(client, metadata, notice),
+                    report_error=lambda msg: log.warning(
+                        "Failed posting approval notice for %s: %s", hunt_id, msg
+                    ),
+                )
 
         def _post_review_result(client: Any, metadata: dict[str, Any], notice: str) -> None:
             if response_url := metadata.get("response_url"):
@@ -1327,13 +1350,21 @@ class SlackBotService:
 
             response_url = metadata.get("response_url")
             if response_url:
-                from slack_sdk.webhook import WebhookClient
+                reject_notice = _review_notice(res, str(user.get("id", "")))
 
-                WebhookClient(response_url).send(
-                    replace_original=True,
-                    attachments=pending_review_attachments(
-                        self.settings,
-                        notice=_review_notice(res, str(user.get("id", ""))),
+                def _send_reject_update() -> None:
+                    from slack_sdk.webhook import WebhookClient
+
+                    WebhookClient(response_url).send(
+                        replace_original=True,
+                        attachments=pending_review_attachments(self.settings, notice=reject_notice),
+                    )
+
+                self._run_hitl(
+                    f"reject notice {hunt_id}",
+                    _send_reject_update,
+                    report_error=lambda msg: log.warning(
+                        "Failed posting rejection notice for %s: %s", hunt_id, msg
                     ),
                 )
 

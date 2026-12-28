@@ -137,20 +137,43 @@ def restore(queue_dir: Path, item: ParkedItem) -> Path:
     return next_file
 
 
+def _approx_parked_time(path: Path) -> datetime | None:
+    """Parse UTC timestamp from ``YYYYMMDDTHHMMSSZ-<hash>.json`` without reading the file."""
+    stem_prefix = path.stem.split("-", 1)[0]
+    if len(stem_prefix) == 16 and stem_prefix.endswith("Z"):
+        try:
+            return datetime.strptime(stem_prefix, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+        except ValueError:
+            pass
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
+    except OSError:
+        return None
+
+
 def prune_parked(queue_dir: Path, max_age_days: int) -> int:
-    """Delete parked items older than max_age_days."""
+    """Delete parked items older than max_age_days without parsing fresh payloads."""
     if max_age_days <= 0:
+        return 0
+    target = parked_dir(queue_dir)
+    if not target.is_dir():
         return 0
     now = datetime.now(UTC)
     count = 0
-    for item in list_parked(queue_dir):
+    for path in sorted(target.glob("*.json")):
         try:
+            approx = _approx_parked_time(path)
+            if approx is not None and (now - approx).days <= max_age_days:
+                continue
+            item = _read(path)
+            if item is None:
+                continue
             item_time = datetime.fromisoformat(item.parked_at)
-            if (now - item_time).days > max_age_days and item.path and item.path.exists():
-                item.path.unlink()
+            if (now - item_time).days > max_age_days and path.exists():
+                path.unlink()
                 count += 1
         except Exception as e:
-            log.warning(f"Failed to check/prune parked item {item.park_id}: {e}")
+            log.warning(f"Failed to check/prune parked item {path.stem}: {e}")
     if count > 0:
         log.info(f"Pruned {count} parked items older than {max_age_days} days.")
     return count

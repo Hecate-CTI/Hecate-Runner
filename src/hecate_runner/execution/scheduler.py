@@ -154,6 +154,7 @@ class HuntExecutionScheduler:
         active_hunts = []
         target = self.provider.name.lower()
         allowed_exts = DIALECT_EXTENSIONS.get(target, (".spl", ".kql", ".eql", ".cql"))
+        watermarks = self.store.get_watermarks_map()
         live_keys: set[str] = set()
 
         for hunt_file in sorted(hunts_dir.glob("**/*.md")):
@@ -186,7 +187,7 @@ class HuntExecutionScheduler:
                     for ext in allowed_exts:
                         query_files.extend(sorted(query_dir.glob(f"*{ext}")))
 
-                watermark = self.store.get_watermark(hunt_id)
+                watermark = watermarks.get(hunt_id)
                 active_hunts.append(
                     {
                         "hunt_id": hunt_id,

@@ -167,13 +167,58 @@ def audit_workspace_queries(
     prior_watermarks: dict[str, Any] = dict(prior_state.get("hunt_watermarks") or {})
     prior_hunts: dict[str, Any] = dict(prior_state.get("hunts") or {})
 
+    import threading
     from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    from hecate_agent.api import get_query_deployer
+
+    from hecate_runner.deploy_safety import load_verified_environment_fields
+    from hecate_runner.lifecycle import (
+        build_hunt_path_index,
+    )
+    from hecate_runner.lifecycle import (
+        get_hunt_lifecycle as _default_get_hunt_lifecycle,
+    )
+    from hecate_runner.siem_deployment import _load_workspace_dotenv
+
+    _load_workspace_dotenv(workspace)
+    hunt_path_index = build_hunt_path_index(workspace)
+    cached_env_fields = load_verified_environment_fields(workspace)
+
+    worker_local = threading.local()
+    worker_deployers: list[Any] = []
+    deployers_lock = threading.Lock()
+
+    def _get_worker_deployer() -> Any:
+        dep = getattr(worker_local, "deployer", None)
+        if dep is None:
+            dep = get_query_deployer()
+            worker_local.deployer = dep
+            with deployers_lock:
+                worker_deployers.append(dep)
+        return dep
 
     def _sync_one(
         h_dir: Path,
     ) -> tuple[str, dict[str, Any], list[dict[str, Any]], bool, int]:
         hunt_id = h_dir.name
-        lifecycle = get_hunt_lifecycle(workspace, hunt_id)
+        indexed_path = hunt_path_index.get(hunt_id.upper())
+        if get_hunt_lifecycle is not _default_get_hunt_lifecycle:
+            lifecycle = get_hunt_lifecycle(workspace, hunt_id)
+        elif indexed_path is None:
+            lifecycle = {
+                "hunt_id": hunt_id,
+                "found": False,
+                "status": "planning",
+                "raw_status": "planning",
+                "is_active": True,
+                "is_testing": False,
+                "is_deprecated": False,
+                "is_retired": False,
+                "path": None,
+            }
+        else:
+            lifecycle = get_hunt_lifecycle(workspace, hunt_id, hunt_path=indexed_path)
         mtime_ns = _hunt_query_mtime_ns(h_dir)
         prior_wm = prior_watermarks.get(hunt_id) or {}
         prior_results = prior_hunts.get(hunt_id) or []
@@ -186,16 +231,31 @@ def audit_workspace_queries(
             and not lifecycle.get("is_retired", False)
         ):
             return hunt_id, lifecycle, list(prior_results), True, mtime_ns
-        results = sync_queries_for_hunt(workspace, hunt_id, dry_run=dry_run, target=target)
+        results = sync_queries_for_hunt(
+            workspace,
+            hunt_id,
+            dry_run=dry_run,
+            target=target,
+            deployer=_get_worker_deployer(),
+            skip_dotenv=True,
+        )
         return hunt_id, lifecycle, results or [], False, mtime_ns
 
     # Bound parallelism: remote SIEM APIs rate-limit; keep order stable via hunt_id sort.
     max_workers = min(4, max(1, len(hunt_dirs)))
     synced: list[tuple[str, dict[str, Any], list[dict[str, Any]], bool, int]] = []
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = [pool.submit(_sync_one, h_dir) for h_dir in hunt_dirs]
-        for fut in as_completed(futures):
-            synced.append(fut.result())
+    try:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = [pool.submit(_sync_one, h_dir) for h_dir in hunt_dirs]
+            for fut in as_completed(futures):
+                synced.append(fut.result())
+    finally:
+        for dep in worker_deployers:
+            try:
+                if hasattr(dep, "close"):
+                    dep.close()
+            except Exception:
+                pass
     synced.sort(key=lambda item: item[0])
 
     for hunt_id, lifecycle, results, reused, mtime_ns in synced:
@@ -214,7 +274,14 @@ def audit_workspace_queries(
         hunt_decommissioned: list[dict[str, Any]] = []
         hunt_pending: list[dict[str, Any]] = []
         hunt_not_deployed: list[dict[str, Any]] = []
-        deploy_blockers = live_deploy_blockers(workspace, hunt_id) if lifecycle.get("found") else []
+        indexed_path = hunt_path_index.get(hunt_id.upper())
+        deploy_blockers = (
+            live_deploy_blockers(
+                workspace, hunt_id, hunt_path=indexed_path, env_fields=cached_env_fields
+            )
+            if lifecycle.get("found")
+            else []
+        )
 
         for r in results:
             status = r.get("status")
@@ -439,6 +506,7 @@ def reconcile_all_drifted_queries(
     target: str | None = None,
     dry_run: bool = True,
     actor: str = "cli",
+    audit: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Audit the workspace and automatically reconcile all detected query drift and missing rules.
 
@@ -447,11 +515,13 @@ def reconcile_all_drifted_queries(
         target: Optional platform filter.
         dry_run: When True, simulates the reconciliation.
         actor: Actor initiating the reconciliation ('cli', 'daemon', 'slack:<user>').
+        audit: Optional precomputed ``audit_workspace_queries`` report to avoid a duplicate sweep.
 
     Returns:
         Aggregated reconciliation summary.
     """
-    audit = audit_workspace_queries(workspace, target=target, dry_run=dry_run, trigger=actor)
+    if audit is None:
+        audit = audit_workspace_queries(workspace, target=target, dry_run=dry_run, trigger=actor)
     hunts_to_reconcile = set(audit.get("drifted_by_hunt", {}).keys()) | set(
         audit.get("missing_by_hunt", {}).keys()
     )

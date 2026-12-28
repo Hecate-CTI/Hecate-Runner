@@ -207,15 +207,22 @@ def daemon(
         console.print(f"[bold red]Invalid --max-cycles:[/bold red] {max_cycles!r} (must be >= 0).")
         raise typer.Exit(code=1)
     stop_event = threading.Event()
+    sweep_wake = threading.Semaphore(0)
+    replay_wake = threading.Semaphore(0)
     sweep_interval_sec = float(settings.auto_hunt_sweep_interval_sec)
     replay_interval_sec = float(settings.purple_team_continuous_replay_interval_sec)
+
+    def _request_stop() -> None:
+        stop_event.set()
+        sweep_wake.release()
+        replay_wake.release()
 
     def _sig_handler(signum: int, frame: Any) -> None:
         signame = signal.Signals(signum).name
         console.print(
             f"\n[bold yellow]Daemon received {signame}. Initiating graceful shutdown...[/bold yellow]"
         )
-        stop_event.set()
+        _request_stop()
 
     signal.signal(signal.SIGINT, _sig_handler)
     signal.signal(signal.SIGTERM, _sig_handler)
@@ -270,9 +277,7 @@ def daemon(
             finally:
                 sweep_ready.set()
             while not stop_event.is_set():
-                sleep_until = time.time() + sweep_interval_sec
-                while time.time() < sleep_until and not stop_event.is_set():
-                    time.sleep(min(0.05, max(0.005, sleep_until - time.time())))
+                sweep_wake.acquire(timeout=sweep_interval_sec)
                 if not stop_event.is_set():
                     _execute_sweep_job(settings, console)
 
@@ -296,9 +301,7 @@ def daemon(
             finally:
                 replay_ready.set()
             while not stop_event.is_set():
-                sleep_until = time.time() + replay_interval_sec
-                while time.time() < sleep_until and not stop_event.is_set():
-                    time.sleep(min(0.05, max(0.005, sleep_until - time.time())))
+                replay_wake.acquire(timeout=replay_interval_sec)
                 if not stop_event.is_set():
                     _execute_replay_job(settings, console)
 
@@ -437,7 +440,7 @@ def daemon(
         console.print(f"[bold red]Fatal daemon exception:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
     finally:
-        stop_event.set()
+        _request_stop()
         for t in worker_threads:
             with contextlib.suppress(Exception):
                 t.join(timeout=2.0)

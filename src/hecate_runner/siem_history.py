@@ -191,6 +191,7 @@ def init_drift_db(workspace: Path) -> sqlite3.Connection:
             CREATE INDEX IF NOT EXISTS idx_drift_events_type ON drift_events(event_type);
             CREATE INDEX IF NOT EXISTS idx_audit_sweeps_timestamp ON audit_sweeps(timestamp);
             CREATE INDEX IF NOT EXISTS idx_query_versions_lookup ON query_versions(hunt_id, target, file_name);
+            CREATE INDEX IF NOT EXISTS idx_query_versions_covering ON query_versions(hunt_id, target, file_name, version DESC, status);
 
             CREATE TABLE IF NOT EXISTS detection_validations (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -285,17 +286,10 @@ def record_audit_sweep(
             )
             sweep_id = cur.lastrowid or 0
 
-            drifted_by_hunt = report.get("drifted_by_hunt", {})
-            for hunt_id, items in drifted_by_hunt.items():
+            event_rows: list[tuple[Any, ...]] = []
+            for hunt_id, items in report.get("drifted_by_hunt", {}).items():
                 for item in items:
-                    conn.execute(
-                        """
-                        INSERT INTO drift_events (
-                            sweep_id, timestamp, hunt_id, target, file_name,
-                            remote_id, event_type, previous_status, new_status,
-                            local_query, remote_query, drift_diff, detail, actor
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
+                    event_rows.append(
                         (
                             sweep_id,
                             now_iso,
@@ -311,20 +305,11 @@ def record_audit_sweep(
                             item.get("drift_diff"),
                             item.get("detail"),
                             trigger,
-                        ),
+                        )
                     )
-
-            missing_by_hunt = report.get("missing_by_hunt", {})
-            for hunt_id, items in missing_by_hunt.items():
+            for hunt_id, items in report.get("missing_by_hunt", {}).items():
                 for item in items:
-                    conn.execute(
-                        """
-                        INSERT INTO drift_events (
-                            sweep_id, timestamp, hunt_id, target, file_name,
-                            remote_id, event_type, previous_status, new_status,
-                            local_query, remote_query, drift_diff, detail, actor
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
+                    event_rows.append(
                         (
                             sweep_id,
                             now_iso,
@@ -340,20 +325,11 @@ def record_audit_sweep(
                             None,
                             item.get("detail"),
                             trigger,
-                        ),
+                        )
                     )
-
-            pending_by_hunt = report.get("pending_decommission_by_hunt", {})
-            for hunt_id, items in pending_by_hunt.items():
+            for hunt_id, items in report.get("pending_decommission_by_hunt", {}).items():
                 for item in items:
-                    conn.execute(
-                        """
-                        INSERT INTO drift_events (
-                            sweep_id, timestamp, hunt_id, target, file_name,
-                            remote_id, event_type, previous_status, new_status,
-                            local_query, remote_query, drift_diff, detail, actor
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
+                    event_rows.append(
                         (
                             sweep_id,
                             now_iso,
@@ -369,9 +345,38 @@ def record_audit_sweep(
                             item.get("drift_diff"),
                             item.get("detail", "Hunt retired but rule active on SIEM"),
                             trigger,
-                        ),
+                        )
                     )
+            if event_rows:
+                conn.executemany(
+                    """
+                    INSERT INTO drift_events (
+                        sweep_id, timestamp, hunt_id, target, file_name,
+                        remote_id, event_type, previous_status, new_status,
+                        local_query, remote_query, drift_diff, detail, actor
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    event_rows,
+                )
         return sweep_id
+    finally:
+        conn.close()
+
+
+def prune_drift_history(workspace: Path, *, retention_days: int = 90) -> int:
+    """Delete audit_sweeps and drift_events older than retention_days."""
+    if retention_days <= 0 or not get_drift_db_path(workspace).exists():
+        return 0
+    cutoff = (datetime.now(UTC) - timedelta(days=retention_days)).isoformat()
+    conn = init_drift_db(workspace)
+    try:
+        with conn:
+            events_cur = conn.execute("DELETE FROM drift_events WHERE timestamp < ?", (cutoff,))
+            sweeps_cur = conn.execute("DELETE FROM audit_sweeps WHERE timestamp < ?", (cutoff,))
+            return int((events_cur.rowcount or 0) + (sweeps_cur.rowcount or 0))
+    except sqlite3.Error as exc:
+        log.debug("Could not prune drift history: %s", exc)
+        return 0
     finally:
         conn.close()
 

@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -14,6 +15,7 @@ from dataclasses import dataclass
 from typing import IO, Any
 
 from hecate_agent.core.atomic_write import atomic_write_text
+from hecate_agent.core.sqlite_utils import connect_sqlite_ro
 
 from hecate_runner.config import Settings
 from hecate_runner.log_rotation import rotate_log_if_needed
@@ -48,8 +50,14 @@ def run_job(settings: Settings, job: str) -> None:
             report.get("drifted_count") or report.get("missing_count")
         ):
             reconcile_all_drifted_queries(
-                settings.hecate_workspace, dry_run=False, actor="maintenance"
+                settings.hecate_workspace,
+                dry_run=False,
+                actor="maintenance",
+                audit=report,
             )
+        from hecate_runner.siem_history import prune_drift_history
+
+        prune_drift_history(settings.hecate_workspace, retention_days=90)
 
         if report.get("drifted_count"):
             try:
@@ -87,6 +95,47 @@ def run_job(settings: Settings, job: str) -> None:
         deliver_drift_alerts(settings, notify_siem_drift, max_items=5)
     else:
         raise ValueError(f"Unknown maintenance job: {job}")
+
+
+def _job_has_due_work(settings: Settings, job: str) -> bool:
+    """Cheap read-only SQLite check to skip spawning cold worker interpreters when idle.
+
+    Returns True on any unexpected error so the real worker handles migrations or reporting.
+    """
+    now = time.time()
+    ws = settings.hecate_workspace
+    if job == "github":
+        db_path = ws / ".hecate/publisher/promotion-outbox.sqlite3"
+        if not db_path.exists():
+            return False
+        query = (
+            "SELECT 1 FROM promotions "
+            "WHERE (status IN ('queued','retry') AND next_attempt <= ?) "
+            "OR status = 'publishing' LIMIT 1"
+        )
+        params: tuple[Any, ...] = (now,)
+    elif job == "misp":
+        db_path = ws / ".hecate/misp/outbox.sqlite3"
+        if not db_path.exists():
+            return False
+        query = "SELECT 1 FROM exports WHERE status != 'confirmed' AND next_attempt <= ? LIMIT 1"
+        params = (now,)
+    elif job == "alerts":
+        db_path = ws / ".hecate/siem/drift_alerts.db"
+        if not db_path.exists():
+            return False
+        query = "SELECT 1 FROM outbox WHERE next_attempt <= ? AND lease_until <= ? LIMIT 1"
+        params = (now, now)
+    else:
+        return True
+    try:
+        conn = connect_sqlite_ro(db_path)
+        try:
+            return conn.execute(query, params).fetchone() is not None
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error):
+        return True
 
 
 def _worker_env(settings: Settings) -> dict[str, str]:
@@ -213,6 +262,23 @@ class MaintenanceScheduler:
             try:
                 state = self._state(job)
                 if state.get("next_run", 0) > time.time():
+                    lock.close()
+                    continue
+                if not _job_has_due_work(self.settings, job):
+                    now = time.time()
+                    atomic_write_text(
+                        self.root / f"{job}.json",
+                        json.dumps(
+                            {
+                                "status": "idle",
+                                "returncode": 0,
+                                "failures": state.get("failures", 0),
+                                "finished_at": now,
+                                "next_run": now + interval,
+                                "duration_ms": 0,
+                            }
+                        ),
+                    )
                     lock.close()
                     continue
                 self.settings.log_dir.mkdir(parents=True, exist_ok=True)

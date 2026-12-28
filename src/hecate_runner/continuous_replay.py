@@ -119,7 +119,13 @@ def evaluate_hunt_replay(
                 else:
                     positive = _events(case.get("positive"), product, category)
                     benign = _events(case.get("benign"), product, category)
-                    if any(event in benign for event in positive):
+                    benign_keys = {
+                        json.dumps(event, sort_keys=True, separators=(",", ":")) for event in benign
+                    }
+                    if any(
+                        json.dumps(event, sort_keys=True, separators=(",", ":")) in benign_keys
+                        for event in positive
+                    ):
                         raise ValueError("Positive and benign cases overlap")
                     score = SigmaEvaluator.evaluate_rule(raw, positive, benign)
                     row.update(
@@ -221,7 +227,8 @@ def run_sweep(settings: Any) -> list[dict[str, Any]]:
             report_path.parent.mkdir(parents=True, exist_ok=True)
             serialized = json.dumps(result, indent=2, sort_keys=True)
             previous = read_artifact(report_path, workspace) if report_path.exists() else ""
-            write_artifact(report_path, serialized, workspace)
+            if previous != serialized:
+                write_artifact(report_path, serialized, workspace)
             if (
                 previous != serialized
                 and (result["failed_rules"] or result["error_rules"])

@@ -134,18 +134,41 @@ def parse_hunt_frontmatter(content: str) -> tuple[dict[str, Any], str, str]:
     return data, raw_yaml, body
 
 
-def get_hunt_lifecycle(workspace: Path, hunt_id: str) -> dict[str, Any]:
+def build_hunt_path_index(workspace: Path) -> dict[str, Path]:
+    """Walk ``workspace/hunts`` once and map normalized hunt IDs to safe paths."""
+    hunts_dir = workspace_path(workspace, "hunts")
+    if not hunts_dir.exists() or hunts_dir.is_symlink() or not hunts_dir.is_dir():
+        return {}
+    root_resolved = workspace.resolve()
+    index: dict[str, Path] = {}
+    for match in sorted(hunts_dir.glob("**/*.md")):
+        if match.is_symlink() or not match.is_file():
+            continue
+        try:
+            norm_id = normalize_hunt_id(match.stem)
+            if norm_id in index:
+                continue
+            index[norm_id] = workspace_path(workspace, match.relative_to(root_resolved).as_posix())
+        except ValueError:
+            continue
+    return index
+
+
+def get_hunt_lifecycle(
+    workspace: Path, hunt_id: str, *, hunt_path: Path | None = None
+) -> dict[str, Any]:
     """Retrieve full lifecycle metadata and provenance for a hunt.
 
     Args:
         workspace: Path to the root Hecate workspace.
         hunt_id: Target hunt identifier (e.g. 'H-0007').
+        hunt_path: Optional pre-resolved hunt markdown path from ``build_hunt_path_index``.
 
     Returns:
         Dictionary containing normalized status, provenance timestamps, and sign-offs.
     """
-    hunt_path = find_hunt_path(workspace, hunt_id)
-    if not hunt_path:
+    resolved_path = hunt_path if hunt_path is not None else find_hunt_path(workspace, hunt_id)
+    if not resolved_path:
         return {
             "hunt_id": hunt_id,
             "found": False,
@@ -158,7 +181,7 @@ def get_hunt_lifecycle(workspace: Path, hunt_id: str) -> dict[str, Any]:
             "path": None,
         }
 
-    content = read_artifact(hunt_path, workspace)
+    content = read_artifact(resolved_path, workspace)
     fm, _, _ = parse_hunt_frontmatter(content)
 
     raw_status = str(fm.get("status") or "planning")
