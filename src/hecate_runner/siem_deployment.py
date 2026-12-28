@@ -46,9 +46,11 @@ def load_hunt_queries(
     dry_run: bool,
     target: str | None,
     role: str,
+    skip_dotenv: bool = False,
 ) -> list[QuerySnapshot]:
     """Resolve safe query files for ``hunt_id``, skipping unconfigured live wildcard targets."""
-    _load_workspace_dotenv(workspace)
+    if not skip_dotenv:
+        _load_workspace_dotenv(workspace)
     query_dir = query_directory(Path(workspace), hunt_id)
 
     if not query_dir.exists() or query_dir.is_symlink() or not query_dir.is_dir():
@@ -202,19 +204,22 @@ def sync_queries_for_hunt(
     hunt_id: str,
     dry_run: bool = True,
     target: str | None = None,
+    *,
+    deployer: Any | None = None,
+    skip_dotenv: bool = False,
 ) -> list[dict[str, Any]]:
     """Verify synchronization and detect drift for hunt queries against target SIEM/EDR."""
-    entries = load_hunt_queries(workspace, hunt_id, dry_run=dry_run, target=target, role="read")
+    entries = load_hunt_queries(
+        workspace, hunt_id, dry_run=dry_run, target=target, role="read", skip_dotenv=skip_dotenv
+    )
     if not entries:
         return []
 
-    from hecate_agent.api import get_query_deployer
-
-    results: list[dict[str, Any]] = []
-    with get_query_deployer() as deployer:
+    def _run_with(active_deployer: Any) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
         for query in entries:
-            res = sync_query_snapshot(query, hunt_id, dry_run=dry_run, deployer=deployer)
-            results.append(
+            res = sync_query_snapshot(query, hunt_id, dry_run=dry_run, deployer=active_deployer)
+            out.append(
                 {
                     **_query_result(query, res),
                     "local_query": res.get("local_query", ""),
@@ -222,8 +227,15 @@ def sync_queries_for_hunt(
                     "drift_diff": res.get("drift_diff"),
                 }
             )
+        return out
 
-    return results
+    if deployer is not None:
+        return _run_with(deployer)
+
+    from hecate_agent.api import get_query_deployer
+
+    with get_query_deployer() as owned_deployer:
+        return _run_with(owned_deployer)
 
 
 def deploy_query_snapshot(

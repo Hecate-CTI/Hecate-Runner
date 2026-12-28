@@ -1291,12 +1291,13 @@ def build_reject_hunt_modal(hunt_id: str, private_metadata: str) -> dict[str, An
 
 def build_runner_status_card(settings: Settings) -> list[dict[str, Any]]:
     """Build an operational status card for /hecate status."""
-    from hecate_runner.parked_store import list_parked
+    from hecate_runner.parked_store import parked_dir
     from hecate_runner.siem_history import load_drift_state
     from hecate_runner.state import OrchestratorState
 
     state, quota_issue = OrchestratorState.load_or_explain(settings.state_file)
-    parked_count = len(list_parked(settings.cti_queue_dir_resolved))
+    p_dir = parked_dir(settings.cti_queue_dir_resolved)
+    parked_count = sum(1 for _ in p_dir.glob("*.json")) if p_dir.is_dir() else 0
 
     hunts_dir = settings.hecate_workspace / "hunts"
     hunt_files = sorted(hunts_dir.glob("**/*.md")) if hunts_dir.exists() else []
@@ -1306,10 +1307,18 @@ def build_runner_status_card(settings: Settings) -> list[dict[str, Any]]:
     active_count = 0
     for hf in hunt_files:
         try:
-            txt = hf.read_text(encoding="utf-8")
-            if "status: planning" in txt:
+            with hf.open("r", encoding="utf-8") as fh:
+                head = fh.read(4096)
+            header = (
+                head.split("---", 2)[1]
+                if head.startswith("---") and head.count("---") >= 2
+                else head
+            )
+            if "status: planning" in header:
                 planning_count += 1
-            elif any(s in txt for s in ("status: active", "status: promoted", "status: completed")):
+            elif any(
+                s in header for s in ("status: active", "status: promoted", "status: completed")
+            ):
                 active_count += 1
         except Exception:
             continue
