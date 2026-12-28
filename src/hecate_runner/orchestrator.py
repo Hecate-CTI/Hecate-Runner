@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import shutil
+import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -158,6 +159,22 @@ class RunResult:
         }
 
 
+_PARKED_PRUNE_INTERVAL_SEC = 3600.0
+_last_parked_prune: dict[Path, float] = {}
+
+
+def _maybe_prune_parked(queue_dir: Path, max_age_days: int) -> None:
+    if max_age_days <= 0:
+        return
+    resolved = queue_dir.resolve()
+    now = time.monotonic()
+    last = _last_parked_prune.get(resolved)
+    if last is not None and (now - last) < _PARKED_PRUNE_INTERVAL_SEC:
+        return
+    prune_parked(queue_dir, max_age_days)
+    _last_parked_prune[resolved] = now
+
+
 class Orchestrator(
     OrchestratorIntakeMixin,
     OrchestratorEnrichmentMixin,
@@ -251,7 +268,9 @@ class Orchestrator(
         )
 
         if self.settings.parked_max_age_days > 0:
-            prune_parked(self.settings.cti_queue_dir_resolved, self.settings.parked_max_age_days)
+            _maybe_prune_parked(
+                self.settings.cti_queue_dir_resolved, self.settings.parked_max_age_days
+            )
         self._state_file_backed = True
         try:
             result = self._run_body(state, dry_run=dry_run)

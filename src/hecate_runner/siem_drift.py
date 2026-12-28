@@ -439,6 +439,7 @@ def reconcile_all_drifted_queries(
     target: str | None = None,
     dry_run: bool = True,
     actor: str = "cli",
+    audit: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Audit the workspace and automatically reconcile all detected query drift and missing rules.
 
@@ -447,11 +448,13 @@ def reconcile_all_drifted_queries(
         target: Optional platform filter.
         dry_run: When True, simulates the reconciliation.
         actor: Actor initiating the reconciliation ('cli', 'daemon', 'slack:<user>').
+        audit: Optional precomputed ``audit_workspace_queries`` report to avoid a duplicate sweep.
 
     Returns:
         Aggregated reconciliation summary.
     """
-    audit = audit_workspace_queries(workspace, target=target, dry_run=dry_run, trigger=actor)
+    if audit is None:
+        audit = audit_workspace_queries(workspace, target=target, dry_run=dry_run, trigger=actor)
     hunts_to_reconcile = set(audit.get("drifted_by_hunt", {}).keys()) | set(
         audit.get("missing_by_hunt", {}).keys()
     )

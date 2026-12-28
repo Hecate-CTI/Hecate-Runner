@@ -342,7 +342,7 @@ def sync_misp_outbox(
                 event_id = _publish(client, row)
                 with _connect(settings) as db:
                     db.execute(
-                        "UPDATE exports SET status='confirmed',event_id=?,confirmed_at=?,last_error='' WHERE target=? AND hunt_id=? AND digest=?",
+                        "UPDATE exports SET status='confirmed',payload='{}',event_id=?,confirmed_at=?,last_error='' WHERE target=? AND hunt_id=? AND digest=?",
                         (
                             event_id,
                             datetime.now(UTC).isoformat(),
