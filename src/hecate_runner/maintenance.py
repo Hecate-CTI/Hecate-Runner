@@ -55,6 +55,9 @@ def run_job(settings: Settings, job: str) -> None:
                 actor="maintenance",
                 audit=report,
             )
+        from hecate_runner.siem_history import prune_drift_history
+
+        prune_drift_history(settings.hecate_workspace, retention_days=90)
 
         if report.get("drifted_count"):
             try:
