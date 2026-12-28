@@ -1,0 +1,3 @@
+file where host.os.type:"windows" and event.type:"change" and host.id != null and
+  user.id != null and process.entity_id != null and
+  file.path regex~ "\\\\\\\\[^\\\\]+\\\\[^\\\\]+\\\\.+"

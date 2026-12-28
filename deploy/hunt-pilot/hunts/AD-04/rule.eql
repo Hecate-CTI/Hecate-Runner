@@ -1,0 +1,1 @@
+any where host.os.type : "windows" and winlog.channel : "Security" and winlog.provider_name : "Microsoft-Windows-Security-Auditing" and event.code == "5136" and winlog.event_data.OperationType : ("%%14674","Value Added") and winlog.event_data.AttributeLDAPDisplayName : ("msDS-AllowedToDelegateTo","msDS-AllowedToActOnBehalfOfOtherIdentity")

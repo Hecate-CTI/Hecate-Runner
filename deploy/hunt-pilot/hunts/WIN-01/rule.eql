@@ -1,0 +1,1 @@
+process where event.type == "start" and host.os.type:"windows" and ((process.parent.executable like~ ("*\\winword.exe", "*\\excel.exe", "*\\powerpnt.exe", "*\\onenote.exe", "*\\msaccess.exe")) and (process.executable like~ ("*\\cmd.exe", "*\\powershell.exe", "*\\pwsh.exe", "*\\cscript.exe", "*\\wscript.exe")))

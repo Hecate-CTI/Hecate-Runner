@@ -1,0 +1,7 @@
+any where host.os.type : "windows" and
+  winlog.channel : "Microsoft-Windows-Sysmon/Operational" and
+  winlog.provider_name : "Microsoft-Windows-Sysmon" and
+  event.code : "10" and
+  winlog.event_data.SourceImage regex~ "[A-Za-z]:\\\\Users\\\\[^\\\\\\\":]+\\\\(Downloads|AppData\\\\Local\\\\Temp)\\\\[^\\\":]+\\.exe" and
+  winlog.event_data.TargetImage regex~ "[A-Za-z]:\\\\Windows\\\\System32\\\\lsass\\.exe" and
+  winlog.event_data.GrantedAccess regex~ "0x[0-9a-fA-F]{0,6}[13579bdfBDF][0-9a-fA-F]"

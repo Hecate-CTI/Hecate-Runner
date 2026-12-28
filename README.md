@@ -4,6 +4,19 @@ Hecate-Runner coordinates threat intelligence intake, hunt generation, scheduled
 hunt execution, lab validation, publication and Slack operations. It imports
 [Hecate-Core](https://github.com/Hecate-Org/Hecate-Core) in-process.
 
+## Standalone Elastic pilot
+
+Start with the [first engagement guide](docs/ELASTIC-PILOT.md) and select from
+[19 read-only hunts](deploy/hunt-pilot/Index.md). The [operator guide](deploy/hunt-pilot/README.md)
+covers access, verification, manual review and optional Linux scheduling.
+The pilot runs independently of Core and model providers.
+
+Build a distribution and checksum in a fresh directory with Python 3.11 or later.
+
+```bash
+python3 -IB scripts/build-elastic-pilot.py dist/elastic-pilot
+```
+
 ## Repository responsibilities
 
 | Repository or directory | Responsibility |

@@ -1,0 +1,269 @@
+{
+  "WIN-01": {
+    "title": "Office directly starts a command or script interpreter",
+    "fields": [
+      "@timestamp",
+      "event.category",
+      "event.type",
+      "host.id",
+      "host.os.type",
+      "process.executable",
+      "process.parent.executable"
+    ],
+    "source_digest": "sha256:a075fa7c4b4ea727518b95e8e94f79e99363b843e7b9b080dd281baeb5a778a3"
+  },
+  "WIN-02": {
+    "title": "Script hosts referencing a script in a user profile",
+    "fields": [
+      "@timestamp",
+      "event.category",
+      "event.type",
+      "host.id",
+      "host.os.type",
+      "process.command_line",
+      "process.executable"
+    ],
+    "source_digest": "sha256:db4922ee54c0bb14b333c1a677f1adb9343de8d893dece887d6d4f8ca9f847c0"
+  },
+  "WIN-03": {
+    "title": "Rundll32 or Regsvr32 references a DLL under a user profile",
+    "fields": [
+      "@timestamp",
+      "event.category",
+      "event.type",
+      "host.id",
+      "host.os.type",
+      "process.command_line",
+      "process.executable"
+    ],
+    "source_digest": "sha256:2b065243e58e2bb333ae6b26fdb929f31f6426ba35e7f6acfb3c517bf983fe9e"
+  },
+  "WIN-04": {
+    "title": "Defender reports that a protection component was disabled",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "winlog.channel",
+      "winlog.provider_name"
+    ],
+    "source_digest": "sha256:61189162b07a4117a172762a5ac9755d141411b217dda579cb86b488268fe121"
+  },
+  "AD-01": {
+    "title": "Direct additions to privileged directory groups",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "winlog.channel",
+      "winlog.event_data.TargetSid",
+      "winlog.provider_name"
+    ],
+    "source_digest": "sha256:ce50453fca03f58ac46340410372feaad958df92934c4934b72e3bc80b3321ab"
+  },
+  "AD-02": {
+    "title": "Privileged network logon outside an approved source list",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "winlog.channel",
+      "winlog.event_data.IpAddress",
+      "winlog.event_data.LogonType",
+      "winlog.event_data.TargetUserSid",
+      "winlog.provider_name"
+    ],
+    "source_digest": "sha256:4529a35b44bea6f44a405ac3f0d2575fde5e0c8b937d78a59a01297bfcba030b"
+  },
+  "AD-03": {
+    "title": "Directory replication extended right outside expected activity",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "winlog.channel",
+      "winlog.event_data.AccessMask",
+      "winlog.event_data.Properties",
+      "winlog.provider_name"
+    ],
+    "source_digest": "sha256:ac13d9f8237316156b73bb35d50b0d0ac299f3815c4f9d84e39431586b73c1ae"
+  },
+  "AD-04": {
+    "title": "Added values on Active Directory delegation attributes",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "winlog.channel",
+      "winlog.event_data.AttributeLDAPDisplayName",
+      "winlog.event_data.OperationType",
+      "winlog.provider_name"
+    ],
+    "source_digest": "sha256:b6bf817edfa5028d43bd769acb125b634923621596c62b338c98579344a6c4aa"
+  },
+  "M365-01": {
+    "title": "External forwarding destinations in Exchange changes",
+    "fields": [
+      "@timestamp",
+      "event.action",
+      "event.dataset",
+      "event.outcome",
+      "m365.destination_scope",
+      "m365.parameter",
+      "organization.id"
+    ],
+    "source_digest": "sha256:2b9747f3453ead7c8ee22d820fbe08ecad2476ccf4eafe48d1921281a23ac4b1"
+  },
+  "M365-02": {
+    "title": "Selected Microsoft Graph permission grants to applications",
+    "fields": [
+      "@timestamp",
+      "event.action",
+      "event.dataset",
+      "event.outcome",
+      "m365.category",
+      "m365.grant_type",
+      "m365.permission",
+      "m365.resource_app_id",
+      "organization.id"
+    ],
+    "source_digest": "sha256:b0ee20359576661acf4b0aa62048afcd11479cd9dcd7615e02d88f489ed07f91"
+  },
+  "M365-03": {
+    "title": "Security info registration followed by a risky successful sign-in",
+    "fields": [
+      "@timestamp",
+      "event.action",
+      "event.dataset",
+      "event.outcome",
+      "m365.category",
+      "m365.risk",
+      "organization.id",
+      "user.id"
+    ],
+    "source_digest": "sha256:08ebb96ccbb0b14e8e77d782f239fb6e4535639e2906629d6ae5d3caafab78ff"
+  },
+  "M365-04": {
+    "title": "Global Administrator and Privileged Role Administrator grants or activations",
+    "fields": [
+      "@timestamp",
+      "event.action",
+      "event.dataset",
+      "event.outcome",
+      "m365.category",
+      "m365.role_template_id",
+      "organization.id"
+    ],
+    "source_digest": "sha256:2ff538d37658cf33b6544725f329ea6de0c7bcd6e56a2cb7dfb722231a6e772c"
+  },
+  "CRED-01": {
+    "title": "Unexpected process access to LSASS from a Windows user folder",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "winlog.channel",
+      "winlog.event_data.GrantedAccess",
+      "winlog.event_data.SourceImage",
+      "winlog.event_data.TargetImage",
+      "winlog.provider_name"
+    ],
+    "source_digest": "sha256:ec4f782d08269cc14eeea572fddd930cbf7ae46231675b42ee8c0f8bfdbfb96b"
+  },
+  "CRED-02": {
+    "title": "Unexpected file reads of Google Chrome Login Data",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "winlog.channel",
+      "winlog.event_data.AccessMask",
+      "winlog.event_data.ObjectName",
+      "winlog.event_data.ObjectType",
+      "winlog.event_data.ProcessName",
+      "winlog.provider_name"
+    ],
+    "source_digest": "sha256:d67a7342f94544a9e710b36ef7887bd9ea0661384829dd938f2dc85c6f45af28"
+  },
+  "CRED-03": {
+    "title": "Logon registry value references a user folder executable",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "winlog.channel",
+      "winlog.event_data.NewValue",
+      "winlog.event_data.ObjectName",
+      "winlog.provider_name"
+    ],
+    "source_digest": "sha256:1db7f77aa2d34732a10a595cafea7af1cd2124b28b5e49322176aa597e29f66d"
+  },
+  "CRED-04": {
+    "title": "Scheduled task command in a Windows user folder",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "winlog.channel",
+      "winlog.event_data.TaskExecCommand",
+      "winlog.provider_name"
+    ],
+    "source_digest": "sha256:eab6aada995a8d7c0253491b8b18017efe337129a7086a95b5f056e4d6b52d8a"
+  },
+  "RANS-01": {
+    "title": "Recovery service settings",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "winlog.channel",
+      "winlog.event_data.Details",
+      "winlog.event_data.TargetObject",
+      "winlog.provider_name"
+    ],
+    "source_digest": "sha256:12c6d7d087b02d96fd92fee560eb5f02edb3b6fb1da6296215e3bb072eeb82f2"
+  },
+  "RANS-02": {
+    "title": "Repeated remote service installations",
+    "fields": [
+      "@timestamp",
+      "event.code",
+      "host.id",
+      "host.os.type",
+      "source.ip",
+      "winlog.channel",
+      "winlog.event_data.LogonType",
+      "winlog.event_data.ServiceName",
+      "winlog.event_data.SubjectLogonId",
+      "winlog.event_data.SubjectUserSid",
+      "winlog.event_data.TargetLogonId",
+      "winlog.event_data.TargetUserSid",
+      "winlog.provider_name"
+    ],
+    "source_digest": "sha256:15a7bfa600ffd7a330a7765e8752a1a65d697b4c512e590e6fbe174f6be48bf7"
+  },
+  "RANS-03": {
+    "title": "Rapid changes across shared folders",
+    "fields": [
+      "@timestamp",
+      "event.category",
+      "event.type",
+      "file.path",
+      "host.id",
+      "host.os.type",
+      "process.entity_id",
+      "user.id"
+    ],
+    "source_digest": "sha256:a532514b09a78ed99b272084296cdcb3876ed9f77942d72daa53e8b7703ed984"
+  }
+}

@@ -1,0 +1,2 @@
+any where (event.outcome : "success" and event.dataset : "m365.exchange" and m365.destination_scope : "external" and event.action : ("New-InboxRule", "Set-InboxRule") and m365.parameter : ("ForwardTo", "RedirectTo", "ForwardAsAttachmentTo")) or
+  (event.outcome : "success" and event.dataset : "m365.exchange" and m365.destination_scope : "external" and event.action : "Set-Mailbox" and m365.parameter : "ForwardingSmtpAddress")

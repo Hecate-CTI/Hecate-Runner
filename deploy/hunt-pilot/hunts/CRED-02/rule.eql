@@ -1,0 +1,9 @@
+any where host.os.type : "windows" and
+  winlog.channel : "Security" and
+  winlog.provider_name : "Microsoft-Windows-Security-Auditing" and
+  event.code : "4663" and
+  winlog.event_data.ObjectType : "File" and
+  winlog.event_data.ObjectName regex~ "[A-Za-z]:\\\\Users\\\\[^\\\\\\\":]+\\\\AppData\\\\Local\\\\Google\\\\Chrome\\\\User Data\\\\(Default|Profile [0-9]+)\\\\Login Data" and
+  winlog.event_data.AccessMask regex~ "0x[0-9a-fA-F]{0,7}[13579bdfBDF]" and
+  winlog.event_data.ProcessName regex~ "[A-Za-z]:\\\\[^\\\":]+\\.exe" and
+  not (winlog.event_data.ProcessName regex~ "([A-Za-z]:\\\\Program Files( \\(x86\\))?\\\\Google\\\\Chrome\\\\Application\\\\chrome\\.exe|[A-Za-z]:\\\\Users\\\\[^\\\\\\\":]+\\\\AppData\\\\Local\\\\Google\\\\Chrome\\\\Application\\\\chrome\\.exe)")
