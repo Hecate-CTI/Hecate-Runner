@@ -45,7 +45,41 @@ _SYNTHETIC_BAS_LABELS = frozenset(
 )
 
 
-def evidence_quality_blockers(workspace: Path, hunt_id: str, metadata: dict[str, Any]) -> list[str]:
+def _load_hunt_rules(workspace: Path, hunt_id: str) -> list[tuple[str, Any, bool]]:
+    """Parse every YAML rule for a hunt once: ``(filename, parsed_doc, failed)``."""
+    directory = Path(workspace) / "queries" / hunt_id
+    loaded: list[tuple[str, Any, bool]] = []
+    for path in sorted([*directory.glob("*.yml"), *directory.glob("*.yaml")]):
+        try:
+            rule = yaml.safe_load(read_artifact(path, workspace))
+        except (OSError, ValueError, yaml.YAMLError):
+            loaded.append((path.name, None, True))
+        else:
+            loaded.append((path.name, rule, False))
+    return loaded
+
+
+def load_verified_environment_fields(workspace: Path) -> dict[str, list[str]]:
+    """Load verified telemetry contract fields once per batch audit."""
+    profile = Path(workspace) / "knowledge" / "environment.md"
+    try:
+        environment = read_artifact(profile, workspace)
+        return (
+            environment_fields(environment)
+            if _verified_contract_rows(environment) is not None
+            else {}
+        )
+    except (OSError, ValueError):
+        return {}
+
+
+def evidence_quality_blockers(
+    workspace: Path,
+    hunt_id: str,
+    metadata: dict[str, Any],
+    *,
+    rules: list[tuple[str, Any, bool]] | None = None,
+) -> list[str]:
     """Reject contradictory validation claims and explicitly failed rule holdouts."""
     reasons: list[str] = []
     bas_verified = metadata.get("bas_verified") is True or str(
@@ -65,34 +99,36 @@ def evidence_quality_blockers(workspace: Path, hunt_id: str, metadata: dict[str,
         in {"simulation_match", "smoke_check_match"}
     ):
         reasons.append("BAS is marked verified despite synthetic, mock, or smoke-check evidence")
-    directory = Path(workspace) / "queries" / hunt_id
-    for path in sorted([*directory.glob("*.yml"), *directory.glob("*.yaml")]):
-        try:
-            rule = yaml.safe_load(read_artifact(path, workspace))
-        except (OSError, ValueError, yaml.YAMLError):
-            reasons.append(f"cannot verify validation status for rule {path.name}")
+    parsed_rules = rules if rules is not None else _load_hunt_rules(workspace, hunt_id)
+    for name, rule, failed in parsed_rules:
+        if failed:
+            reasons.append(f"cannot verify validation status for rule {name}")
             continue
         if isinstance(rule, dict) and str(
             rule.get("x_hecate_synthetic_holdout_status") or ""
         ).lower() in {"failed", "error"}:
-            reasons.append(f"withheld synthetic holdout failed for rule {path.name}")
+            reasons.append(f"withheld synthetic holdout failed for rule {name}")
     return reasons
 
 
-def _hash_telemetry_blockers(workspace: Path, hunt_id: str) -> list[str]:
+def _hash_telemetry_blockers(
+    workspace: Path,
+    hunt_id: str,
+    *,
+    rules: list[tuple[str, Any, bool]] | None = None,
+    env_fields: dict[str, list[str]] | None = None,
+) -> list[str]:
     """Require verified image-hash fields before deploying image-hash rules.
 
     A synthetic match or a zero-result probe cannot establish sensor coverage.
     Only the relevant verified contract row counts; a similarly named field in
     a different event family does not prove process/image-load coverage.
     """
-    query_dir = workspace / "queries" / hunt_id
+    parsed_rules = rules if rules is not None else _load_hunt_rules(workspace, hunt_id)
     requirements: set[tuple[str, str]] = set()
-    for path in sorted([*query_dir.glob("*.yml"), *query_dir.glob("*.yaml")]):
-        try:
-            rule = yaml.safe_load(read_artifact(path, workspace))
-        except (OSError, ValueError, yaml.YAMLError):
-            return [f"cannot verify telemetry for rule {path.name}"]
+    for name, rule, failed in parsed_rules:
+        if failed:
+            return [f"cannot verify telemetry for rule {name}"]
         if not isinstance(rule, dict):
             continue
         category = str((rule.get("logsource") or {}).get("category") or "").lower()
@@ -118,16 +154,9 @@ def _hash_telemetry_blockers(workspace: Path, hunt_id: str) -> list[str]:
         requirements.update((category, field) for field in hash_fields(detection))
     if not requirements:
         return []
-    profile = workspace / "knowledge" / "environment.md"
-    try:
-        environment = read_artifact(profile, workspace)
-        documented = (
-            environment_fields(environment)
-            if _verified_contract_rows(environment) is not None
-            else {}
-        )
-    except (OSError, ValueError):
-        documented = {}
+    documented = (
+        env_fields if env_fields is not None else load_verified_environment_fields(workspace)
+    )
     reasons = []
     for category, required_field in sorted(requirements):
         family = ("process",) if category == "process_creation" else ("image", "module")
@@ -172,19 +201,25 @@ def release_query_blockers(workspace: Path, hunt_id: str, metadata: dict[str, An
     return []
 
 
-def live_deploy_blockers(workspace: Path, hunt_id: str) -> list[str]:
+def live_deploy_blockers(
+    workspace: Path,
+    hunt_id: str,
+    *,
+    hunt_path: Path | None = None,
+    env_fields: dict[str, list[str]] | None = None,
+) -> list[str]:
     """Return human-readable reasons a live deploy must not proceed (empty = ok)."""
     try:
         norm_id = normalize_hunt_id(hunt_id)
     except ValueError:
         return [f"invalid hunt id {hunt_id!r}"]
 
-    hunt_path = find_hunt_path(Path(workspace), norm_id)
-    if hunt_path is None:
+    resolved_hunt = hunt_path if hunt_path is not None else find_hunt_path(Path(workspace), norm_id)
+    if resolved_hunt is None:
         return ["hunt markdown not found; cannot verify publish_check/readiness before a live push"]
 
     try:
-        content = read_artifact(hunt_path, Path(workspace))
+        content = read_artifact(resolved_hunt, Path(workspace))
     except OSError as exc:
         return [f"could not read hunt file ({exc})"]
 
@@ -219,8 +254,13 @@ def live_deploy_blockers(workspace: Path, hunt_id: str) -> list[str]:
     if status in {"planning", "suppressed", "retired", "deprecated"}:
         reasons.append(f"status={status}")
 
-    reasons.extend(_hash_telemetry_blockers(Path(workspace), norm_id))
-    reasons.extend(evidence_quality_blockers(Path(workspace), norm_id, fm))
+    parsed_rules = _load_hunt_rules(Path(workspace), norm_id)
+    reasons.extend(
+        _hash_telemetry_blockers(
+            Path(workspace), norm_id, rules=parsed_rules, env_fields=env_fields
+        )
+    )
+    reasons.extend(evidence_quality_blockers(Path(workspace), norm_id, fm, rules=parsed_rules))
     reasons.extend(backtest_blockers(Path(workspace), norm_id))
     return reasons
 
