@@ -320,8 +320,10 @@ hecate-runner label H-0012 --public-by "Dana"                     # a finished h
 - A private item uses the local model set in `HECATE_LOCAL_LLM_MODEL`. It is not
   enriched, its link is not opened, and nothing about it goes to Slack, GitHub or MISP.
 - If the local model fails, no hunt is written, the item stays queued and its quota is returned.
-- A public item becomes private once `knowledge/environment.md`, an unlabelled past
-  hunt or unlabelled research joins it, and restricted once results from your SIEM or lab do.
+- A public item becomes private once an unlabelled past hunt or unlabelled research
+  joins it, and restricted once results from your SIEM or lab do.
+- A public item is drafted without `knowledge/environment.md`, which describes the
+  client's systems. Check its hunts against your own fields and log sources.
 - Each hunt shows its label and where it was generated (`data_label`, `generated_with`
   and `generation_models` in the frontmatter, and the **Data** line).
 - Hunts written before labels existed are private. Label them to publish them.
