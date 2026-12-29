@@ -224,6 +224,8 @@ def test_private_cycle_uses_existing_gates_and_never_publishes(
         assert "Atomic Red Team" not in caplog.text
         assert "composed synthetic control" in caplog.text
         draft_md = next((settings.hecate_workspace / "hunts").rglob("H-*.md")).read_text()
+        assert "Atomic Red Team test definitions" not in draft_md
+        assert "composed synthetic controls (in-process Sigma only)" in draft_md
         assert "0 UNSUPPORTED" in draft_md or "UNSUPPORTED" not in draft_md
         assert "declared in the supplied telemetry inventory" in draft_md
         assert result.review_path and result.review_path.stat().st_mode & 0o777 == 0o600
