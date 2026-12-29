@@ -644,6 +644,24 @@ class OrchestratorGroundingMixin:
             log.warning("Grounding audit failed for %s (%s); section left empty.", req.hunt_id, exc)
             return ""
 
+        review = getattr(self, "_behavior_review", None)
+        if isinstance(review, dict):
+            declared_schema = {
+                str(tok).lower()
+                for cand in (review.get("candidates") or [])
+                for tok in (
+                    cand.get("scope_field", ""),
+                    *(cand.get("fields") or []),
+                    *(k for term in (cand.get("terms") or []) for k in term),
+                    *(term.get("event.dataset", "") for term in (cand.get("terms") or [])),
+                )
+                if tok
+            }
+            for claim in report.claims:
+                if claim.status == "unsupported" and claim.value.lower() in declared_schema:
+                    claim.status = "derived"
+                    claim.note = "declared in the supplied telemetry inventory"
+
         tally = report.counts
         self.trail.step(
             "grounding",
