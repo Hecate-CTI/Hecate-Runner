@@ -418,12 +418,35 @@ def generate_pack(
         "--lab",
         help="Check exact event IDs in a disposable, network-isolated Elastic container.",
     ),
+    provider: Annotated[
+        str | None,
+        typer.Option(help="Override LLM provider (e.g. litellm, anthropic, bedrock, ollama)."),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option(help="Override LLM model (e.g. anthropic/claude-sonnet-5-5)."),
+    ] = None,
+    local: Annotated[
+        bool,
+        typer.Option("--local", help="Force local Ollama loopback with no cloud credentials."),
+    ] = False,
 ) -> None:
-    """Build a review ZIP. Only --telemetry without saved evidence uses local inference."""
+    """Build a review ZIP. Only --telemetry without saved evidence calls the configured LLM (or local Ollama)."""
     if telemetry is not None:
         from hecate_runner.commands.composition import compile_command
 
-        compile_command(briefs, output, telemetry, behaviors, 16, 128000, lab=lab)
+        compile_command(
+            briefs,
+            output,
+            telemetry,
+            behaviors,
+            16,
+            128000,
+            lab=lab,
+            provider=provider,
+            model=model,
+            local=local,
+        )
         return
     if behaviors is not None:
         raise typer.BadParameter("Supply --telemetry to replay saved evidence")
