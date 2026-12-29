@@ -260,3 +260,104 @@ def test_failed_tuning_clears_stale_success_annotations_in_pipeline(tmp_path, mo
     assert request.purple_team_rules_tuned == 0
     assert request.purple_team_rules_validated == 0
     assert "1 failed" in notify.call_args.kwargs["summary"]
+    attempt_file = tmp_path / ".hecate" / "replay_attempts" / tmp_path.name / "rule.json"
+    assert attempt_file.is_file()
+    import json
+
+    recorded = json.loads(attempt_file.read_text())
+    assert recorded["tuning_rejected"] is True
+    assert recorded["attempts"][-1]["outcome"] == "rejected_holdout"
+    assert rules[0]["purple_team"]["attempts"][-1]["outcome"] == "rejected_holdout"
+
+
+def test_scoped_process_pair_rule_uses_source_controls_not_generic_art(tmp_path):
+    from datetime import UTC, datetime
+
+    from hecate_runner.config import Settings
+    from hecate_runner.hecate_client import HypothesisResult
+    from hecate_runner.hunt_writer import DraftHuntRequest
+    from hecate_runner.orchestrator_validation import run_purple_team_validation
+    from hecate_runner.purple_team import source_process_pair_controls
+
+    text = "On a Windows workstation, WINWORD.EXE launched powershell.exe."
+    positives, near_misses = source_process_pair_controls(text)
+    assert len(positives) == 1 and len(near_misses) == 2
+    assert source_process_pair_controls("WINWORD.EXE never launched powershell.exe.") == ([], [])
+
+    narrow_rule = """title: Windows direct child process · WINWORD.EXE → powershell.exe
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  parent:
+    ParentImage|endswith: \\WINWORD.EXE
+  child:
+    Image|endswith: \\powershell.exe
+  condition: parent and child
+"""
+    broad_rule = """title: Broad exe rule
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  selection:
+    Image|endswith: .exe
+  condition: selection
+"""
+    qdir = tmp_path / "queries" / "H-0001"
+    qdir.mkdir(parents=True)
+    narrow_path = qdir / "narrow.yml"
+    broad_path = qdir / "broad.yml"
+    narrow_path.write_text(narrow_rule)
+    broad_path.write_text(broad_rule)
+
+    orch = SimpleNamespace(
+        settings=Settings(
+            _env_file=None, hecate_workspace=tmp_path, purple_team_atomic_emulation=True
+        ),
+        trail=Mock(elapsed=1.0),
+        _source_evidence=None,
+        _indicator_records=[],
+        _technique_evidence=[{"technique_id": "T1059.001", "status": "observed"}],
+        _primary_evidence_text=lambda item: text,
+    )
+    req = DraftHuntRequest(
+        hunt_id="H-0001",
+        generated_at=datetime.now(UTC),
+        hypothesis=HypothesisResult(hypothesis="test", techniques=["T1059.001"]),
+        threat_intel=text,
+        platforms=["Windows"],
+    )
+    rules = [
+        {
+            "rule_yaml": narrow_rule,
+            "path": str(narrow_path),
+            "logsource_category": "process_creation",
+            "techniques": ["T1059.001"],
+        },
+        {
+            "rule_yaml": broad_rule,
+            "path": str(broad_path),
+            "logsource_category": "process_creation",
+            "techniques": ["T1059.001"],
+        },
+    ]
+    with patch("hecate_runner.notifications.notify_purple_team"):
+        run_purple_team_validation(orch, req, rules, qdir, SimpleNamespace(metadata={}))
+
+    narrow = rules[0]["purple_team"]
+    assert narrow["status"] == "self_consistent"
+    assert narrow["matched"] is True
+    assert narrow["holdout"]["status"] == "unavailable"
+    assert any("generic Atomic Red Team tests skipped" in n for n in narrow["notes"])
+    assert "x_hecate_replay_matched: true" in narrow_path.read_text()
+
+    broad = rules[1]["purple_team"]
+    assert broad["status"] == "holdout_failed"
+    assert broad["matched"] is False
+    assert broad["tuning_rejected"] is True
+    assert broad["holdout"]["fp"] >= 1
+    assert broad["attempts"]
+    broad_attempts = tmp_path / ".hecate" / "replay_attempts" / "H-0001" / "broad.json"
+    assert broad_attempts.is_file()
+    assert not list(qdir.glob("*.json"))
