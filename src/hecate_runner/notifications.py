@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
+from hecate_agent.core import data_rules
 from hecate_agent.core.atomic_write import atomic_write_text
 
 from hecate_runner.config import Settings
@@ -145,6 +146,11 @@ class SlackNotificationRouter:
         """Post a message to a channel using bot token or webhook fallback."""
         if not self.is_configured:
             return False, "Slack notifications are not configured."
+        try:
+            data_rules.require_outside("Slack")
+        except data_rules.DataRuleError as exc:
+            log.info("%s", exc)
+            return False, str(exc)
 
         # Mode 1: Slack Bot Token (chat:write API)
         if self.settings.slack_bot_token:

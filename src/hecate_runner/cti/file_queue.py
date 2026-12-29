@@ -25,6 +25,7 @@ from typing import Any, ClassVar
 from hecate_agent.core.atomic_write import atomic_write_text
 
 from hecate_runner.cti.base import CTIItem, CTIProvider
+from hecate_runner.data_labels import text_label
 
 _fcntl: ModuleType | None
 try:
@@ -226,6 +227,7 @@ class FileQueueProvider(CTIProvider):
             title=title,
             source_url=source_url,
             metadata=metadata,
+            data_label=text_label(self.queue_dir, raw_text),
         )
 
     def acknowledge(self, item: CTIItem) -> None:

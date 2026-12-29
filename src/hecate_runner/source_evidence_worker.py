@@ -43,7 +43,12 @@ def sanitize_worker_process_env() -> None:
 def _get_allowed_endpoints() -> set[tuple[str, int]]:
     """Collect (host, port) endpoints explicitly configured for LLM providers."""
     allowed: set[tuple[str, int]] = {("localhost", 11434), ("127.0.0.1", 11434)}
-    for env_var in ("OLLAMA_HOST", "HECATE_LLM_BASE_URL", "OPENAI_BASE_URL"):
+    for env_var in (
+        "OLLAMA_HOST",
+        "HECATE_LOCAL_LLM_BASE_URL",
+        "HECATE_LLM_BASE_URL",
+        "OPENAI_BASE_URL",
+    ):
         val = os.getenv(env_var, "").strip()
         if not val:
             continue
@@ -213,7 +218,22 @@ def main() -> None:
     request = json.load(sys.stdin)
     # Providers may print diagnostics. Keep stdout exclusively for the result.
     with contextlib.redirect_stdout(sys.stderr):
-        result = collect(request["url"], request["indicators"])
+        from hecate_agent.core import data_rules
+
+        try:
+            with data_rules.job(request.get("data_label")) as job:
+                result = collect(request["url"], request["indicators"])
+        except data_rules.LocalModelError as exc:
+            result = {
+                "evidence": {
+                    "url": request["url"],
+                    "error": str(exc),
+                    "artifacts": [],
+                    "indicators": [],
+                },
+                "records": [],
+            }
+        result["data"] = job.summary()
     json.dump(result, sys.stdout)
 
 

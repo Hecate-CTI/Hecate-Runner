@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from hecate_agent.core import data_rules
 from hecate_agent.core.hunting_knowledge import (
     EVIDENCE_RULES,
     load_environment_context,
@@ -420,6 +421,26 @@ class FindingTriageAgent:
         )
 
     def _evaluate_llm(
+        self,
+        hunt_id: str,
+        sweep_id: str,
+        target_siem: str,
+        events: list[NormalizedEvent],
+        entities: dict[str, list[str]],
+        hypothesis: str,
+        known_techniques: list[str],
+    ) -> FindingTriageReport | None:
+        """Ask the local model about client events. They never go to a cloud model."""
+        try:
+            with data_rules.job(data_rules.RESTRICTED):
+                return self._evaluate_events(
+                    hunt_id, sweep_id, target_siem, events, entities, hypothesis, known_techniques
+                )
+        except data_rules.DataRuleError as exc:
+            log.warning("No model triage for sweep %s, heuristics only: %s", sweep_id, exc)
+            return None
+
+    def _evaluate_events(
         self,
         hunt_id: str,
         sweep_id: str,

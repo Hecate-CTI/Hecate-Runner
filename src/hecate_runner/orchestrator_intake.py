@@ -7,6 +7,8 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any
 
+from hecate_agent.core import data_rules
+
 from hecate_runner.cti import CTIItem
 from hecate_runner.cti_triage import source_quality_verdict, triage
 from hecate_runner.dead_letter import quarantine, record_failure
@@ -150,16 +152,19 @@ class OrchestratorIntakeMixin:
             )
             if is_actionable(item.content):
                 quality_verdict = source_quality_verdict(item)
-                verdict = quality_verdict or (
-                    triage(
-                        item,
-                        greynoise_api_key=self.settings.greynoise_api_key,
-                        anti_noise_enabled=self.settings.anti_noise_triage,
-                        min_cve_year=self.settings.cti_min_cve_year,
+                with data_rules.job(item.data_label):
+                    verdict = quality_verdict or (
+                        triage(
+                            item,
+                            greynoise_api_key=self.settings.greynoise_api_key,
+                            # This looks the item's addresses up on an outside service.
+                            anti_noise_enabled=self.settings.anti_noise_triage
+                            and data_rules.outside_allowed(),
+                            min_cve_year=self.settings.cti_min_cve_year,
+                        )
+                        if self.settings.cti_triage == "park"
+                        else None
                     )
-                    if self.settings.cti_triage == "park"
-                    else None
-                )
                 if verdict is not None and verdict.park:
                     reason = verdict.reason
                 elif (

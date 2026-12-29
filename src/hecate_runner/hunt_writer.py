@@ -16,10 +16,12 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from hecate_agent.core import data_rules
 from hecate_agent.core.atomic_write import atomic_write_text
 from hecate_agent.core.lab_probe import summarize_probe
 
 from hecate_runner.bas.approved import confirms_technique, result_fidelity_scope, result_status
+from hecate_runner.data_labels import describe
 from hecate_runner.draft_quality import InvalidDraftError, current_techniques, validate_markdown
 from hecate_runner.hecate_client import HypothesisResult
 
@@ -1882,6 +1884,8 @@ def render_draft(req: DraftHuntRequest) -> str:
         else ""
     )
 
+    # The job the draft is rendered in knows its label and every model it used.
+    data_summary = (data_rules.current_job() or data_rules.Job()).summary()
     # OBSERVE mirrors the three subsections of Hecate's own HUNT_LOCK template.
     # CHECK/KEEP stay honest: no fake "Human to populate" that looks half-done,
     # and no empty KEEP dressed as a finished findings form.
@@ -1899,6 +1903,7 @@ def render_draft(req: DraftHuntRequest) -> str:
 - **Hunter:** hecate-runner orchestrator (draft)
 - **Status:** planning
 - **Readiness:** {readiness}
+- **Data:** {describe(data_summary)}
 - **MITRE ATT&CK:** {techniques_display}
 
 ---
@@ -2026,6 +2031,9 @@ Source CTI:
         f"hunt_id: {req.hunt_id}\n"
         f"title: {_title_scalar(hyp.hypothesis)}\n"
         "status: planning\n"
+        f"data_label: {data_summary['label']}\n"
+        f"generated_with: {json.dumps(data_summary['generated'])}\n"
+        f"generation_models: {json.dumps(sorted(data_summary['models']))}\n"
         "source_claims_reviewed: false\n"
         f"readiness: {readiness}\n"
         f"date: {req.generated_at.strftime('%Y-%m-%d')}\n"

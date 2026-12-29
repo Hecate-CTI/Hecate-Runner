@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from hecate_agent.core.data_rules import client_system
 
 from hecate_runner.cti.base import CTIItem
 
@@ -406,9 +407,10 @@ def run_bas_validation(
                 return
         if selection is not None and provider_name != "mock":
             procedure, rule_yaml = selection
-            req.bas_verification = run_approved_validation(
-                orch.settings, req.hunt_id, procedure, rule_yaml
-            )
+            with client_system():  # the configured lab, and what its sensor returned
+                req.bas_verification = run_approved_validation(
+                    orch.settings, req.hunt_id, procedure, rule_yaml
+                )
             result = req.bas_verification
             if (
                 procedure.fidelity_scope != "behavioral"
@@ -559,7 +561,11 @@ def run_bas_validation(
     rule_yaml = rules[0].get("rule_yaml", "")
 
     try:
-        det_result = provider.detonate(det_req)
+        if provider.name == "mock":
+            det_result = provider.detonate(det_req)
+        else:
+            with client_system():
+                det_result = provider.detonate(det_req)
         verifier = DetectionVerifier()
 
         validated_count = 0

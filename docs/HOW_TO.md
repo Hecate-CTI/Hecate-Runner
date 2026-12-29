@@ -302,3 +302,26 @@ rebuilt, and malformed source files never retain an older cached interpretation.
 It is safe to remove the cache database while readers are stopped; the next
 lookup rebuilds it. This is separate from the source-extraction cache and requires
 no model calls or scheduled maintenance service.
+
+## Label data public or private
+
+Every input is private unless a person labels it public. That includes feed
+items, Slack requests and queue files. Core's
+[data rules](https://github.com/Hecate-CTI/Hecate-Core/blob/main/docs/CONFIGURATION.md#data-rules)
+say what each label allows.
+
+```bash
+hecate-runner draft --file report.txt --public-by "Dana"          # one report
+hecate-runner label cti_queue/next.txt --public-by "Dana"         # a queued file
+hecate-runner label H-0012 --public-by "Dana"                     # a finished hunt
+```
+
+- A queue label covers exactly the text you labelled. Changing the file removes it.
+- A private item uses the local model set in `HECATE_LOCAL_LLM_MODEL`. It is not
+  enriched, its link is not opened, and nothing about it goes to Slack, GitHub or MISP.
+- If the local model fails, no hunt is written, the item stays queued and its quota is returned.
+- A public item becomes private once `knowledge/environment.md`, an unlabelled past
+  hunt or unlabelled research joins it, and restricted once results from your SIEM or lab do.
+- Each hunt shows its label and where it was generated (`data_label`, `generated_with`
+  and `generation_models` in the frontmatter, and the **Data** line).
+- Hunts written before labels existed are private. Label them to publish them.

@@ -8,6 +8,7 @@ from collections import Counter
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
+from hecate_agent.core.data_rules import outside_allowed
 from hecate_agent.core.grounding import (
     audit_draft,
     render_grounding_section,
@@ -480,6 +481,9 @@ class OrchestratorGroundingMixin:
             urls = [url for url in urls if not is_attack_reference(url)]
         if not urls:
             self.trail.step("source", "no report link in the item; drafting from the feed text")
+            return
+        if not outside_allowed():
+            self.trail.step("source", "private input: its report link was not opened")
             return
         self.trail.step("source", "starting: reading %s", urls[0])
         started = self.trail.elapsed

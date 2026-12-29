@@ -35,6 +35,9 @@ class CTIItem:
     # populate these directly instead of making callers parse `content`.
     title: str = ""
     source_url: str = ""
+    # "public" or "private". Only a person sets public, so no provider passes
+    # this and nothing a feed supplies is copied into it. See data_labels.
+    data_label: str = "private"
 
 
 # The label every provider's blurb builder emits when its source declares
@@ -90,7 +93,10 @@ def extract_article_text(url: str) -> str:
     if not tavily_key:
         return ""
     try:
+        from hecate_agent.core.data_rules import require_outside
         from tavily import TavilyClient
+
+        require_outside("web page extraction")
 
         client = TavilyClient(api_key=tavily_key)
         response = client.extract(urls=[url])

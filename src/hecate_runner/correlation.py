@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 from hecate_agent.core.atomic_write import atomic_write_text
 
 from hecate_runner.cti.base import CTIItem
+from hecate_runner.data_labels import stricter_hunt
 from hecate_runner.draft_quality import current_techniques, enrich_header, frontmatter_techniques
 from hecate_runner.hunt_audit import strip_incremental_updates
 from hecate_runner.indicator_sweep import parse_indicator_inventory
@@ -1177,6 +1178,7 @@ class IncrementalEnricher:
 _IOCs recorded in this dossier only. Behavioral Sigma under ``queries/{match.hunt_id}/`` is not auto-extended with incremental IOC stubs._
 """
         text += update_block
+        text = stricter_hunt(workspace, match.hunt_id, text, item.data_label)
         atomic_write_text(hunt_path, text)
 
         return EnrichmentResult(

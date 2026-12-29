@@ -199,6 +199,32 @@ def _never_the_live_workspace(
     monkeypatch.setattr(GitHubAppClient, "_request", reject_github_request)
 
 
+@pytest.fixture(autouse=True)
+def _public_test_input(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Label test input public, as a person would, so these tests keep covering cloud and web paths.
+
+    The data-rules tests opt out: they check what happens without a label.
+    """
+    if "data_rules" in request.node.path.parts:
+        yield
+        return
+    from hecate_agent.core import data_rules
+
+    from hecate_runner.cti import CTIItem
+
+    default = CTIItem.__init__.__defaults__
+    assert default is not None and default[-1] == "private"
+    CTIItem.__init__.__defaults__ = (*default[:-1], "public")
+    monkeypatch.setattr("hecate_runner.cti.file_queue.text_label", lambda *_: "public")
+    monkeypatch.setattr("hecate_runner.data_labels.hunt_label", lambda *_: "public")
+    token = data_rules._job.set(data_rules.Job(data_rules.PUBLIC))
+    yield
+    data_rules._job.reset(token)
+    CTIItem.__init__.__defaults__ = default
+
+
 @pytest.fixture
 def settings(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Settings]:
     """Settings pointing at the fake workspace."""
