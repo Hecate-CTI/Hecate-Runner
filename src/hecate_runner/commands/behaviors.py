@@ -17,11 +17,11 @@ from hecate_runner.report_input import read_report
 MODEL = "qwen2.5:7b-instruct-q4_K_M"
 
 
-def analyze(source: Path, session: SourceExtractionSession) -> dict[str, Any]:
+def reports(source: Path) -> tuple[dict[str, str], int]:
     if source.is_symlink():
         raise ValueError("Supply a regular file or directory")
     paths = sorted(source.iterdir()) if source.is_dir() else [source]
-    files: dict[str, dict[str, Any]] = {}
+    files: dict[str, str] = {}
     duplicates = 0
     for path in paths:
         if path.suffix not in {".txt", ".json"}:
@@ -30,10 +30,20 @@ def analyze(source: Path, session: SourceExtractionSession) -> dict[str, Any]:
         if sha in files:
             duplicates += 1
             continue
-        result = extract_behaviors(text, session)
-        files[sha] = result
+        files[sha] = text
     if not files:
         raise ValueError("Supply a .txt report or Hecate .json feed item")
+    return files, duplicates
+
+
+def analyze(source: Path, session: SourceExtractionSession) -> dict[str, Any]:
+    return analyze_reports(*reports(source), session)
+
+
+def analyze_reports(
+    texts: dict[str, str], duplicates: int, session: SourceExtractionSession
+) -> dict[str, Any]:
+    files = {sha: extract_behaviors(text, session) for sha, text in texts.items()}
     events = [e for item in files.values() for e in item["events"]]
     purposes = sum(e["claim"] == "reported_purpose" for e in events)
     return {
@@ -56,6 +66,19 @@ def analyze(source: Path, session: SourceExtractionSession) -> dict[str, Any]:
     }
 
 
+def local_session(max_calls: int, max_tokens: int) -> SourceExtractionSession:
+    # No inherited cloud credentials, routing or escalation for private inputs.
+    provider = OllamaProvider(
+        model=MODEL,
+        response_schema=RESPONSE_SCHEMA,
+        base_url="http://127.0.0.1:11434",
+        num_ctx=8192,
+        think=False,
+        timeout_sec=400,
+    )
+    return SourceExtractionSession(max_calls=max_calls, max_tokens=max_tokens, provider=provider)
+
+
 def extract_command(
     source: Path,
     output: Path,
@@ -70,18 +93,7 @@ def extract_command(
             raise ValueError("Choose a new .json output path")
         if not output.parent.is_dir():
             raise ValueError("Output directory does not exist")
-        # No inherited cloud credentials, routing or escalation for private inputs.
-        provider = OllamaProvider(
-            model=MODEL,
-            response_schema=RESPONSE_SCHEMA,
-            base_url="http://127.0.0.1:11434",
-            num_ctx=8192,
-            think=False,
-            timeout_sec=400,
-        )
-        session = SourceExtractionSession(
-            max_calls=max_calls, max_tokens=max_tokens, provider=provider
-        )
+        session = local_session(max_calls, max_tokens)
         result = analyze(source, session)
         raw = (json.dumps(result, indent=2, ensure_ascii=False) + "\n").encode()
         with os.fdopen(

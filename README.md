@@ -15,6 +15,16 @@ telemetry from reports outside the existing profiles. See the
 .venv/bin/hecate-runner extract-behaviors examples/intelligence behavior-review.json
 ```
 
+## Compose queries from new intelligence
+
+Use the [composition guide](docs/COMPILE-HUNTS.md) to generate private EQL
+and Sigma drafts from evidence and a declared telemetry vocabulary. Review
+the source links and gaps before any testing or release.
+
+```bash
+.venv/bin/hecate-runner compile-hunts examples/composition/report.txt review.zip --telemetry examples/composition/telemetry.json
+```
+
 ## Generate a hunt pack
 
 Use the [hunt pack generator](docs/GENERATE_PACK.md) to turn source briefs

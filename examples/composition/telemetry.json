@@ -1,0 +1,154 @@
+{
+  "schema_version": "hecate.telemetry.v1",
+  "environment": "synthetic",
+  "streams": [
+    {
+      "dataset": "endpoint.process",
+      "families": [
+        "process"
+      ],
+      "fields": {
+        "@timestamp": "date",
+        "host.id": "keyword",
+        "event.dataset": "keyword",
+        "event.type": "keyword",
+        "process.name": "keyword",
+        "process.parent.name": "keyword",
+        "host.os.type": "keyword"
+      },
+      "scope": "host.id",
+      "operation_field": "event.type",
+      "operations": {
+        "start": [
+          "launched",
+          "started",
+          "spawned"
+        ]
+      },
+      "literals": {
+        "child_name": "process.name",
+        "parent_name": "process.parent.name"
+      }
+    },
+    {
+      "dataset": "endpoint.file",
+      "families": [
+        "file"
+      ],
+      "fields": {
+        "@timestamp": "date",
+        "host.id": "keyword",
+        "event.dataset": "keyword",
+        "event.action": "keyword",
+        "file.path": "keyword",
+        "host.os.type": "keyword"
+      },
+      "scope": "host.id",
+      "operation_field": "event.action",
+      "operations": {
+        "write": [
+          "wrote",
+          "written",
+          "modified"
+        ],
+        "create": [
+          "created"
+        ],
+        "delete": [
+          "deleted"
+        ]
+      },
+      "literals": {
+        "file_path": "file.path"
+      }
+    },
+    {
+      "dataset": "workspace.audit",
+      "families": [
+        "cloud",
+        "file",
+        "other"
+      ],
+      "fields": {
+        "@timestamp": "date",
+        "organization.id": "keyword",
+        "event.dataset": "keyword",
+        "event.action": "keyword",
+        "resource.type": "keyword",
+        "user.id": "keyword"
+      },
+      "scope": "organization.id",
+      "operation_field": "event.action",
+      "operations": {
+        "export": [
+          "exported",
+          "export"
+        ],
+        "delete": [
+          "deleted"
+        ],
+        "revoke": [
+          "revoked"
+        ],
+        "rename": [
+          "renamed"
+        ],
+        "read": [
+          "viewed"
+        ]
+      },
+      "principal": "user.id",
+      "dimensions": {
+        "resource.type": {
+          "directory": [
+            "directory"
+          ],
+          "dashboard": [
+            "dashboard"
+          ],
+          "link": [
+            "sharing link"
+          ],
+          "folder": [
+            "folder"
+          ]
+        }
+      }
+    },
+    {
+      "dataset": "device.audit",
+      "families": [
+        "file",
+        "device"
+      ],
+      "fields": {
+        "@timestamp": "date",
+        "host.id": "keyword",
+        "event.dataset": "keyword",
+        "event.action": "keyword",
+        "file.type": "keyword",
+        "device.type": "keyword",
+        "host.os.type": "keyword"
+      },
+      "scope": "host.id",
+      "operation_field": "event.action",
+      "operations": {
+        "copy": [
+          "copied"
+        ]
+      },
+      "dimensions": {
+        "file.type": {
+          "document": [
+            "document"
+          ]
+        },
+        "device.type": {
+          "removable": [
+            "removable drive"
+          ]
+        }
+      }
+    }
+  ]
+}

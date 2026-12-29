@@ -1,0 +1,6 @@
+The Windows process gallery.exe launched canvas.exe.
+On Linux, the renderer wrote /srv/reports/daily.csv.
+The service account exported a tenant directory then deleted a shared dashboard within 5 minutes.
+The analyst revoked a sharing link in the cloud workspace.
+A user accessed the system.
+The application can export a tenant directory.
