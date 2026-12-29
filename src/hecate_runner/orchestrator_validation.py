@@ -271,6 +271,8 @@ def run_purple_team_validation(
     req.purple_team_rules_replay_matched = matched
     req.purple_team_rules_tuned = tuned
     req.purple_team_telemetry_count = sum(len(v) for v in events.values()) + composed_event_total
+    req.purple_team_atomic_techniques = techniques if used_atomic else []
+    req.purple_team_atomic_tests = atomic_test_details if used_atomic else []
 
     if replayed and composed_replayed == replayed:
         emulation_desc = " composed synthetic control"

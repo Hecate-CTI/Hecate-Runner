@@ -526,6 +526,14 @@ def _render_sigma_section(req: DraftHuntRequest) -> str:
     replay = [r.get("purple_team") or {} for r in req.sigma_rules]
     matched = sum(1 for r in replay if r.get("matched"))
     replayed = sum(1 for r in replay if r.get("status") and r.get("status") != "no_replay_events")
+    baseline_matches = sum(1 for r in replay if r.get("status") == "baseline_match")
+    composed_replayed = sum(
+        1
+        for r in replay
+        if r.get("status")
+        and r.get("status") != "no_replay_events"
+        and r.get("evaluation_scope") == "composed_synthetic_controls"
+    )
     parts = [
         f"> {len(req.sigma_rules)} Sigma rule(s) auto-drafted from the source intelligence. "
         "Embedded rules are snapshots; use the current rule files as the source of truth.",
@@ -533,13 +541,32 @@ def _render_sigma_section(req: DraftHuntRequest) -> str:
     if replayed:
         # H-0021 read "validated against dynamic adversary emulation telemetry" when
         # every event was synthesised and BAS was skipped.
-        sources = "the report's own artifacts"
-        if req.purple_team_atomic_techniques:
-            emulated_str = ", ".join(f"`{t}`" for t in req.purple_team_atomic_techniques[:4])
-            sources += f" and Atomic Red Team test definitions for {emulated_str}"
+        if composed_replayed == replayed:
+            benign_desc = (
+                f"; {baseline_matches} matched a negative control"
+                if baseline_matches
+                else " and none of the negative controls"
+            )
+            replay_desc = (
+                f"{matched} of {replayed} replayed rule(s) matched predicate-derived "
+                f"composed synthetic controls (in-process Sigma only){benign_desc}"
+            )
+        else:
+            sources = "the report's own artifacts"
+            if req.purple_team_atomic_techniques:
+                emulated_str = ", ".join(f"`{t}`" for t in req.purple_team_atomic_techniques[:4])
+                sources += f" and Atomic Red Team test definitions for {emulated_str}"
+            benign_desc = (
+                f"; {baseline_matches} matched a small benign sample"
+                if baseline_matches
+                else " and none of a small benign sample"
+            )
+            replay_desc = (
+                f"{matched} of {replayed} replayed rule(s) matched events synthesised "
+                f"from {sources}{benign_desc}"
+            )
         parts.append(
-            f"> **Purple-team replay:** {matched} of {replayed} replayed rule(s) matched events synthesised "
-            f"from {sources} and none of a small benign sample"
+            f"> **Purple-team replay:** {replay_desc}"
             + (
                 f"; {len(req.sigma_rules) - replayed} had no source artifact to replay"
                 if replayed < len(req.sigma_rules)

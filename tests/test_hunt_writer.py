@@ -1283,3 +1283,52 @@ def test_mixed_probe_keeps_hits_without_lab_probed_readiness(sample_hypothesis):
     assert "lab_probe: incomplete" in md and "readiness: unvalidated" in md
     assert "lab_probe_hits: 4" in md and "lab_probe_finding: matches" in md
     assert "| `two.eql` | 0 | 1d | `error` | HTTP 400 |" in md
+
+
+def test_render_draft_reports_composed_controls_and_baseline_matches(sample_hypothesis):
+    composed = DraftHuntRequest(
+        hunt_id="H-0996",
+        threat_intel="fixture",
+        hypothesis=sample_hypothesis,
+        generated_at=datetime(2026, 7, 4, tzinfo=UTC),
+        purple_team_atomic_techniques=[],
+        sigma_rules=[
+            {
+                "title": "composed",
+                "logsource_service": "endpoint_process",
+                "rule_yaml": "title: composed\n",
+                "purple_team": {
+                    "status": "self_consistent",
+                    "matched": True,
+                    "evaluation_scope": "composed_synthetic_controls",
+                    "holdout": {"status": "unavailable"},
+                },
+            }
+        ],
+    )
+    md = render_draft(composed)
+    assert "composed synthetic controls (in-process Sigma only)" in md
+    assert "Atomic Red Team test definitions" not in md
+
+    baseline = DraftHuntRequest(
+        hunt_id="H-0997",
+        threat_intel="fixture",
+        hypothesis=sample_hypothesis,
+        generated_at=datetime(2026, 7, 4, tzinfo=UTC),
+        purple_team_atomic_techniques=["T1059.001"],
+        sigma_rules=[
+            {
+                "title": "broad",
+                "logsource_service": "process_creation",
+                "rule_yaml": "title: broad\n",
+                "purple_team": {
+                    "status": "baseline_match",
+                    "matched": True,
+                    "holdout": {"status": "failed"},
+                },
+            }
+        ],
+    )
+    md2 = render_draft(baseline)
+    assert "1 matched a small benign sample" in md2
+    assert "none of a small benign sample" not in md2
