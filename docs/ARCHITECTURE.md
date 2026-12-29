@@ -22,9 +22,9 @@ flowchart LR
 
 | Component | Owns |
 | --- | --- |
-| [Core](https://github.com/Hecate-Org/Hecate-Core) | Agents, grounding, Sigma/transpilation, workspace readers, CLI, monitor |
+| [Core](https://github.com/Hecate-CTI/Hecate-Core) | Agents, grounding, Sigma/transpilation, workspace readers, CLI, monitor |
 | [Runner](../src/hecate_runner/) | Intake, quotas, scheduling, approvals, providers, BAS, notification/publication |
-| [Public](https://github.com/Hecate-Org/Hecate-Public) | Shareable hunts, research, query artifacts and starter knowledge |
+| [Public](https://github.com/Hecate-CTI/Hecate-Public) | Shareable hunts, research, query artifacts and starter knowledge |
 | Selected private workspace | Enterprise environment contract, guidance, interactive `.env`, findings, execution ledger and `.hecate/` state |
 | Isolated systemd services | Role env under `/etc/hecate/*.env` (workspace dotenv disabled) |
 

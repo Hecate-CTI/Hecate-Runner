@@ -2,7 +2,7 @@
 
 Hecate-Runner coordinates threat intelligence intake, hunt generation, scheduled
 hunt execution, lab validation, publication and Slack operations. It imports
-[Hecate-Core](https://github.com/Hecate-Org/Hecate-Core) in-process.
+[Hecate-Core](https://github.com/Hecate-CTI/Hecate-Core) in-process.
 
 ## Standalone Elastic pilot
 
@@ -23,9 +23,9 @@ python3 -IB scripts/build-elastic-pilot.py dist/elastic-pilot
 | --- | --- |
 | Hecate-Core | Agents, research, Sigma generation/transpilation, query tooling, CLI and monitor |
 | Hecate-Runner | Scheduling, intake, execution approvals, BAS providers, integrations and publishers |
-| [Hecate-Public](https://github.com/Hecate-Org/Hecate-Public) | Shared hunt catalog, queries, research and starter knowledge |
+| [Hecate-Public](https://github.com/Hecate-CTI/Hecate-Public) | Shared hunt catalog, queries, research and starter knowledge |
 | Your private workspace | Enterprise knowledge, ignored credentials, findings, execution records and runtime state |
-| [.github](https://github.com/Hecate-Org/.github) | Organization documentation; optional to clone |
+| [.github](https://github.com/Hecate-CTI/.github) | Organization documentation; optional to clone |
 
 Sibling checkouts make source development convenient. Their physical location
 does not select where hunts or knowledge are read. `HECATE_WORKSPACE` selects
@@ -40,9 +40,9 @@ services are needed for the bundled demo or for listing existing hunts.
 ```bash
 mkdir hecate-dev
 cd hecate-dev
-git clone https://github.com/Hecate-Org/Hecate-Core.git
-git clone https://github.com/Hecate-Org/Hecate-Runner.git
-git clone https://github.com/Hecate-Org/Hecate-Public.git
+git clone https://github.com/Hecate-CTI/Hecate-Core.git
+git clone https://github.com/Hecate-CTI/Hecate-Runner.git
+git clone https://github.com/Hecate-CTI/Hecate-Public.git
 uv venv .venv
 source .venv/bin/activate
 uv pip install -e './Hecate-Core[all,dev]' -e './Hecate-Runner[dev]'

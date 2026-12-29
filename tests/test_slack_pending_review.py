@@ -236,7 +236,7 @@ def _publishing_service(workspace: Path) -> tuple[SlackBotService, App]:
     service.settings = service.settings.model_copy(
         update={
             "github_publishing_enabled": True,
-            "github_publishing_repository": "Hecate-Org/Hecate-Public",
+            "github_publishing_repository": "Hecate-CTI/Hecate-Public",
         }
     )
     return service, app
@@ -288,7 +288,7 @@ def test_approve_button_opens_the_release_modal_without_approving(tmp_path: Path
     view = client.views_open.call_args[1]["view"]
     assert view["callback_id"] == "hecate_approve_hunt_modal"
     assert {b.get("block_id") for b in view["blocks"]} >= {"release_checks", "release_rights"}
-    assert "Hecate-Org/Hecate-Public" in view["blocks"][0]["text"]["text"]
+    assert "Hecate-CTI/Hecate-Public" in view["blocks"][0]["text"]["text"]
     assert _frontmatter(path)["status"] == "planning"
 
 

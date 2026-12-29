@@ -25,7 +25,7 @@ def catalog_root(tmp_path):
         "technique": "T1033",
         "license": "MIT",
         "rights": "original_hecate_content",
-        "source": "https://github.com/Hecate-Org/Hecate-Runner",
+        "source": "https://github.com/Hecate-CTI/Hecate-Runner",
         "telemetry": ["Linux process creation events with Image"],
     }
     (root / "catalog/catalog.yaml").write_text(
