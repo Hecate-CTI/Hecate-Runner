@@ -177,7 +177,7 @@ def test_generate_pack_uses_same_compiler_for_saved_evidence(tmp_path, sample):
 
 @pytest.mark.parametrize("case", ["exact", "excluded", "invalid", "rejected"])
 def test_private_cycle_uses_existing_gates_and_never_publishes(
-    case, tmp_path, settings, mock_hecate, monkeypatch
+    case, tmp_path, settings, mock_hecate, monkeypatch, caplog
 ):
     from hecate_runner.cti.base import CTIItem
     from hecate_runner.orchestrator import build_orchestrator_for_item
@@ -208,8 +208,11 @@ def test_private_cycle_uses_existing_gates_and_never_publishes(
         "_lookup_osint",
     ):
         monkeypatch.setattr(orch, method, side_effect)
+    import logging
+
     monkeypatch.setattr("hecate_runner.notifications.notify_purple_team", side_effect)
-    result = orch.run_once()
+    with caplog.at_level(logging.INFO):
+        result = orch.run_once()
     side_effect.assert_not_called()
     for method in ("hypothesis_generator", "research_new", "source_evidence", "sigma_generator"):
         getattr(mock_hecate, method).assert_not_called()
@@ -218,6 +221,8 @@ def test_private_cycle_uses_existing_gates_and_never_publishes(
     if case == "exact":
         assert result.exit_code == 0 and result.generation.queries == 1
         assert result.generation.replayed == 1 and result.generation.matched == 1
+        assert "Atomic Red Team" not in caplog.text
+        assert "composed synthetic control" in caplog.text
         draft_md = next((settings.hecate_workspace / "hunts").rglob("H-*.md")).read_text()
         assert "0 UNSUPPORTED" in draft_md or "UNSUPPORTED" not in draft_md
         assert "declared in the supplied telemetry inventory" in draft_md
