@@ -4,6 +4,17 @@ Hecate-Runner coordinates threat intelligence intake, hunt generation, scheduled
 hunt execution, lab validation, publication and Slack operations. It imports
 [Hecate-Core](https://github.com/Hecate-CTI/Hecate-Core) in-process.
 
+## Extract behaviors from unfamiliar intelligence
+
+Start with the [product roadmap](docs/HECATE-ROADMAP.md). The first stage
+uses local Ollama inference to extract activities, source quotes and candidate
+telemetry from reports outside the existing profiles. See the
+[behavior extraction guide](docs/BEHAVIOR-EXTRACTION.md) for setup and limits.
+
+```bash
+.venv/bin/hecate-runner extract-behaviors examples/intelligence behavior-review.json
+```
+
 ## Generate a hunt pack
 
 Use the [hunt pack generator](docs/GENERATE_PACK.md) to turn source briefs

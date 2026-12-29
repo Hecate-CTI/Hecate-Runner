@@ -21,6 +21,7 @@ from hecate_agent.core.sigma_transpiler import SigmaTranspiler
 
 from hecate_runner.draft_quality import rule_problem
 from hecate_runner.enterprise_controls import check_sigma, corpus, corpus_key
+from hecate_runner.report_input import read_report
 
 DATA = Path(__file__).parent / "pack_data"
 RUNTIME = (
@@ -198,20 +199,7 @@ def build(briefs: Path, *, lab: bool = False, reports: bool = False) -> bytes:
     for path in sorted(briefs.iterdir()):
         if path.suffix not in ({".txt", ".json"} if reports else {".txt"}):
             continue
-        if (
-            path.is_symlink()
-            or not path.is_file()
-            or path.stat().st_size > (1048576 if reports else 65536)
-        ):
-            raise ValueError("Expected regular UTF-8 briefs up to 64 KiB or reports up to 1 MiB")
-        source = path.read_bytes()
-        text = source.decode("utf-8")
-        if path.suffix == ".json":
-            item = json.loads(text)
-            if not isinstance(item, dict) or not isinstance(item.get("content"), str):
-                raise ValueError(f"{path.name}: expected a Hecate feed item with text content")
-            text = item["content"]
-        digest = "sha256:" + _sha(source)
+        digest, text = read_report(path, reports=reports)
         if reports and digest in sources:
             continue
         passages = (

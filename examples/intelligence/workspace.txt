@@ -1,0 +1,6 @@
+A contractor exported the project directory from the cloud workspace.
+The contractor renamed a shared folder and changed its retention period.
+The synchronization client copied a design document to a removable drive.
+No administrator disabled the retention policy.
+The application can also print a project summary.
+Defenders should verify the approved export list.

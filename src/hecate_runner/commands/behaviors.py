@@ -1,0 +1,103 @@
+"""Extract private, review-only event candidates from local text and Hecate feed items."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import typer
+from hecate_agent.core.behavior_extraction import RESPONSE_SCHEMA, extract_behaviors
+from hecate_agent.core.llm_provider import OllamaProvider
+from hecate_agent.core.source_extraction import SourceExtractionSession
+
+from hecate_runner.report_input import read_report
+
+MODEL = "qwen2.5:7b-instruct-q4_K_M"
+
+
+def analyze(source: Path, session: SourceExtractionSession) -> dict[str, Any]:
+    if source.is_symlink():
+        raise ValueError("Supply a regular file or directory")
+    paths = sorted(source.iterdir()) if source.is_dir() else [source]
+    files: dict[str, dict[str, Any]] = {}
+    duplicates = 0
+    for path in paths:
+        if path.suffix not in {".txt", ".json"}:
+            continue
+        sha, text = read_report(path)
+        if sha in files:
+            duplicates += 1
+            continue
+        result = extract_behaviors(text, session)
+        files[sha] = result
+    if not files:
+        raise ValueError("Supply a .txt report or Hecate .json feed item")
+    events = [e for item in files.values() for e in item["events"]]
+    purposes = sum(e["claim"] == "reported_purpose" for e in events)
+    return {
+        "schema": "hecate.behaviors.v1",
+        "status": "incomplete"
+        if any(s["incomplete"] for s in files.values())
+        else "review"
+        if events
+        else "no_candidates",
+        "summary": {
+            "sources": len(files),
+            "duplicates": duplicates,
+            "reported_activity": len(events) - purposes,
+            "reported_purpose": purposes,
+            "unselected_passages": sum(len(s["gaps"]) for s in files.values()),
+            "unmapped_telemetry": sum(e["telemetry_candidate"] is None for e in events),
+        },
+        "model_usage": session.snapshot(),
+        "sources": files,
+    }
+
+
+def extract_command(
+    source: Path,
+    output: Path,
+    max_calls: int = typer.Option(16, min=1, help="Total call limit across the whole input."),
+    max_tokens: int = typer.Option(
+        128000, min=1, help="Conservative prompt and generation budget."
+    ),
+) -> None:
+    """Extract reviewable behaviors with local Qwen via Ollama. Output contains source quotes."""
+    try:
+        if output.suffix != ".json" or output.exists() or output.is_symlink():
+            raise ValueError("Choose a new .json output path")
+        if not output.parent.is_dir():
+            raise ValueError("Output directory does not exist")
+        # No inherited cloud credentials, routing or escalation for private inputs.
+        provider = OllamaProvider(
+            model=MODEL,
+            response_schema=RESPONSE_SCHEMA,
+            base_url="http://127.0.0.1:11434",
+            num_ctx=8192,
+            think=False,
+            timeout_sec=400,
+        )
+        session = SourceExtractionSession(
+            max_calls=max_calls, max_tokens=max_tokens, provider=provider
+        )
+        result = analyze(source, session)
+        raw = (json.dumps(result, indent=2, ensure_ascii=False) + "\n").encode()
+        with os.fdopen(
+            os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
+        ) as stream:
+            stream.write(raw)
+        counts = result["summary"]
+        typer.echo(
+            f"{result['status']} | {counts['reported_activity']} reported activities | {counts['reported_purpose']} purposes | {counts['unselected_passages']} unselected passages | {session.calls} local calls"
+        )
+        if result["status"] == "incomplete":
+            typer.echo(
+                "Review issues and gaps in the private JSON. Check Ollama and call limits for incomplete batches.",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+    except (ValueError, OSError) as exc:
+        typer.echo(f"HOLD {exc}", err=True)
+        raise typer.Exit(code=1) from exc

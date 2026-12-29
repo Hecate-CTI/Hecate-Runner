@@ -46,6 +46,7 @@ from hecate_runner.commands.bas import (
     bas_synthesize_cmd,
     bas_verify_cmd,
 )
+from hecate_runner.commands.behaviors import extract_command
 from hecate_runner.commands.daemon import daemon_cmd
 from hecate_runner.commands.deploy import (
     backtest_cmd,
@@ -130,6 +131,7 @@ app = typer.Typer(
 )
 
 app.command("generate-pack")(generate_pack)
+app.command("extract-behaviors")(extract_command)
 app.command("publish-review")(publish_review)
 app.command("source-review")(source_review)
 app.add_typer(release_app, name="release")
