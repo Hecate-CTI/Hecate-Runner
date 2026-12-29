@@ -4,7 +4,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from zipfile import ZipFile
 
 import pytest
@@ -133,3 +133,94 @@ def test_equal_counts_do_not_hide_wrong_or_partial_results(monkeypatch, partial,
             [{"id": "expected", "expected": "demo", "fields": {}}],
             "a",
         )
+
+
+def test_enterprise_profiles_cover_all_inputs_and_preserve_correlations():
+    directory = BRIEFS.parent / "enterprise-briefs"
+    with ZipFile(io.BytesIO(build(directory))) as pack:
+        root = "Hecate-Review/"
+        catalog = json.loads(pack.read(root + "catalog.json"))
+        assert set(catalog) == {f.stem for f in directory.glob("*.txt")}
+        assert len(catalog) == 15
+        validation = json.loads(pack.read(root + "validation.json"))
+        assert validation["records"] == 555 and validation["elastic"] == "pending"
+        assert len(validation["enterprise"]["RANS-02"]["expected"]["findings"]) == 2
+        for code in ("M365-03", "RANS-02"):
+            assert pack.read(root + f"hunts/{code}/rule.eql").startswith(b"sequence by ")
+            assert root + f"hunts/{code}/rule.yml" not in pack.namelist()
+        assert b"__IDENTITY__" in pack.read(root + "hunts/AD-02/rule.eql")
+        assert b"192.0.2.10" not in pack.read(root + "hunts/AD-02/rule.eql")
+        assert b"organization.id" in pack.read(root + "hunt-options.json")
+        assert b"__SOURCES__" in pack.read(root + "hunts/AD-02/rule.eql")
+        assert all(k in catalog for k in validation["enterprise"])
+
+
+def test_report_mode_reads_feed_items_and_keeps_evidence_private(tmp_path):
+    item = {
+        "content": "A member was added to Domain Admins.\nNo evidence of Defender antivirus being disabled.\nAn account joined Domain Admins.\nPrivate note abcdefghi."
+    }
+    raw = json.dumps(item).encode()
+    (tmp_path / "feed.json").write_bytes(raw)
+    (tmp_path / "copy.json").write_bytes(raw)
+    (tmp_path / "other.txt").write_text("Excel launched PowerShell.\nAn unsupported event.")
+    out = tmp_path / "new.zip"
+    result = CliRunner().invoke(app, ["generate-pack", str(tmp_path), str(out), "--reports"])
+    assert result.exit_code == 0, result.output
+    with ZipFile(out) as pack:
+        evidence = json.loads(pack.read("Hecate-Review/evidence.json"))
+        assert set(evidence["candidates"]) == {"AD-01", "WIN-01"}
+        assert len(evidence["sources"]) == 2
+        assert evidence["unselected_passages"] == 3
+        assert [x["passage_number"] for x in evidence["candidates"]["AD-01"]] == [1, 3]
+        assert "sha256:" + hashlib.sha256(raw).hexdigest() in evidence["sources"]
+        assert b"abcdefghi" not in out.read_bytes()
+
+
+def test_nothing_supported_produces_no_zip(tmp_path):
+    (tmp_path / "negative.txt").write_text("A tool downloads a PowerShell script.")
+    with pytest.raises(ValueError, match="No supported"):
+        build(tmp_path, reports=True)
+
+
+def test_custom_control_sets_include_negative_variants():
+    with ZipFile(io.BytesIO(build(BRIEFS.parent / "custom-briefs"))) as pack:
+        report = json.loads(pack.read("Hecate-Review/validation.json"))
+        assert report["records"] == 52
+        assert all(
+            record["expected"]["selected"] == [["0"]] for record in report["enterprise"].values()
+        )
+
+
+def test_lab_failure_leaves_no_artifact(tmp_path, monkeypatch):
+    monkeypatch.setattr(pack_lab, "replay", MagicMock(side_effect=ValueError("failed replay")))
+    out = tmp_path / "new.zip"
+    (tmp_path / "a.txt").write_text("Excel launched PowerShell.")
+    result = CliRunner().invoke(app, ["generate-pack", str(tmp_path), str(out), "--lab"])
+    assert result.exit_code == 1 and not out.exists()
+
+
+def test_swapped_sequence_and_missing_final_groups_are_rejected():
+    from hecate_agent.agents.llm.sigma.enterprise import enterprise_rule
+
+    from hecate_runner.enterprise_controls import compare
+
+    rule = enterprise_rule((BRIEFS.parent / "enterprise-briefs/RANS-02.txt").read_text())
+    result = {
+        "is_running": False,
+        "is_partial": False,
+        "hits": {
+            "total": {"value": 1, "relation": "eq"},
+            "sequences": [{"events": [{"_id": "2"}, {"_id": "1"}]}],
+        },
+    }
+    with pytest.raises(ValueError, match="identity mismatch"):
+        compare(rule, result, {"selected": [["1", "2"]]})
+    result["hits"]["sequences"][0]["events"].reverse()
+    with (
+        pytest.raises(ValueError, match="Final finding"),
+        patch(
+            "hecate_runner.enterprise_controls.runpy.run_path",
+            return_value={"review": lambda *args: []},
+        ),
+    ):
+        compare(rule, result, {"selected": [["1", "2"]], "findings": [["1", "2"]]})

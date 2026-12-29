@@ -6,12 +6,12 @@ hunt execution, lab validation, publication and Slack operations. It imports
 
 ## Generate a hunt pack
 
-Use the [Linux pack generator](docs/GENERATE_PACK.md) to turn source briefs
-into a review ZIP with Sigma, Elastic EQL, test results and a read-only pilot.
-With the paired Core and Runner environment installed, try the eight examples.
+Use the [hunt pack generator](docs/GENERATE_PACK.md) to turn source briefs
+or Hecate feed items into a review ZIP with Elastic EQL, applicable Sigma rules, test results and a read-only pilot.
+With the paired Core and Runner environment installed, try a sample report.
 
 ```bash
-.venv/bin/hecate-runner generate-pack examples/linux-briefs review.zip
+.venv/bin/hecate-runner generate-pack examples/reports review.zip --reports
 ```
 
 ## Standalone Elastic pilot

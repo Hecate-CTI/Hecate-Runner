@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import uuid
 import zipfile
 from pathlib import Path
@@ -12,12 +13,14 @@ from typing import Any
 
 import typer
 import yaml
+from hecate_agent.agents.llm.sigma.enterprise import EnterpriseRule, enterprise_rule
 from hecate_agent.agents.llm.sigma.linux_events import LinuxEvent, linux_event
 from hecate_agent.agents.llm.sigma_generator import SigmaGenerationInput, SigmaGeneratorAgent
 from hecate_agent.core.sigma_evaluator import SigmaEvaluator
 from hecate_agent.core.sigma_transpiler import SigmaTranspiler
 
 from hecate_runner.draft_quality import rule_problem
+from hecate_runner.enterprise_controls import check_sigma, corpus, corpus_key
 
 DATA = Path(__file__).parent / "pack_data"
 RUNTIME = (
@@ -159,22 +162,106 @@ def verify_controls(profile: LinuxEvent, raw: bytes, rows: list[dict[str, Any]])
         raise ValueError(f"{profile.code} failed exact control replay")
 
 
-def build(briefs: Path, *, lab: bool = False) -> bytes:
+def _guide(rule: EnterpriseRule, reference: str) -> bytes:
+    intro = f"# {rule.code} | {rule.title}\n\nExperimental review candidate. "
+    intro += "Inspect the [EQL](rule.eql) and confirm the selected scope with the source owner. "
+    intro += "Template choices and ATT&CK mappings are local hypotheses.\n\n"
+    if rule.values:
+        instructions = {
+            "WIN-01": "Verify direct parentage on a Windows process start. Require full paths and check the signer, deployment history and owner. The basename alone cannot identify the program.",
+            "AD-01": "Check group additions in Security 4728 and 4756. The RID can repeat across domains. Resolve the full group SID and verify the member, group sensitivity and approved access change.",
+            "M365-02": "Verify a successful application grant for Microsoft Graph against the normalized directory audit record. Check the permission definition, resource ID, client identity and approval. Delegated grants are outside scope.",
+            "RANS-01": "Verify the Sysmon 13 service Start value, active control set, writer and change ticket. Check the last successful backup and approved maintenance. A disabled setting alone does not establish disruption.",
+        }
+        reference = (
+            "## Observe and check\n\n"
+            + instructions[rule.profile]
+            + "\n\nRequired fields include "
+            + ", ".join(rule.fields)
+            + ". Check approved automation and known benign controls."
+        )
+    return (
+        intro
+        + reference
+        + "\n\n## Keep\n\nRecord the query revision, event references, gaps and disposition privately. Review validation.json for this build. Leave paging off.\n"
+    ).encode()
+
+
+def build(briefs: Path, *, lab: bool = False, reports: bool = False) -> bytes:
     rows = json.loads(_resource("linux-controls.json"))
     files = {name: _resource(name) for name in RUNTIME}
     selected: dict[str, tuple[LinuxEvent, str]] = {}
-    for path in sorted(briefs.glob("*.txt")):
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
-            raise ValueError("Expected regular UTF-8 briefs up to 64 KiB")
-        text = path.read_text(encoding="utf-8")
-        profile = linux_event(text)
-        if not profile:
-            raise ValueError(f"{path.name}: unsupported or ambiguous evidence, review with draft")
-        if profile.code in selected:
-            raise ValueError(f"Multiple briefs target {profile.code}. Consolidate before building.")
-        selected[profile.code] = (profile, text)
-    if not selected:
-        raise ValueError("Supply a directory with one or more .txt briefs")
+    enterprise: dict[str, EnterpriseRule] = {}
+    provenance: dict[str, list[dict[str, Any]]] = {}
+    unselected = 0
+    sources: dict[str, dict[str, int]] = {}
+    for path in sorted(briefs.iterdir()):
+        if path.suffix not in ({".txt", ".json"} if reports else {".txt"}):
+            continue
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or path.stat().st_size > (1048576 if reports else 65536)
+        ):
+            raise ValueError("Expected regular UTF-8 briefs up to 64 KiB or reports up to 1 MiB")
+        source = path.read_bytes()
+        text = source.decode("utf-8")
+        if path.suffix == ".json":
+            item = json.loads(text)
+            if not isinstance(item, dict) or not isinstance(item.get("content"), str):
+                raise ValueError(f"{path.name}: expected a Hecate feed item with text content")
+            text = item["content"]
+        digest = "sha256:" + _sha(source)
+        if reports and digest in sources:
+            continue
+        passages = (
+            [part.strip() for part in re.split(r"(?<=[.!?])\s+|[\r\n]+", text) if part.strip()]
+            if reports
+            else [text]
+        )
+        summary = {"passages": len(passages), "matched": 0}
+        sources[digest] = summary
+        for number, passage in enumerate(passages, 1):
+            if reports and (
+                len(passage) > 750 or len(passage) < 15 or passage.startswith(("`", "{", "<", ">"))
+            ):
+                unselected += 1
+                continue
+            profile = linux_event(passage)
+            candidate = enterprise_rule(passage)
+            if (not profile and not candidate) or (profile and candidate):
+                if reports:
+                    unselected += 1
+                    continue
+                raise ValueError(
+                    f"{path.name}: unsupported or ambiguous evidence, review with draft"
+                )
+            if profile:
+                code = profile.code
+                selected.setdefault(code, (profile, passage))
+            elif candidate:
+                code = candidate.code
+                enterprise.setdefault(code, candidate)
+            else:
+                raise ValueError("No source match")
+            if code in provenance and not reports:
+                raise ValueError(f"Multiple briefs target {code}. Consolidate before building.")
+            summary["matched"] += 1
+            provenance.setdefault(code, []).append(
+                {
+                    "source": digest,
+                    "passage_number": number,
+                    "passage": "sha256:" + _sha(passage.encode()),
+                }
+            )
+    if not provenance:
+        raise ValueError(
+            f"No supported evidence across {len(sources)} sources. Review the unsupported inputs."
+        )
+    if reports:
+        files["evidence.json"] = _json(
+            {"sources": sources, "unselected_passages": unselected, "candidates": provenance}
+        )
     extra = {code: path_controls(p) for code, (p, _) in selected.items() if p.paths}
     catalog = {}
     options = {}
@@ -223,12 +310,44 @@ Expected alternatives include the following. {p.benign}
 {p.limits} Record private event references, gaps, change approval and disposition.
 """.encode()
         index.append(f"- [{code} · {p.title}](hunts/{code}/Hunt.md)")
+    datasets: dict[str, dict[str, Any]] = {}
+    checks: dict[str, Any] = {}
+    if enterprise:
+        guides = json.loads(_resource("enterprise-guides.json"))
+        for code, rule in sorted(enterprise.items()):
+            key = corpus_key(rule)
+            if key not in datasets:
+                datasets[key] = corpus(rule)
+            data = datasets[key]
+            check_sigma(rule, data)
+            q = (rule.eql + "\n").encode()
+            ref = guides[rule.profile]
+            files[f"hunts/{code}/rule.eql"] = q
+            files[f"hunts/{code}/Hunt.md"] = _guide(rule, ref["guide"])
+            if rule.sigma:
+                files[f"hunts/{code}/rule.yml"] = rule.sigma.encode()
+            options[code] = ref["options"]
+            catalog[code] = {
+                "title": rule.title,
+                "fields": list(rule.fields),
+                "techniques": list(rule.techniques),
+                "profile": rule.profile,
+                "mode": "literal" if rule.values else "profile",
+                "source_digest": "sha256:" + _sha(q),
+                "brief_digest": provenance[code][0]["passage"],
+            }
+            checks[code] = {
+                "sigma": "passed" if rule.sigma else "native EQL",
+                "expected": data["expected"][code],
+                "records": len(data["rows"]),
+            }
+            index.append(f"- [{code} · {rule.title}](hunts/{code}/Hunt.md)")
     if lab:
         from hecate_runner.pack_lab import replay
 
-        replay(queries, rows, extra)
+        replay(queries, rows, extra, rules=list(enterprise.values()), datasets=datasets)
     scope = json.loads(files["scope.example.json"])
-    first = min(selected)
+    first = min(provenance)
     scope["hunts"] = {first: options[first]}
     files["scope.example.json"] = _json(scope)
     files["catalog.json"] = _json(catalog)
@@ -238,10 +357,17 @@ Expected alternatives include the following. {p.benign}
             "status": "review",
             "sources": "synthetic",
             "records": (len(rows) if len(selected) > len(extra) else 0)
+            + sum(len(d["rows"]) for d in datasets.values())
             + sum(len(v) for v in extra.values()),
             "ssh_writer_controls": 12 if lab and "LIN-01" in queries else 0,
             "elastic_version": "8.17.4" if lab else None,
-            "sigma": "passed",
+            "sigma": "passed" if not enterprise else "see per-rule checks",
+            **(
+                {"enterprise": checks, "linux_sigma": "passed" if selected else "absent"}
+                if enterprise
+                else {}
+            ),
+            **({"unselected_passages": unselected} if reports else {}),
             "elastic": "passed" if lab else "pending",
             "expected_ids": {
                 code: sorted(r["id"] for r in extra.get(code, rows) if r["expected"] == code)
@@ -250,33 +376,49 @@ Expected alternatives include the following. {p.benign}
         }
     )
     files["README.md"] = (
-        "# Hecate • Linux review pack\n\n"
+        ("# Hecate • Hunt review pack\n\n" if enterprise else "# Hecate • Linux review pack\n\n")
         + "\n".join(index)
         + "\n\n"
         + _resource("pack-guide.md").decode()
     ).encode()
     files["manifest.json"] = _json({k: "sha256:" + _sha(v) for k, v in files.items()})
+    root = "Hecate-Review" if enterprise else "Hecate-Linux"
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        for name, data in sorted(files.items()):
-            z.writestr(zipfile.ZipInfo("Hecate-Linux/" + name), data)
+        for name, payload in sorted(files.items()):
+            z.writestr(zipfile.ZipInfo(root + "/" + name), payload)
     return buf.getvalue()
 
 
 def generate_pack(
     briefs: Path,
     output: Path,
+    reports: bool = typer.Option(
+        False,
+        "--reports",
+        help="Select supported passages, consolidate repeated hunts and record coverage in evidence.json.",
+    ),
     lab: bool = typer.Option(
         False,
         "--lab",
         help="Check exact event IDs in a disposable, network-isolated Elastic container.",
     ),
 ) -> None:
-    """Build a Linux review ZIP from local .txt briefs without calling a model."""
+    """Build a hunt review ZIP from .txt briefs or local reports without calling a model."""
     try:
         if output.suffix != ".zip" or output.exists():
             raise ValueError("Choose a new .zip output path")
-        data = build(briefs, lab=lab)
+        data = build(briefs, lab=lab, reports=reports)
+        if reports:
+            with zipfile.ZipFile(io.BytesIO(data)) as package:
+                report = json.loads(
+                    package.read(
+                        next(n for n in package.namelist() if n.endswith("/evidence.json"))
+                    )
+                )
+                typer.echo(
+                    f"{len(report['candidates'])} candidate(s), {report['unselected_passages']} unselected passage(s). Review evidence.json."
+                )
         with output.open("xb") as stream:
             stream.write(data)
         typer.echo(f"Review package {output}  SHA256 {_sha(data)}")

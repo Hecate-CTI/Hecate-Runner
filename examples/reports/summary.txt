@@ -1,0 +1,11 @@
+The following is a fictional observation report for a training review.
+
+A Word process launched PowerShell on a Windows endpoint. A second Excel process launched PowerShell.
+
+A new member was added to Domain Admins. The change record is under review.
+
+Exchange inbox rules forwarded messages to an external destination.
+
+We saw a burst of file changes in multiple directories on shared UNC paths.
+
+There was no indication that Defender antivirus protection was disabled.

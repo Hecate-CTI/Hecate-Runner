@@ -1,0 +1,1 @@
+Windows recorded rapid file changes in multiple directories on shared UNC paths.

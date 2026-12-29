@@ -1,0 +1,1 @@
+Microsoft Graph granted Mail.ReadWrite or RoleManagement.ReadWrite.Directory to an application.

@@ -6,8 +6,14 @@ import json
 import subprocess
 import time
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+from hecate_agent.agents.llm.sigma.enterprise import EnterpriseRule
+
+from hecate_runner.enterprise_controls import compare, corpus_key
 
 IMAGE = "docker.elastic.co/elasticsearch/elasticsearch@sha256:413d8df69823e9f41f6008f025fcbaf31a5849ab9c74894731d7ded65543cd56"
 
@@ -81,9 +87,8 @@ def _check(cid: str, queries: dict[str, str], rows: list[dict[str, Any]], host: 
             raise ValueError(f"Elastic evidence mismatch for {code}")
 
 
-def replay(
-    queries: dict[str, str], rows: list[dict[str, Any]], extra: dict[str, list[dict[str, Any]]]
-) -> None:
+@contextmanager
+def _node() -> Iterator[str]:
     # No ports, external networking, host mounts, credentials or customer events.
     cid = _docker(
         "create",
@@ -121,27 +126,78 @@ def replay(
             time.sleep(2)
         else:
             raise RuntimeError("Disposable Elastic node unavailable")
+        yield cid
+    finally:
+        _docker("rm", "-f", "-v", cid)
+
+
+def _create_index(cid: str, name: str, fields: dict[str, Any]) -> None:
+    _docker(
+        "exec",
+        "-i",
+        cid,
+        "curl",
+        "-fsS",
+        "--noproxy",
+        "*",
+        "-X",
+        "PUT",
+        "-H",
+        "Content-Type: application/json",
+        "--data-binary",
+        "@-",
+        "http://127.0.0.1:9200/" + name,
+        data=json.dumps(
+            {"settings": {"number_of_replicas": 0}, "mappings": {"properties": fields}}
+        ),
+    )
+
+
+def _enterprise(cid: str, rules: list[EnterpriseRule], datasets: dict[str, dict[str, Any]]) -> None:
+    for key, data in datasets.items():
+        name = "controls-" + key.lower()
+        fields = {k: {"type": "keyword"} for row in data["rows"] for k in row}
+        fields["@timestamp"] = {"type": "date"}
+        if "source.ip" in fields:
+            fields["source.ip"] = {"type": "ip"}
+        _create_index(cid, name, fields)
+        lines = []
+        for i, row in enumerate(data["rows"]):
+            lines.extend([json.dumps({"create": {"_index": name, "_id": str(i)}}), json.dumps(row)])
+        res = _request(cid, "_bulk?refresh=true", "\n".join(lines) + "\n")
+        if res.get("errors") is not False or len(res.get("items", [])) != len(data["rows"]):
+            raise ValueError(f"Could not load {key} synthetic controls")
+        for rule in rules:
+            if corpus_key(rule) != key:
+                continue
+            query = rule.eql
+            if rule.code == "AD-02":
+                query = query.replace("__IDENTITY__", '"S-1-5-21-101-202-303-1110"').replace(
+                    "__SOURCES__", '"192.0.2.10"'
+                )
+            body = {"query": query, "filter": {"terms": data["scope"]}, "size": 1000}
+            response = _request(cid, name + "/_eql/search", json.dumps(body))
+            compare(rule, response, data["expected"][rule.code])
+
+
+def replay(
+    queries: dict[str, str],
+    rows: list[dict[str, Any]],
+    extra: dict[str, list[dict[str, Any]]],
+    *,
+    rules: list[EnterpriseRule] | None = None,
+    datasets: dict[str, dict[str, Any]] | None = None,
+) -> None:
+    with _node() as cid:
+        if rules:
+            if not datasets or {corpus_key(r) for r in rules} != datasets.keys():
+                raise ValueError("Missing enterprise controls")
+            _enterprise(cid, rules, datasets)
+        if not queries:
+            return
         fields = {k: {"type": "keyword"} for r in rows for k in r["fields"]}
         fields["@timestamp"] = {"type": "date"}
-        _docker(
-            "exec",
-            "-i",
-            cid,
-            "curl",
-            "-fsS",
-            "--noproxy",
-            "*",
-            "-X",
-            "PUT",
-            "-H",
-            "Content-Type: application/json",
-            "--data-binary",
-            "@-",
-            "http://127.0.0.1:9200/controls",
-            data=json.dumps(
-                {"settings": {"number_of_replicas": 0}, "mappings": {"properties": fields}}
-            ),
-        )
+        _create_index(cid, "controls", fields)
         standard = {code: q for code, q in queries.items() if code not in extra}
         if standard:
             _check(cid, standard, rows, "lin-a")
@@ -168,5 +224,3 @@ def replay(
             if len(writer_rows) != 12 or sum(r["expected"] is not None for r in writer_rows) != 6:
                 raise ValueError("Missing SSH writer controls")
             _check(cid, {"LIN-01": queries["LIN-01"]}, writer_rows, "lin-compare")
-    finally:
-        _docker("rm", "-f", "-v", cid)

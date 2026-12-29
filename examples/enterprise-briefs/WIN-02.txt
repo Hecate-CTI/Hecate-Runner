@@ -1,0 +1,1 @@
+Windows script hosts ran scripts from Downloads and local Temp.

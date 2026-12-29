@@ -1,0 +1,1 @@
+A domain logon originated outside the approved IPv4 source list.
