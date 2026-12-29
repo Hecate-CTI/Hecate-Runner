@@ -118,7 +118,8 @@ def run_purple_team_validation(
 
     replayed = matched = tuned = baseline_matches = 0
     holdout_passed = holdout_failed = holdout_unavailable = 0
-    composed_event_total = 0
+    composed_event_total = composed_replayed = 0
+    used_atomic = False
     for rule in rules:
         rule_yaml = str(rule.get("rule_yaml", "")).strip()
         if not rule_yaml:
@@ -150,6 +151,7 @@ def run_purple_team_validation(
                 else:
                     neg_events.append(row)
             composed_event_total += len(pos_events) + len(neg_events)
+            composed_replayed += 1
             outcome = replay_rule(rule_yaml, pos_events, neg_events, tuner=None)
             outcome.evaluation_scope = "composed_synthetic_controls"
             outcome.notes.append(
@@ -175,6 +177,8 @@ def run_purple_team_validation(
             else:
                 rule_events = events.get(category, [])
                 rule_techniques = techniques if enable_atomic else None
+                if rule_techniques:
+                    used_atomic = True
                 rule_atomic_tests = (
                     [t["test_id"] for t in atomic_test_details] if enable_atomic else None
                 )
@@ -268,11 +272,21 @@ def run_purple_team_validation(
     req.purple_team_rules_tuned = tuned
     req.purple_team_telemetry_count = sum(len(v) for v in events.values()) + composed_event_total
 
-    emulation_desc = (
-        f" synthesised (source artifacts and {len(techniques)} Atomic Red Team technique definition(s))"
-        if (enable_atomic and techniques)
-        else " synthesised source-artifact"
-    )
+    if replayed and composed_replayed == replayed:
+        emulation_desc = " composed synthetic control"
+        summary_source = "composed synthetic controls (in-process Sigma only)"
+    elif used_atomic and composed_replayed:
+        emulation_desc = f" synthesised (source artifacts, composed controls, and {len(techniques)} Atomic Red Team technique definition(s))"
+        summary_source = "events synthesised from the report, composed controls, and Atomic Red Team test definitions"
+    elif used_atomic:
+        emulation_desc = f" synthesised (source artifacts and {len(techniques)} Atomic Red Team technique definition(s))"
+        summary_source = "events synthesised from the report and Atomic Red Team test definitions"
+    elif composed_replayed:
+        emulation_desc = " synthesised source-artifact and composed control"
+        summary_source = "events synthesised from the report and composed synthetic controls"
+    else:
+        emulation_desc = " synthesised source-artifact"
+        summary_source = "events synthesised from the report"
     orch.trail.step(
         "purple_team",
         f"replayed %d of %d rule(s) against %d{emulation_desc} event(s) in %.0fs: "
@@ -310,8 +324,7 @@ def run_purple_team_validation(
         summary_msg = (
             f"{matched} of {replayed} replayed rules matched "
             f"({baseline_matches} baseline matches, {tuned} tuned) "
-            f"{req.purple_team_telemetry_count} events synthesised from the report"
-            f"{' and Atomic Red Team test definitions' if enable_atomic and techniques else ''}. "
+            f"{req.purple_team_telemetry_count} {summary_source}. "
             f"Withheld synthetic samples: {holdout_passed} passed, {holdout_failed} failed, "
             f"{holdout_unavailable} unavailable. Nothing was executed, so no rule is validated by this replay."
         )

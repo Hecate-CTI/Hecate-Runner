@@ -4,14 +4,14 @@ Use `generate-pack --telemetry` with the paired Core and Runner builds. The exis
 
 ## Run on a report
 
-With the local model available as described in [Phase 1](BEHAVIOR-EXTRACTION.md), run
+With the workspace-configured LLM (or local Ollama via `--local`) available as described in [Phase 1](BEHAVIOR-EXTRACTION.md), run
 
 ```bash
 .venv/bin/hecate-runner generate-pack examples/composition/report.txt review.zip \
   --telemetry examples/composition/telemetry.json
 ```
 
-For repeatable runs, extract once and reuse the private evidence file. Only the first command calls local Ollama.
+For repeatable runs, extract once and reuse the private evidence file. Only the first command calls the model.
 
 ```bash
 .venv/bin/hecate-runner extract-behaviors examples/composition/report.txt behaviors.json
@@ -19,7 +19,7 @@ For repeatable runs, extract once and reuse the private evidence file. Only the 
   --telemetry examples/composition/telemetry.json --behaviors behaviors.json
 ```
 
-Replace the input with an approved UTF-8 text report, Hecate feed item with a string `content`, or a directory containing only reports. Keep the mapping, extraction and output files outside any input directory. Supply new output paths. The local model is Qwen 2.5 7B Instruct Q4_K_M. The same 16-call and 128,000-token budget defaults and overrides apply as in Phase 1. Replay verifies file and content hashes, passage exclusions, spans, claim labels and passage coverage against the original reports. It cannot prove that the model found every action or interpreted the text correctly. Use trusted local extraction files.
+Replace the input with an approved UTF-8 text report, Hecate feed item with a string `content`, or a directory containing only reports. Keep the mapping, extraction and output files outside any input directory. Supply new output paths. By default, extraction uses the configured workspace LLM (override with `--provider`, `--model`, or `--local` for loopback Ollama `qwen2.5:7b-instruct-q4_K_M`). The same 16-call and 128,000-token budget defaults and overrides apply as in Phase 1. Replay verifies file and content hashes, passage exclusions, spans, claim labels and passage coverage against the original reports. It cannot prove that the model found every action or interpreted the text correctly. Use trusted local extraction files.
 
 ## Test the generated pack
 
