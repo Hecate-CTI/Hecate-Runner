@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 
 from hecate_runner.config import Settings
 from hecate_runner.cti.misp import MispError, MispProvider
+from hecate_runner.cti.poller import is_queue_occupied, poll_one_to_queue
 
 log = logging.getLogger(__name__)
 
@@ -42,16 +43,8 @@ def run_misp_poll(settings: Settings) -> MispPollResult:
         return MispPollResult(error="MISP_BASE_URL and MISP_API_KEY must both be set")
 
     queue_dir = settings.cti_queue_dir_resolved
-    next_file = queue_dir / "next.txt"
-    queue_dir.mkdir(parents=True, exist_ok=True)
-
-    if next_file.exists():
-        try:
-            if next_file.read_text(encoding="utf-8", errors="replace").strip():
-                log.info("CTI queue slot occupied; nothing to do this poll.")
-                return MispPollResult(skipped_queue_occupied=True)
-        except OSError:
-            pass
+    if is_queue_occupied(queue_dir, log):
+        return MispPollResult(skipped_queue_occupied=True)
 
     misp = MispProvider(
         base_url=settings.misp_base_url,
@@ -61,39 +54,29 @@ def run_misp_poll(settings: Settings) -> MispPollResult:
         page_limit=settings.misp_page_limit,
         request_timeout_sec=settings.misp_request_timeout_sec,
         verify_ssl=settings.misp_verify_ssl,
-        # These were previously omitted, so `hecate-runner misp-poll` silently
-        # ignored the galaxy/backfill/org settings and polled with library
-        # defaults -- a standalone poll must select the same events the
-        # orchestrator would.
+        # Keep selection parity with the orchestrator's MISP provider setup.
         require_galaxy=settings.misp_require_galaxy,
         require_attack_technique=settings.misp_require_attack_technique,
         org_allowlist=settings.misp_org_allowlist,
         backfill=settings.misp_backfill,
         max_pages_per_poll=settings.misp_max_pages_per_poll,
     )
-    result = MispPollResult()
-    try:
-        item = misp.next_item()
-        if item is None:
-            log.info("No new high-signal MISP events since last poll.")
-            return result
-
-        from hecate_runner.cti.file_queue import route_item_to_queue
-
-        routed_path = route_item_to_queue(queue_dir, item)
-        misp.acknowledge(item)
-        result.routed = 1
-        result.routed_event_uuids.append(item.identifier)
-        log.info(
+    identifier, error = poll_one_to_queue(
+        queue_dir=queue_dir,
+        provider=misp,
+        error_type=MispError,
+        empty_log=lambda: log.info("No new high-signal MISP events since last poll."),
+        routed_log=lambda item, path: log.info(
             "Routed MISP event %s (%s) into CTI queue at %s",
             item.identifier,
             item.metadata.get("event_info", ""),
-            routed_path,
-        )
-    except MispError as exc:
-        log.error("MISP poll failed: %s", exc)
-        result.error = str(exc)
-    finally:
-        misp.close()
-
-    return result
+            path,
+        ),
+        fail_label="MISP",
+        log=log,
+    )
+    if error is not None:
+        return MispPollResult(error=error)
+    if identifier is None:
+        return MispPollResult()
+    return MispPollResult(routed=1, routed_event_uuids=[identifier])
