@@ -21,9 +21,9 @@ Use Python 3.11.5+, Git, uv and Bash on Linux/macOS or WSL:
 ```bash
 mkdir hecate-dev
 cd hecate-dev
-git clone https://github.com/Hecate-Org/Hecate-Core.git
-git clone https://github.com/Hecate-Org/Hecate-Runner.git
-git clone https://github.com/Hecate-Org/Hecate-Public.git
+git clone https://github.com/Hecate-CTI/Hecate-Core.git
+git clone https://github.com/Hecate-CTI/Hecate-Runner.git
+git clone https://github.com/Hecate-CTI/Hecate-Public.git
 uv venv .venv
 source .venv/bin/activate
 uv pip install -e './Hecate-Core[all,dev]' -e './Hecate-Runner[dev]'

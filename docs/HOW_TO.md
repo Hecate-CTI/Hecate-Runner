@@ -228,7 +228,7 @@ python -m pytest tests/ -q
 Default suites block live dotenv files and unmocked network I/O. Use temporary
 `.env` fixtures and mock transports; do not remove the guard to make a test pass.
 External-service checks require explicit `-m network` and test-specific credentials.
-Core's [gold evaluation guide](https://github.com/Hecate-Org/Hecate-Core/blob/main/evals/README.md)
+Core's [gold evaluation guide](https://github.com/Hecate-CTI/Hecate-Core/blob/main/evals/README.md)
 describes deterministic scoring and model-assisted scratch-workspace replay.
 
 ## Recipe 10: LLM Metrics & Token Estimation

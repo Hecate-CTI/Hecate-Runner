@@ -121,7 +121,7 @@ def load_catalog(root: Path) -> tuple[dict[str, Any], dict[str, str]]:
         if (
             case["license"] != "MIT"
             or case["rights"] != "original_hecate_content"
-            or not str(case["source"]).startswith("https://github.com/Hecate-Org/")
+            or not str(case["source"]).startswith("https://github.com/Hecate-CTI/")
             or case["technique"] not in APPROVED_PROCEDURES
             or not isinstance(case["telemetry"], list)
             or not case["telemetry"]
