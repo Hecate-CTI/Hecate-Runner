@@ -223,7 +223,7 @@ def main() -> None:
         try:
             with data_rules.job(request.get("data_label")) as job:
                 result = collect(request["url"], request["indicators"])
-        except data_rules.LocalModelError as exc:
+        except data_rules.JobStoppedError as exc:
             result = {
                 "evidence": {
                     "url": request["url"],

@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from hecate_agent.core import data_rules
+from hecate_agent.core import data_rules, run_cost
 from hecate_agent.core.grounding import (
     TechniqueFact,
 )
@@ -175,6 +175,7 @@ class RunResult:
             "parked_no_techniques",
             "parked_metadata",
             "parked_out_of_scope",
+            "parked_cost_cap",
             "dead_letter",
         }
 
@@ -1779,14 +1780,39 @@ class Orchestrator(
         try:
             with data_rules.job(item.data_label) as job:
                 self.trail.step("data", "input is %s", job.label)
-                return self._run_item(item, state=state, parked_count=parked_count, dry_run=dry_run)
-        except data_rules.LocalModelError as exc:
+                try:
+                    return self._run_item(
+                        item, state=state, parked_count=parked_count, dry_run=dry_run
+                    )
+                finally:
+                    self._report_cost(job)
+        except data_rules.CostCapError as exc:
+            # Trying again would cost the same again, so a person decides.
+            self._rollback_incomplete_research()
+            self._refund_reserved_slot(state)
+            self.trail.step("cost", "stopped and parked: %s", exc)
+            try:
+                park(self.settings.cti_queue_dir_resolved, item, str(exc))
+            except OSError as error:
+                return self._handle_item_failure(
+                    item, "write_error", str(error), parked_count, state
+                )
+            self._advance_past(item)
+            return RunResult(outcome="parked_cost_cap", detail=str(exc), parked_count=parked_count)
+        except data_rules.JobStoppedError as exc:
             # A stage caught this and went on. The job must stop all the same:
             # the item stays queued and its quota is returned.
             self._rollback_incomplete_research()
             self._refund_reserved_slot(state)
             self.trail.step("data", "stopped: %s", exc)
             return RunResult(outcome="llm_error", detail=str(exc), parked_count=parked_count)
+
+    def _report_cost(self, job: data_rules.Job) -> None:
+        summary = job.summary()
+        if summary["cost_usd"]:
+            self.trail.step(
+                "cost", "$%.4f of the $%.2f cap for this run", summary["cost_usd"], run_cost.cap()
+            )
 
     def _run_item(
         self, item: CTIItem, *, state: OrchestratorState, parked_count: int, dry_run: bool

@@ -9,11 +9,12 @@ from typing import Annotated, Any
 
 import typer
 import yaml
+from hecate_agent.core import data_rules
 from hecate_agent.core.behavior_composition import Inventory, Observation, compose
 from hecate_agent.core.behavior_extraction import verified_events
 from pydantic import ValidationError
 
-from hecate_runner.commands.behaviors import analyze_reports, local_session, reports
+from hecate_runner.commands.behaviors import analyze_reports, model_session, reports
 from hecate_runner.draft_quality import rule_problem
 from hecate_runner.pack_generation import review_archive, save_review
 
@@ -161,7 +162,7 @@ def draft_review(
         raise ValueError("Report exceeds the input limit")
     sha = "sha256:" + _hash(text)
     texts = {sha: text}
-    doc = analyze_reports(texts, 0, local_session(max_calls, max_tokens))
+    doc = analyze_reports(texts, 0, model_session(max_calls, max_tokens))
     return compile_review(texts, doc, inventory), doc["sources"][sha]["usage"]
 
 
@@ -177,8 +178,12 @@ def compile_command(
     lab: Annotated[
         bool, typer.Option(help="Replay generated controls in isolated Elastic.")
     ] = False,
+    public_by: Annotated[
+        str,
+        typer.Option("--public-by", metavar="NAME", help="Your name, to label the source public."),
+    ] = "",
 ) -> None:
-    """Compose private EQL and Sigma drafts. Uses local Qwen unless replaying evidence."""
+    """Compose EQL and Sigma drafts. Private input, the default, uses the local model only."""
     try:
         if (
             output.suffix != ".zip"
@@ -191,8 +196,9 @@ def compile_command(
         texts, duplicates = reports(source)
         calls = 0
         if behaviors is None:
-            session = local_session(max_calls, max_tokens)
-            doc = analyze_reports(texts, duplicates, session)
+            with data_rules.job(data_rules.person_label(public_by)):
+                session = model_session(max_calls, max_tokens)
+                doc = analyze_reports(texts, duplicates, session)
             calls = session.calls
         else:
             doc = _read(behaviors, 67108864)

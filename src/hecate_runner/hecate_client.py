@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-from hecate_agent.core import data_rules
+from hecate_agent.core import data_rules, run_cost
 
 from hecate_runner.metrics import LLMUsage
 
@@ -77,6 +77,8 @@ ALLOWED_WORKER_LLM_ENV_VARS = frozenset(
 ALLOWED_WORKER_ENV_PREFIXES = (
     "HECATE_LLM_",
     "HECATE_LOCAL_LLM_",
+    "HECATE_RUN_",
+    "HECATE_CLAUDE_",
     "HECATE_OLLAMA_",
     "OLLAMA_",
     "HECATE_RUNNER_SOURCE_EVIDENCE_",
@@ -249,6 +251,12 @@ class SigmaResult:
     review_gaps: list[dict[str, str]] = field(default_factory=list)
 
 
+def worker_run_env() -> dict[str, str]:
+    """Makes a worker's model calls count toward the cost cap of the run that started it."""
+    active = data_rules.current_job()
+    return {run_cost.RUN_ENV: active.run_id} if active is not None else {}
+
+
 def _worker_data(summary: Any) -> None:
     """Add a worker's label, models and failure to the job that started it."""
     active = data_rules.current_job()
@@ -313,7 +321,7 @@ class HecateClient:
         from hecate_agent.core.subprocess_utils import run_process_group
 
         deadline = self._resolve_timeout(timeout_sec)
-        env = {**os.environ, **self.env_overrides}
+        env = {**os.environ, **self.env_overrides, **worker_run_env()}
         env["HECATE_WORKSPACE"] = str(self.workspace.resolve())
         try:
             completed = run_process_group(
@@ -460,7 +468,7 @@ class HecateClient:
         from hecate_agent.core.source_evidence import SourceArtifact, SourceEvidence
         from hecate_agent.core.subprocess_utils import run_process_group
 
-        raw_env = {**os.environ, **self.env_overrides}
+        raw_env = {**os.environ, **self.env_overrides, **worker_run_env()}
         raw_env["HECATE_WORKSPACE"] = str(self.workspace.resolve())
         env = sanitize_worker_env(raw_env)
         try:

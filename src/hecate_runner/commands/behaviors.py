@@ -8,13 +8,12 @@ from pathlib import Path
 from typing import Any
 
 import typer
+from hecate_agent.core import data_rules
 from hecate_agent.core.behavior_extraction import RESPONSE_SCHEMA, extract_behaviors
-from hecate_agent.core.llm_provider import OllamaProvider
+from hecate_agent.core.llm_router import create_router
 from hecate_agent.core.source_extraction import SourceExtractionSession
 
 from hecate_runner.report_input import read_report
-
-MODEL = "qwen2.5:7b-instruct-q4_K_M"
 
 
 def reports(source: Path) -> tuple[dict[str, str], int]:
@@ -66,16 +65,14 @@ def analyze_reports(
     }
 
 
-def local_session(max_calls: int, max_tokens: int) -> SourceExtractionSession:
-    # No inherited cloud credentials, routing or escalation for private inputs.
-    provider = OllamaProvider(
-        model=MODEL,
-        response_schema=RESPONSE_SCHEMA,
-        base_url="http://127.0.0.1:11434",
-        num_ctx=8192,
-        think=False,
-        timeout_sec=400,
-    )
+def model_session(max_calls: int, max_tokens: int) -> SourceExtractionSession:
+    """The model the current job's label allows: Sonnet for public input, the local one otherwise."""
+    provider: Any
+    if data_rules.outside_allowed():
+        provider = create_router().provider_for(capability="source_extraction")
+    else:
+        provider = data_rules.local_model()
+        provider.response_schema = RESPONSE_SCHEMA
     return SourceExtractionSession(max_calls=max_calls, max_tokens=max_tokens, provider=provider)
 
 
@@ -86,15 +83,19 @@ def extract_command(
     max_tokens: int = typer.Option(
         128000, min=1, help="Conservative prompt and generation budget."
     ),
+    public_by: str = typer.Option(
+        "", "--public-by", metavar="NAME", help="Your name, to label this input public."
+    ),
 ) -> None:
-    """Extract reviewable behaviors with local Qwen via Ollama. Output contains source quotes."""
+    """Extract reviewable behaviors. Private input, the default, uses the local model only."""
     try:
         if output.suffix != ".json" or output.exists() or output.is_symlink():
             raise ValueError("Choose a new .json output path")
         if not output.parent.is_dir():
             raise ValueError("Output directory does not exist")
-        session = local_session(max_calls, max_tokens)
-        result = analyze(source, session)
+        with data_rules.job(data_rules.person_label(public_by)):
+            session = model_session(max_calls, max_tokens)
+            result = analyze(source, session)
         raw = (json.dumps(result, indent=2, ensure_ascii=False) + "\n").encode()
         with os.fdopen(
             os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
@@ -102,14 +103,14 @@ def extract_command(
             stream.write(raw)
         counts = result["summary"]
         typer.echo(
-            f"{result['status']} | {counts['reported_activity']} reported activities | {counts['reported_purpose']} purposes | {counts['unselected_passages']} unselected passages | {session.calls} local calls"
+            f"{result['status']} | {counts['reported_activity']} reported activities | {counts['reported_purpose']} purposes | {counts['unselected_passages']} unselected passages | {session.calls} model calls"
         )
         if result["status"] == "incomplete":
             typer.echo(
-                "Review issues and gaps in the private JSON. Check Ollama and call limits for incomplete batches.",
+                "Review issues and gaps in the private JSON. Check the model and call limits for incomplete batches.",
                 err=True,
             )
             raise typer.Exit(code=2)
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, data_rules.DataRuleError) as exc:
         typer.echo(f"HOLD {exc}", err=True)
         raise typer.Exit(code=1) from exc
