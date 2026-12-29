@@ -505,6 +505,19 @@ def _render_sigma_rejections(req: DraftHuntRequest) -> str:
     return "\n".join(rows) + "\n\n"
 
 
+def _failed_target_lines(queries: dict[str, Any]) -> list[str]:
+    """Name each target without a usable query, so its absence is not read as coverage."""
+    failed = [q for q in queries.values() if not (q.success and q.query)]
+    if not failed:
+        return []
+    lines = ["**No query for these targets:**", ""]
+    for query in failed:
+        status = str(getattr(query, "status", "") or "error").replace("_", " ")
+        reason = " ".join(str(query.error_message or "no query returned").split())
+        lines.append(f"- {query.platform_name}: {status}. {_cell(reason, 200)}")
+    return [*lines, ""]
+
+
 def _render_sigma_section(req: DraftHuntRequest) -> str:
     """Render the drafted Sigma rules, or the old placeholder if there are none.
 
@@ -621,8 +634,13 @@ def _render_sigma_section(req: DraftHuntRequest) -> str:
                     if is_deterministic_ioc:
                         parts.append("</details>")
                         parts.append("")
+                parts.extend(_failed_target_lines(t_queries))
             except Exception as exc:
-                log.debug("Failed transpiling rule for hunt display: %s", exc)
+                log.warning("Failed transpiling rule for hunt display: %s", exc)
+                parts += [
+                    f"> **No native queries shown:** conversion failed ({_cell(str(exc))}).",
+                    "",
+                ]
 
     return "\n".join(parts)
 

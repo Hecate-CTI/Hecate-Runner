@@ -702,6 +702,7 @@ class OrchestratorRulesMixin:
             out_dir = workspace_path(workspace, "queries", req.hunt_id)
             out_dir.mkdir(parents=True, exist_ok=True)
             reserved = {file.stem for file in out_dir.iterdir()}
+            written: list[dict[str, Any]] = []
             for entry in result.rules:
                 if entry.get("path"):
                     name = Path(entry["path"]).name
@@ -719,8 +720,24 @@ class OrchestratorRulesMixin:
                     target = out_dir / f"{Path(name).stem}_{suffix}.yml"
                     suffix += 1
                 reserved.add(target.stem)
-                transpile_and_write_native(target, entry["rule_yaml"], workspace=workspace)
+                try:
+                    transpile_and_write_native(target, entry["rule_yaml"], workspace=workspace)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    # One rule's failure is recorded and never costs the others.
+                    title = str(entry.get("title") or target.stem)
+                    req.sigma_rejections.append(
+                        {"title": title, "reason": f"Its queries could not be written: {exc}"}
+                    )
+                    log.warning("Dropped rule %s of %s: %s", title, req.hunt_id, exc)
+                    self.trail.step("sigma", "dropped %s: %s", title, clip(str(exc), 160))
+                    continue
                 entry["path"] = str(target)
+                written.append(entry)
+            result.rules = written
+            if not result.rules:
+                req.generation_issue = "native query write failed"
+                _save_rendered_draft(path, req)
+                return
         is_parked_draft = bool(getattr(req, "activation_gate_reason", ""))
         if not is_parked_draft:
             if self.settings.purple_team_validation_enabled:

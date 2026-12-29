@@ -58,11 +58,6 @@ def test_an_unconvertible_rule_is_discarded_and_the_rest_are_kept(
     assert "**Burst of shells:**" in result.draft_path.read_text()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="D14: an error while writing one rule's queries ends the cycle and loses every rule",
-)
 def test_d14_a_rule_that_cannot_be_written_does_not_lose_the_others(
     settings: Settings, mock_hecate: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -80,9 +75,6 @@ def test_d14_a_rule_that_cannot_be_written_does_not_lose_the_others(
     assert "Shell started" in result.draft_path.read_text()
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="D15: the draft omits targets that failed"
-)
 def test_d15_the_draft_names_targets_that_failed(sample_hypothesis: HypothesisResult) -> None:
     from hecate_agent.api import transpile_sigma_rule
 
