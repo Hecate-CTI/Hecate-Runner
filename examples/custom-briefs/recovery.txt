@@ -1,0 +1,1 @@
+Windows: the backup service VaultAgent was disabled in the registry.

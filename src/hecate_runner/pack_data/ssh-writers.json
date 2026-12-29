@@ -1,0 +1,14 @@
+[
+ ["root-daemon-change","/root/.ssh/authorized_keys","/usr/sbin/sshd","change",true],
+ ["root-editor-change","/root/.ssh/authorized_keys","/usr/bin/editor","change",true],
+ ["root-rotation","/root/.ssh/authorized_keys","/usr/bin/config-agent","creation",true],
+ ["user-rotation","/home/svc/.ssh/authorized_keys","/usr/bin/config-agent","change",true],
+ ["user-daemon-create","/home/dev/.ssh/authorized_keys","/usr/sbin/sshd","creation",true],
+ ["user-editor-change","/home/dev/.ssh/authorized_keys","/usr/bin/editor","change",true],
+ ["ordinary-read","/root/.ssh/authorized_keys","/usr/sbin/sshd","access",false],
+ ["copy-path","/srv/backup/root/.ssh/authorized_keys","/usr/sbin/sshd","creation",false],
+ ["different-case","/root/.ssh/Authorized_Keys","/usr/sbin/sshd","change",false],
+ ["known-hosts","/root/.ssh/known_hosts","/usr/sbin/sshd","change",false],
+ ["unrelated","/var/log/auth.log","/usr/sbin/sshd","change",false],
+ ["backup-suffix","/root/.ssh/authorized_keys.bak","/usr/sbin/sshd","creation",false]
+]

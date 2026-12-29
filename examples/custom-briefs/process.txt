@@ -1,0 +1,1 @@
+On Windows, ledger.exe spawned viewer.exe.

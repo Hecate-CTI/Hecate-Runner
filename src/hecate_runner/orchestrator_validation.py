@@ -190,6 +190,9 @@ def run_purple_team_validation(
         holdout_unavailable,
     )
 
+    if getattr(orch.settings, "draft_telemetry", None):
+        return
+
     try:
         from hecate_runner.notifications import notify_purple_team
 

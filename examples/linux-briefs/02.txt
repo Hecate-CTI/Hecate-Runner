@@ -1,0 +1,1 @@
+Review Linux cron file creation and change events for T1053.003. Check /etc/crontab, cron job directories and user spools. Distinguish maintenance and approved backup jobs.

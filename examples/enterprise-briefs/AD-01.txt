@@ -1,0 +1,1 @@
+Active Directory recorded members added to privileged directory groups.

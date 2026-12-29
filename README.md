@@ -4,6 +4,27 @@ Hecate-Runner coordinates threat intelligence intake, hunt generation, scheduled
 hunt execution, lab validation, publication and Slack operations. It imports
 [Hecate-Core](https://github.com/Hecate-CTI/Hecate-Core) in-process.
 
+## Extract behaviors from unfamiliar intelligence
+
+Start with the [product roadmap](docs/HECATE-ROADMAP.md). The first stage
+uses local Ollama inference to extract activities, source quotes and candidate
+telemetry from reports outside the existing profiles. See the
+[behavior extraction guide](docs/BEHAVIOR-EXTRACTION.md) for setup and limits.
+
+```bash
+.venv/bin/hecate-runner extract-behaviors examples/intelligence behavior-review.json
+```
+
+## Generate and test a hunt pack
+
+Use the [composition guide](docs/COMPILE-HUNTS.md) to generate a private review ZIP from a report and a telemetry inventory. The optional lab runs generated synthetic controls on a disposable Elastic node. It needs Docker and the cached image.
+
+```bash
+.venv/bin/hecate-runner generate-pack examples/composition/report.txt review.zip --telemetry examples/composition/telemetry.json --lab
+```
+
+For a workspace draft, use `draft --file REPORT --telemetry INVENTORY`. For the existing [profile packs and pilot](docs/GENERATE_PACK.md) use `generate-pack examples/reports profiles.zip --reports`. The profile library has its own predefined field assumptions and controls.
+
 ## Standalone Elastic pilot
 
 Start with the [first engagement guide](docs/ELASTIC-PILOT.md) and select from

@@ -46,7 +46,9 @@ from hecate_runner.commands.bas import (
     bas_synthesize_cmd,
     bas_verify_cmd,
 )
-from hecate_runner.commands.daemon import daemon_cmd
+from hecate_runner.commands.behaviors import extract_command
+from hecate_runner.commands.composition import compile_command
+from hecate_runner.commands.daemon import _print_result, daemon_cmd
 from hecate_runner.commands.deploy import (
     backtest_cmd,
     decommission_queries_cmd,
@@ -106,11 +108,11 @@ from hecate_runner.log_rotation import rotate_log_if_needed
 from hecate_runner.metrics import MetricsStore
 from hecate_runner.misp_poller import run_misp_poll
 from hecate_runner.orchestrator import (
-    RunResult,
     build_default_orchestrator,
     build_orchestrator_for_item,
 )
 from hecate_runner.otx_poller import run_otx_poll
+from hecate_runner.pack_generation import generate_pack
 from hecate_runner.parked_store import get_parked, list_parked, parked_dir, restore
 from hecate_runner.promotion_policy import evaluate_promotion, load_policy
 from hecate_runner.query_execution import ProposedQuery, get_provider, validate_guardrails
@@ -127,6 +129,10 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+
+app.command("generate-pack")(generate_pack)
+app.command("extract-behaviors")(extract_command)
+app.command("compile-hunts")(compile_command)
 app.command("publish-review")(publish_review)
 app.command("source-review")(source_review)
 app.add_typer(release_app, name="release")
@@ -231,7 +237,7 @@ def run(
         orch = build_default_orchestrator(settings)
     result = orch.run_once(dry_run=dry_run)
     _print_result(result)
-    raise typer.Exit(code=0 if result.ok else 1)
+    raise typer.Exit(code=result.exit_code)
 
 
 @app.command()
@@ -277,19 +283,6 @@ daemon = daemon_cmd
 app.command("daemon")(daemon)
 
 
-def _print_result(result: RunResult) -> None:
-    console.print()
-    console.print(f"[bold]Outcome:[/bold] {result.outcome}")
-    if result.detail:
-        console.print(f"[bold]Detail:[/bold] {result.detail}")
-    if result.hunt_id:
-        console.print(f"[bold]Hunt ID:[/bold] {result.hunt_id}")
-    if result.research_id:
-        console.print(f"[bold]Research ID:[/bold] {result.research_id}")
-    if result.draft_path:
-        console.print(f"[bold]Draft path:[/bold] {result.draft_path}")
-
-
 @app.command()
 def demo(
     keep: Annotated[
@@ -311,6 +304,9 @@ def demo(
 
 @app.command()
 def draft(
+    telemetry: Annotated[
+        Path | None, typer.Option(help="Use a local telemetry inventory for an unpublished review.")
+    ] = None,
     text: Annotated[
         str | None,
         typer.Argument(
@@ -359,7 +355,19 @@ def draft(
     if text is not None and file is not None:
         console.print("[red]Give the intelligence as an argument or with --file, not both.[/red]")
         raise typer.Exit(code=2)
-    if file is not None:
+    settings = Settings()
+    if telemetry is not None:
+        settings.draft_telemetry = telemetry.absolute()
+    if file is not None and settings.draft_telemetry:
+        from hecate_runner.report_input import read_report
+
+        try:
+            _, content = read_report(file)
+        except (OSError, ValueError, RecursionError):
+            raise typer.BadParameter(
+                "Expected a regular UTF-8 report or feed item up to 1 MiB"
+            ) from None
+    elif file is not None:
         content = file.read_text(encoding="utf-8")
     elif text is not None:
         content = text
@@ -370,12 +378,12 @@ def draft(
             "[red]No intelligence given: pass it as an argument, with --file, or on standard input.[/red]"
         )
         raise typer.Exit(code=2)
-    content = content.strip()
-    if not content:
+    if not settings.draft_telemetry:
+        content = content.strip()
+    if not content.strip():
         console.print("[red]The intelligence is empty.[/red]")
         raise typer.Exit(code=2)
 
-    settings = Settings()
     _configure_logging(settings)
     item = CTIItem(
         content=content,
@@ -389,7 +397,7 @@ def draft(
         dry_run=dry_run
     )
     _print_result(result)
-    raise typer.Exit(code=0 if result.ok else 1)
+    raise typer.Exit(code=result.exit_code)
 
 
 @app.command(name="otx-poll")

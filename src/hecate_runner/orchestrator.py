@@ -33,7 +33,12 @@ from hecate_runner.dead_letter import clear_retry
 from hecate_runner.draft_quality import InvalidDraftError, current_techniques
 from hecate_runner.estate_scope import EstateScopeFilter
 from hecate_runner.github_publisher import enqueue_hunt, sync_outbox
-from hecate_runner.hecate_client import HecateClient, HecateError, is_llm_upstream_error
+from hecate_runner.hecate_client import (
+    HecateClient,
+    HecateError,
+    HypothesisResult,
+    is_llm_upstream_error,
+)
 from hecate_runner.hunt_writer import (
     DraftHuntRequest,
     write_draft,
@@ -47,7 +52,7 @@ from hecate_runner.integration_checks import (
     find_missing_llm_credentials,
 )
 from hecate_runner.integration_health import record_health
-from hecate_runner.metrics import CycleMetrics, MetricsStore
+from hecate_runner.metrics import CycleMetrics, GenerationReport, LLMUsage, MetricsStore
 from hecate_runner.misp_publisher import enqueue_misp_hunt, sync_misp_outbox
 from hecate_runner.notifications import notify_draft_created
 from hecate_runner.orchestrator_derivations import (
@@ -75,7 +80,7 @@ from hecate_runner.orchestrator_derivations import (
     research_tradecraft_text as research_tradecraft_text,
 )
 from hecate_runner.orchestrator_enrichment import OrchestratorEnrichmentMixin
-from hecate_runner.orchestrator_grounding import OrchestratorGroundingMixin
+from hecate_runner.orchestrator_grounding import OrchestratorGroundingMixin, is_attack_reference
 from hecate_runner.orchestrator_intake import OrchestratorIntakeMixin
 from hecate_runner.orchestrator_publishing import OrchestratorPublishingMixin
 from hecate_runner.orchestrator_rules import OrchestratorRulesMixin
@@ -136,6 +141,20 @@ class RunResult:
     research_id: str | None = None
     parked_count: int = 0
     cooldown_remaining_sec: float | None = None
+    generation: GenerationReport | None = None
+    review_path: Path | None = None
+
+    @property
+    def exit_code(self) -> int:
+        if not self.ok:
+            return 1
+        if self.generation and self.generation.status in {
+            "no_queries",
+            "incomplete",
+            "replay_failed",
+        }:
+            return 2
+        return 0
 
     @property
     def ok(self) -> bool:
@@ -198,6 +217,24 @@ class Orchestrator(
         cti_provider: CTIProvider,
         notify: Callable[[RunResult], None] | None = None,
     ):
+        if settings.draft_telemetry:
+            # Review only. The local extractor owns the call budget and provider.
+            settings = settings.model_copy(
+                update={
+                    "research_enabled": False,
+                    "campaign_clustering_enabled": False,
+                    "anti_noise_triage": False,
+                    "source_evidence_enabled": False,
+                    "catalog_enrichment_enabled": False,
+                    "github_publishing_enabled": False,
+                    "misp_publishing_enabled": False,
+                    "siem_deploy_enabled": False,
+                    "bas_enabled": False,
+                    "lab_hit_probe_enabled": False,
+                    "slack_notify_intake": False,
+                    "slack_notify_purple_team": False,
+                }
+            )
         self.settings = settings
         self.hecate = hecate
         self.cti = cti_provider
@@ -370,8 +407,11 @@ class Orchestrator(
             specimen=specimen,
         )
 
+    _behavior_review: dict[str, Any] | None = None
+
     def _reset_cycle_context(self) -> None:
         """Reset primary-source and intelligence evidence state for a new cycle."""
+        self._behavior_review = None
         self._source_evidence = None
         self._source_evidence_llm_error = None
         self._enriched_context = ""
@@ -414,7 +454,7 @@ class Orchestrator(
 
     def _check_llm_preflight(self, parked_count: int, *, dry_run: bool) -> RunResult | None:
         """Abort before consuming quotas or creating drafts when LLM auth/health is known broken."""
-        if dry_run:
+        if dry_run or self.settings.draft_telemetry:
             return None
         reason = find_missing_llm_credentials(self.settings) or cached_llm_health_failure(
             self.settings
@@ -945,6 +985,19 @@ class Orchestrator(
         log.info("Research %s is ready as background context", research_id)
         return research_id, related_hunts, None
 
+    def _park_unsupported_review(self, item: CTIItem, parked_count: int, detail: str) -> RunResult:
+        if item.source != "manual":
+            park(self.settings.cti_queue_dir_resolved, item, detail)
+            parked_count += 1
+        self._advance_past(item)
+        self.metrics.generation = GenerationReport("no_queries", reason="no supported activity")
+        return RunResult(
+            outcome="no_actionable_cti",
+            generation=self.metrics.generation,
+            detail=detail,
+            parked_count=parked_count,
+        )
+
     def _execute_hypothesis_phase(
         self,
         item: CTIItem,
@@ -957,7 +1010,63 @@ class Orchestrator(
         parked_count: int,
     ) -> tuple[Any, RunResult | None]:
         """Synthesize threat hypothesis and structured indicator provenance."""
-        if sweep_inventory:
+        inventory_path = self.settings.draft_telemetry
+        if inventory_path:
+            if (
+                not self.settings.sigma_generation_enabled
+                or sweep_inventory
+                or item.metadata.get("reference_only")
+            ):
+                self._refund_reserved_slot(state)
+                return None, self._park_unsupported_review(
+                    item, parked_count, "Requires a behavior report and enabled Sigma generation"
+                )
+            from hecate_runner.commands.composition import draft_review
+
+            hypothesis_started = self.trail.elapsed
+            try:
+                with self.metrics.measure("behavior_extraction") as measured:
+                    review, usage = draft_review(
+                        item.content,
+                        inventory_path,
+                        self.settings.source_evidence_max_calls,
+                        self.settings.source_evidence_max_tokens,
+                    )
+                    measured.set_usage(LLMUsage.from_metadata(usage))
+                    self._behavior_review = review
+            except (ValueError, OSError, RecursionError):
+                failure = self._handle_item_failure(
+                    item,
+                    "generation_error",
+                    "Check the telemetry inventory and local extraction with extract-behaviors. No query written.",
+                    parked_count,
+                    state,
+                )
+                self.metrics.generation = GenerationReport(
+                    "incomplete", reason="inventory or extraction error"
+                )
+                failure.generation = self.metrics.generation
+                return None, failure
+            candidates = review["candidates"]
+            if not candidates:
+                self._refund_reserved_slot(state)
+                return None, self._park_unsupported_review(
+                    item,
+                    parked_count,
+                    f"{len(review['exclusions'])} excluded passages, {len(review['gaps'])} gaps",
+                )
+            primary = max(candidates, key=lambda rule: len(rule["terms"]))
+            hypothesis = HypothesisResult(
+                hypothesis=primary["hypothesis"],
+                justification="Review the reported operations against the declared telemetry and approved changes.",
+                data_sources=sorted({t["event.dataset"] for c in candidates for t in c["terms"]}),
+                observables=sorted({v for c in candidates for t in c["terms"] for v in t.values()}),
+                evidence=item.content[
+                    primary["evidence"][0][0]["start"] : primary["evidence"][0][0]["end"]
+                ],
+                false_positives=["Authorized changes and scheduled automation"],
+            )
+        elif sweep_inventory:
             log.info(
                 "CTI is an indicator dump (%d indicators, %d type(s)); building a sweep "
                 "draft directly instead of generating a behavioral hypothesis.",
@@ -1119,9 +1228,21 @@ class Orchestrator(
         parked_count: int,
     ) -> tuple[list[str], list[str], dict[str, TechniqueFact], RunResult | None]:
         """Ground extracted techniques against ATT&CK, platform scopes, and claim evidence."""
+        from hecate_agent.agents.llm.sigma.linux_events import linux_event
+
         model_techniques = list(hypothesis.techniques)
         cti_techniques = [str(t) for t in (item.metadata.get("techniques") or [])]
 
+        profile = linux_event(item.content) if not sweep_inventory else None
+        if profile and (
+            not item.content.strip().startswith(("Defensive Linux ", "Review Linux ", "Linux T"))
+            or item.source not in {"manual", "file"}
+            or (cti_techniques and cti_techniques != [profile.technique])
+            or (item.source_url and not is_attack_reference(item.source_url))
+            or item.metadata.get("indicators")
+            or item.metadata.get("reference_only")
+        ):
+            profile = None
         candidates: list[tuple[str, str]] = []
         self._wording_matched = []
         self._unevidenced_dropped = []
@@ -1179,6 +1300,27 @@ class Orchestrator(
                     item=item,
                 )
 
+            # A focused defensive brief requests a test, it does not report an
+            # observed incident. Do not expand its scope using model associations.
+            if profile:
+                hypothesis.techniques = [profile.technique]
+                cti_techniques = [profile.technique]
+                hypothesis.data_sources = [
+                    "endpoint_process_and_lineage"
+                    if profile.kind == "process"
+                    else "file_events_persistence"
+                ]
+                self._technique_evidence = [
+                    {
+                        "technique_id": profile.technique,
+                        "status": "requested",
+                        "passage": item.content[:220],
+                        "source": "brief",
+                        "behaviour": profile.title,
+                    }
+                ]
+                self.trail.step("scope", "Linux review requested for %s only", profile.technique)
+
             # Discard retired impairment labels before deriving tactics or
             # consuming a technique slot. Keep the original CTI as evidence.
             hypothesis.techniques = [
@@ -1220,7 +1362,7 @@ class Orchestrator(
                 protected=[*cti_techniques, *(tid for tid, _ in candidates), *observed_ids],
                 asserted=cti_techniques,
                 intel_text=self._primary_evidence_text(item),
-                specimen=self._specimen_platforms(item),
+                specimen=["Linux"] if profile else self._specimen_platforms(item),
             )
 
         if (
@@ -1405,6 +1547,7 @@ class Orchestrator(
                 req = DraftHuntRequest(
                     hunt_id=hunt_id,
                     threat_intel=item.content,
+                    behavior_review=self._behavior_review,
                     hypothesis=hypothesis,
                     generated_at=datetime.now(UTC),
                     research_id=research_id,
@@ -1511,19 +1654,103 @@ class Orchestrator(
             self.settings.max_indicator_sweeps_per_day,
         )
 
+        review_path = None
+        if req.behavior_review is not None and not req.generation_issue:
+            from hecate_runner.commands.composition import write_review
+            from hecate_runner.workspace_paths import workspace_path
+
+            # A rejected or changed predicate must never reappear via the ZIP.
+            expected = {c["eql"] for c in req.behavior_review["candidates"] if c["sigma"]}
+            actual = {
+                result.query.strip()
+                for rule in req.sigma_rules
+                if (result := rule.get("_transpile", {}).get("elastic_eql"))
+                and result.success
+                and result.query
+            }
+            if expected != actual or not actual:
+                req.generation_issue = "review differs from accepted translations"
+            else:
+                try:
+                    target = workspace_path(
+                        self.settings.hecate_workspace, ".hecate", "reviews", hunt_id + ".zip"
+                    )
+                    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    write_review(target, req.behavior_review)
+                    review_path = target
+                except (ValueError, OSError):
+                    req.generation_issue = "private review write failed"
+        report = self._generation_report(req)
+        self.metrics.generation = report
+        self.metrics.sigma_rules_produced = report.queries
+        self.trail.step("generation", "%s", report.summary)
         result = RunResult(
             outcome="draft_created",
+            generation=report,
+            review_path=review_path,
             detail=(f"activation_gate: {activation_gate_reason}" if activation_gate_reason else ""),
             hunt_id=hunt_id,
             draft_path=path,
             research_id=research_id,
         )
 
-        self._publish_github(hunt_id)
-        self._publish_misp(hunt_id)
-        self._notify_cycle(result)
+        if not self.settings.draft_telemetry:
+            self._publish_github(hunt_id)
+            self._publish_misp(hunt_id)
+            self._notify_cycle(result)
 
         return result
+
+    def _generation_report(self, req: DraftHuntRequest) -> GenerationReport:
+        if not self.settings.sigma_generation_enabled:
+            return GenerationReport("disabled")
+        # Count each accepted rule once, after the final translation and write.
+        rules = [
+            rule
+            for rule in req.sigma_rules
+            if any(
+                q.success and q.query and q.query.strip()
+                for q in rule.get("_transpile", {}).values()
+            )
+        ]
+        runs = [r.get("purple_team") or {} for r in rules]
+        tested = [r for r in runs if r.get("replay_events", 0) > 0]
+        matched = sum(r.get("status") == "self_consistent" for r in tested)
+        held = [r.get("holdout", {}).get("status") for r in tested]
+        failed = sum(status in {"failed", "error"} for status in held)
+        reason = req.generation_issue
+        if not rules:
+            status = "no_queries"
+            reason = reason or (
+                "proposal rejected" if req.sigma_rejections else "no supported rule"
+            )
+        elif reason or len(rules) != len(req.sigma_rules):
+            status = "incomplete"
+            reason = reason or "missing native translation"
+        elif failed or matched != len(tested) or any(r.get("status") == "error" for r in runs):
+            status = "replay_failed"
+        elif len(tested) != len(rules):
+            status = "untested" if not tested else "partially_tested"
+        elif held.count("passed") == len(rules):
+            status = "synthetic_holdout_passed"
+        else:
+            status = "replay_only"
+        return GenerationReport(
+            status,
+            len(rules),
+            len(req.sigma_rejections),
+            len(tested),
+            matched,
+            held.count("passed"),
+            failed,
+            reason,
+            sequences=req.behavior_review["summary"]["sequences"]
+            if req.behavior_review and not req.generation_issue
+            else 0,
+            gaps=len(req.behavior_review["gaps"])
+            if req.behavior_review
+            else len(req.review_gaps or []),
+        )
 
     def _run_body(self, state: OrchestratorState, *, dry_run: bool) -> RunResult:
         """Execute one orchestrator cycle through its modular pipeline stages."""
@@ -1604,8 +1831,10 @@ class Orchestrator(
                     )
 
         # 1c. Route tiny narrative-free indicator sweeps to watchlist before quota spend.
-        if watchlist_result := self._route_small_sweep_to_watchlist(
-            item, parked_count=parked_count, dry_run=dry_run
+        if not self.settings.draft_telemetry and (
+            watchlist_result := self._route_small_sweep_to_watchlist(
+                item, parked_count=parked_count, dry_run=dry_run
+            )
         ):
             return watchlist_result
 

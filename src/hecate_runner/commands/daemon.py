@@ -53,6 +53,10 @@ def _get_configure_logging() -> Any:
 def _print_result(result: RunResult) -> None:
     console.print()
     console.print(f"[bold]Outcome:[/bold] {result.outcome}")
+    if result.generation:
+        console.print(result.generation.summary, markup=False)
+    if result.review_path:
+        console.print(f"Private review {result.review_path}", markup=False)
     if result.detail:
         console.print(f"[bold]Detail:[/bold] {result.detail}")
     if result.hunt_id:

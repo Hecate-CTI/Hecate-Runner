@@ -1,0 +1,1 @@
+Directory replication rights were used in Windows Security event 4662.

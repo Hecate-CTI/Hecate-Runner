@@ -1,0 +1,1 @@
+Microsoft Graph: an application was granted permission Calendars.Read.

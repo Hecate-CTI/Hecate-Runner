@@ -6,6 +6,7 @@ import logging
 import re
 from collections import Counter
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote, urlsplit
 
 from hecate_agent.core.grounding import (
     audit_draft,
@@ -42,6 +43,17 @@ def _strip_cti_boilerplate(text: str, source: str) -> str:
     return text
 
 
+def is_attack_reference(url: str) -> bool:
+    """Technique pages document many unrelated examples, platforms and actors."""
+    try:
+        parsed = urlsplit(url)
+        return parsed.hostname == "attack.mitre.org" and bool(
+            re.fullmatch(r"/techniques/T[0-9]{4}(?:/[0-9]{3})?/?", unquote(parsed.path), re.I)
+        )
+    except ValueError:
+        return False
+
+
 class OrchestratorGroundingMixin:
     """Mixin providing primary-source evidence extraction, claim auditing, and grounding."""
 
@@ -70,7 +82,13 @@ class OrchestratorGroundingMixin:
 
         cti_body = _strip_cti_boilerplate(item.content, item.source)
         texts = [("cti", strip_page_furniture(report_body_text(cti_body)))]
-        if self._source_evidence is not None and self._source_evidence.text:
+        if (
+            self._source_evidence is not None
+            and self._source_evidence.text
+            and not is_attack_reference(
+                getattr(self._source_evidence, "url", "") or item.source_url
+            )
+        ):
             source = strip_page_furniture(report_body_text(self._source_evidence.text))
             if item.source == "github_poc":
                 from hecate_agent.core.command_rules import without_tooling_sections
@@ -457,6 +475,9 @@ class OrchestratorGroundingMixin:
         from hecate_agent.core.source_evidence import report_urls
 
         urls = report_urls(item.content, item.source_url)
+        if any(is_attack_reference(url) for url in urls):
+            self.trail.step("source", "ATT&CK technique pages retained as references only")
+            urls = [url for url in urls if not is_attack_reference(url)]
         if not urls:
             self.trail.step("source", "no report link in the item; drafting from the feed text")
             return

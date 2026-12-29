@@ -194,3 +194,13 @@ constraint-dependencies = [
 
 [tool.uv.sources]
 hecate-agent = { path = "../Hecate-Core", editable = true }
+
+[tool.hatch.build.targets.wheel.force-include]
+"deploy/hunt-pilot/pilot.py" = "hecate_runner/pack_data/pilot.py"
+"deploy/hunt-pilot/correlation.py" = "hecate_runner/pack_data/correlation.py"
+"deploy/hunt-pilot/task_fields.py" = "hecate_runner/pack_data/task_fields.py"
+"deploy/hunt-pilot/schedule.py" = "hecate_runner/pack_data/schedule.py"
+"deploy/hunt-pilot/summary.py" = "hecate_runner/pack_data/summary.py"
+"deploy/hunt-pilot/scope.example.json" = "hecate_runner/pack_data/scope.example.json"
+"deploy/hunt-pilot/reader-role.example.json" = "hecate_runner/pack_data/reader-role.example.json"
+"LICENSE" = "hecate_runner/pack_data/LICENSE"

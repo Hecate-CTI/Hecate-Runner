@@ -247,6 +247,8 @@ def notify_draft_created(settings: Settings, result: RunResult) -> None:
             f"Status: `planning` — human review required before execution.{parked_note}"
         )
 
+    if result.generation:
+        text += f"\n{result.generation.summary}"
     attachments = build_draft_card(result, interactive=settings.slack_interactive_enabled)
     router.post_message(settings.slack_channel_hunts_exec, text, attachments=attachments)
 

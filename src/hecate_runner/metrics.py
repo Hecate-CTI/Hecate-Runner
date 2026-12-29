@@ -152,6 +152,32 @@ class StageMeasurement:
         self.status = status
 
 
+@dataclass(frozen=True)
+class GenerationReport:
+    """Delivery of query artifacts is distinct from saving a planning document."""
+
+    status: str
+    queries: int = 0
+    rejected: int = 0
+    replayed: int = 0
+    matched: int = 0
+    holdout_passed: int = 0
+    holdout_failed: int = 0
+    reason: str = ""
+    sequences: int = 0
+    gaps: int = 0
+    release_eligible: bool = field(default=False, init=False)
+
+    @property
+    def summary(self) -> str:
+        reason = f" ({self.reason})" if self.reason else ""
+        return (
+            f"Generation {self.status}{reason} | native rules {self.queries} | sequences {self.sequences} | gaps {self.gaps} | "
+            f"{self.rejected} rejected | synthetic replay {self.matched}/{self.replayed} matched | "
+            f"holdout {self.holdout_passed} passed, {self.holdout_failed} failed | release blocked"
+        )
+
+
 class CycleMetrics:
     """Metrics accumulated for one Runner cycle."""
 
@@ -163,6 +189,7 @@ class CycleMetrics:
         self.source_id = ""
         self._stages: list[StageMetric] = []
         self.sigma_rules_produced = 0
+        self.generation: GenerationReport | None = None
 
     def measure(self, stage: str) -> StageMeasurement:
         return StageMeasurement(self, stage)
@@ -186,6 +213,7 @@ class CycleMetrics:
         stages.append(asdict(StageMetric(stage="cycle", duration_ms=duration_ms)))
         return {
             "schema_version": 2,
+            **({"generation": asdict(self.generation)} if self.generation else {}),
             "sigma_rules_produced": self.sigma_rules_produced,
             "cycle_id": self.cycle_id,
             "started_at": self.started_at.isoformat(),
@@ -446,6 +474,8 @@ class _CycleCounts:
     hunts: set[Any] = field(default_factory=set)
     rules: int = 0
     rules_known: bool = True
+    drafts: set[Any] = field(default_factory=set)
+    with_queries: set[Any] = field(default_factory=set)
     sources: set[str] = field(default_factory=set)
 
     def add(self, record: Mapping[str, Any]) -> None:
@@ -454,8 +484,14 @@ class _CycleCounts:
         if source and source != "unknown":
             self.sources.add(str(source))
         if record.get("outcome") == "draft_created" and record.get("hunt_id"):
-            self.hunts.add(record["hunt_id"])
+            hunt_id = record["hunt_id"]
+            self.drafts.add(hunt_id)
             rules = record.get("sigma_rules_produced")
+            if type(rules) is int and rules > 0:
+                self.with_queries.add(hunt_id)
+            # Legacy records do not distinguish an unmeasured cycle from a document-only draft.
+            if "generation" not in record or hunt_id in self.with_queries:
+                self.hunts.add(hunt_id)
             if type(rules) is int and rules >= 0:
                 self.rules += rules
             else:
@@ -572,6 +608,8 @@ class MetricsStore:
             for name in (
                 "completed_cycles",
                 "hunts_completed",
+                "drafts_saved",
+                "drafts_with_queries",
                 "sigma_rules_produced",
                 "total_cost_usd",
                 "spend_today_usd",
@@ -643,6 +681,8 @@ class MetricsStore:
             "window_days": days,
             "completed_cycles": counts.completed_cycles,
             "hunts_completed": len(counts.hunts),
+            "drafts_saved": len(counts.drafts),
+            "drafts_with_queries": len(counts.with_queries),
             "sigma_rules_produced": counts.rules if counts.rules_known else None,
             "total_cost_usd": cost(aggregates),
             "spend_today_usd": cost(today),
