@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from pathlib import Path
 from typing import Annotated, Any
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import typer
 import yaml
@@ -17,6 +15,7 @@ from pydantic import ValidationError
 
 from hecate_runner.commands.behaviors import analyze_reports, local_session, reports
 from hecate_runner.draft_quality import rule_problem
+from hecate_runner.pack_generation import review_archive, save_review
 
 
 def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -129,10 +128,10 @@ def _guide(rule: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _write(output: Path, review: dict[str, Any]) -> None:
+def write_review(output: Path, review: dict[str, Any]) -> None:
     files = {
         "composition.json": _json(review),
-        "README.md": "# Private review only\n\nThese hypotheses require field verification, scoped testing and analyst review. No alerting or deployment is authorized. See composition.json for gaps and exclusions. Evidence offsets are zero-based Unicode positions in the report content, with exclusive ends. The source key hashes the original file.\n",
+        "README.md": "# Private review only\n\nThese hypotheses require field verification, scoped testing and analyst review. No alerting or deployment is authorized. See composition.json for gaps and exclusions. Evidence offsets are zero-based Unicode positions in the report content, with exclusive ends. The source key hashes the original input file for batch builds or the supplied report content for intake drafts.\n",
     }
     for rule in review["candidates"]:
         prefix = "hunts/" + rule["id"] + "/"
@@ -145,15 +144,24 @@ def _write(output: Path, review: dict[str, Any]) -> None:
             files[prefix + "rule.yml"] = yaml.safe_dump(
                 rule["sigma"], sort_keys=False, allow_unicode=True
             )
-    files["manifest.json"] = _json({key: _hash(value) for key, value in files.items()})
-    with os.fdopen(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
-        try:
-            with ZipFile(stream, "w") as archive:
-                for name, content in sorted(files.items()):
-                    archive.writestr(ZipInfo(name), content, compress_type=ZIP_DEFLATED)
-        except Exception:
-            output.unlink(missing_ok=True)
-            raise
+    save_review(output, review_archive({name: content.encode() for name, content in files.items()}))
+
+
+def load_inventory(path: Path) -> Inventory:
+    return Inventory.model_validate(_read(path, 1048576))
+
+
+def draft_review(
+    text: str, inventory_path: Path, max_calls: int, max_tokens: int
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Use the same extraction and verification as a local single-report pack."""
+    inventory = load_inventory(inventory_path)
+    if len(text.encode()) > 1048576:
+        raise ValueError("Report exceeds the input limit")
+    sha = "sha256:" + _hash(text)
+    texts = {sha: text}
+    doc = analyze_reports(texts, 0, local_session(max_calls, max_tokens))
+    return compile_review(texts, doc, inventory), doc["sources"][sha]["usage"]
 
 
 def compile_command(
@@ -165,6 +173,9 @@ def compile_command(
     ] = None,
     max_calls: int = typer.Option(16, min=1),
     max_tokens: int = typer.Option(128000, min=1),
+    lab: Annotated[
+        bool, typer.Option(help="Replay generated controls in isolated Elastic.")
+    ] = False,
 ) -> None:
     """Compose private EQL and Sigma drafts. Uses local Qwen unless replaying evidence."""
     try:
@@ -175,7 +186,7 @@ def compile_command(
             or not output.parent.is_dir()
         ):
             raise ValueError("Choose a new .zip file in an existing directory")
-        inventory = Inventory.model_validate(_read(telemetry, 1048576))
+        inventory = load_inventory(telemetry)
         texts, duplicates = reports(source)
         calls = 0
         if behaviors is None:
@@ -185,11 +196,23 @@ def compile_command(
         else:
             doc = _read(behaviors, 67108864)
         review = compile_review(texts, doc, inventory)
-        _write(output, review)
+        if lab and review["candidates"]:
+            from hecate_runner.pack_lab import replay_composed
+
+            review["lab"] = replay_composed(review["candidates"])
+            typer.echo(
+                "Synthetic Elastic controls passed. Independent validation and release pending."
+            )
+        write_review(output, review)
     except ValidationError as exc:
         typer.echo(
             "HOLD Invalid telemetry mapping. Check required keys, field names and vocabulary.",
             err=True,
+        )
+        raise typer.Exit(code=1) from exc
+    except RuntimeError as exc:
+        typer.echo(
+            "HOLD Local validation failed. Check Docker and the pinned Elastic image.", err=True
         )
         raise typer.Exit(code=1) from exc
     except (OSError, UnicodeError, RecursionError) as exc:

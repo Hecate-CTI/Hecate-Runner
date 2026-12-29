@@ -15,25 +15,15 @@ telemetry from reports outside the existing profiles. See the
 .venv/bin/hecate-runner extract-behaviors examples/intelligence behavior-review.json
 ```
 
-## Compose queries from new intelligence
+## Generate and test a hunt pack
 
-Use the [composition guide](docs/COMPILE-HUNTS.md) to generate private EQL
-and Sigma drafts from evidence and a declared telemetry vocabulary. Review
-the source links and gaps before any testing or release.
+Use the [composition guide](docs/COMPILE-HUNTS.md) to generate a private review ZIP from a report and a telemetry inventory. The optional lab runs generated synthetic controls on a disposable Elastic node. It needs Docker and the cached image.
 
 ```bash
-.venv/bin/hecate-runner compile-hunts examples/composition/report.txt review.zip --telemetry examples/composition/telemetry.json
+.venv/bin/hecate-runner generate-pack examples/composition/report.txt review.zip --telemetry examples/composition/telemetry.json --lab
 ```
 
-## Generate a hunt pack
-
-Use the [hunt pack generator](docs/GENERATE_PACK.md) to turn source briefs
-or Hecate feed items into a review ZIP with Elastic EQL, applicable Sigma rules, test results and a read-only pilot.
-With the paired Core and Runner environment installed, try a sample report.
-
-```bash
-.venv/bin/hecate-runner generate-pack examples/reports review.zip --reports
-```
+For a workspace draft, use `draft --file REPORT --telemetry INVENTORY`. For the existing [profile packs and pilot](docs/GENERATE_PACK.md) use `generate-pack examples/reports profiles.zip --reports`. The profile library has its own predefined field assumptions and controls.
 
 ## Standalone Elastic pilot
 

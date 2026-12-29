@@ -606,6 +606,12 @@ class Settings(BaseSettings):
         alias="HECATE_RUNNER_DAEMON_INTERVAL_SEC",
         description="Seconds to sleep between checks when the CTI intake queue is empty in daemon mode.",
     )
+    draft_telemetry: Path | None = Field(
+        default=None,
+        alias="HECATE_RUNNER_DRAFT_TELEMETRY",
+        description="Local inventory for private, source-bound draft generation. Disables automatic publishing and SIEM actions for these reviews.",
+    )
+
     sigma_generation_enabled: bool = Field(
         default=True,
         alias="HECATE_RUNNER_SIGMA_GENERATION_ENABLED",

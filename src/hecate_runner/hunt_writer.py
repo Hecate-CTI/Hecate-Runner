@@ -45,6 +45,8 @@ class DraftHuntRequest:
     sigma_rules: list[dict[str, Any]] = field(default_factory=list)
     sigma_rejections: list[dict[str, str]] = field(default_factory=list)
     sigma_rule_dir: str = ""
+    generation_issue: str = ""
+    behavior_review: dict[str, Any] | None = None
     #: Rendered grounding audit (see grounding.py). Empty renders nothing, so
     #: a draft written before the audit runs is simply missing the section
     #: rather than claiming a clean result it never computed.

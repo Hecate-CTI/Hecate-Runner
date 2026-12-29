@@ -2274,3 +2274,59 @@ def test_invalid_metadata_parks_before_generation_and_refunds(
     assert len(list_parked(settings.cti_queue_dir_resolved)) == 1
     assert not list(workspace.rglob("H-*.md"))
     mock_hecate.sigma_generator.assert_not_called()
+
+
+def test_saved_placeholder_is_not_a_completed_query(settings, file_queue_with_cti, mock_hecate):
+    import json
+
+    mock_hecate.sigma_generator.return_value = SigmaResult(
+        success=False, error="Failed to parse JSON: private value"
+    )
+    orch = Orchestrator(settings, mock_hecate, file_queue_with_cti)
+    result = orch.run_once()
+    assert result.outcome == "draft_created" and result.draft_path.exists()
+    assert result.exit_code == 2 and result.generation.status == "no_queries"
+    assert result.generation.reason == "invalid model JSON"
+    record = json.loads(settings.metrics_file.read_text().splitlines()[-1])
+    assert record["generation"]["queries"] == 0
+    assert "private value" not in str(record["generation"])
+    assert not record["generation"]["release_eligible"]
+
+
+@pytest.mark.parametrize(
+    ("status", "holdout", "expected"),
+    [
+        ("no_match", "failed", "replay_failed"),
+        ("self_consistent", "failed", "replay_failed"),
+        ("baseline_match", "passed", "replay_failed"),
+        ("self_consistent", "unavailable", "replay_only"),
+        ("self_consistent", "passed", "synthetic_holdout_passed"),
+    ],
+)
+def test_existing_replay_evidence_is_reported_once_per_rule(
+    status, holdout, expected, settings, file_queue_with_cti, mock_hecate
+):
+    from types import SimpleNamespace
+
+    from hecate_runner.orchestrator import RunResult
+
+    orch = Orchestrator(settings, mock_hecate, file_queue_with_cti)
+    translation = SimpleNamespace(success=True, query="example")
+    rule = {
+        "_transpile": {"elastic_eql": translation, "other": translation},
+        "purple_team": {"replay_events": 8, "status": status, "holdout": {"status": holdout}},
+    }
+    report = orch._generation_report(
+        SimpleNamespace(
+            sigma_rules=[rule],
+            sigma_rejections=[],
+            generation_issue="",
+            behavior_review=None,
+            review_gaps=[],
+        )
+    )
+    assert report.status == expected and report.queries == report.replayed == 1
+    assert not report.release_eligible
+    assert RunResult(outcome="draft_created", generation=report).exit_code == (
+        2 if expected == "replay_failed" else 0
+    )

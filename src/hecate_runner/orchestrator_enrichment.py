@@ -58,6 +58,10 @@ class OrchestratorEnrichmentMixin:
         parked_count: int,
     ) -> tuple[str, str, bool, dict[str, int], RunResult | None]:
         """Prepare primary evidence, then gather separately labeled enrichment."""
+        if self.settings.draft_telemetry:
+            # No source fetches, secondary context, or intake notifications.
+            narrative = self._item_has_narrative(item, _indicator_only_source(item))
+            return item.content, "", narrative, self._sweep_inventory(item, narrative), None
         self._send_threat_intake_notification(item)
 
         source_is_indicator_only = _indicator_only_source(item)

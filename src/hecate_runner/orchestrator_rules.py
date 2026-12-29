@@ -19,7 +19,7 @@ from hecate_runner.context_metrics import log_payload_metrics
 from hecate_runner.cti import CTIItem
 from hecate_runner.cti.reference_rules import reference_candidates
 from hecate_runner.draft_quality import current_techniques, validate_markdown
-from hecate_runner.hecate_client import HecateError, is_llm_upstream_error
+from hecate_runner.hecate_client import HecateError, SigmaResult, is_llm_upstream_error
 from hecate_runner.hunt_writer import DraftHuntRequest, render_draft
 from hecate_runner.native_queries import transpile_and_write_native
 from hecate_runner.orchestrator_derivations import _RULE_IOC_RE
@@ -560,9 +560,27 @@ class OrchestratorRulesMixin:
             sigma_started = self.trail.elapsed
             try:
                 with self.metrics.measure("sigma_generation") as measured:
-                    result = self.hecate.sigma_generator(
-                        payload, out_dir, timeout_sec=self.settings.sigma_timeout_sec
-                    )
+                    if req.behavior_review is not None:
+                        result = SigmaResult(
+                            success=True,
+                            rules=[
+                                {
+                                    "title": c["title"],
+                                    "logsource_category": c["sigma"]["logsource"]["service"],
+                                    "rule_yaml": yaml.safe_dump(
+                                        c["sigma"], sort_keys=False, allow_unicode=True
+                                    ),
+                                    "origin": "deterministic",
+                                    "level": "low",
+                                }
+                                for c in req.behavior_review["candidates"]
+                                if c["sigma"]
+                            ],
+                        )
+                    else:
+                        result = self.hecate.sigma_generator(
+                            payload, out_dir, timeout_sec=self.settings.sigma_timeout_sec
+                        )
                     measured.set_usage(result.usage)
                     from hecate_runner.sigma_review_gate import discard_rejected_rules
 
@@ -576,6 +594,7 @@ class OrchestratorRulesMixin:
                     if not result.success or not result.rules:
                         measured.set_status("partial")
             except HecateError as exc:
+                req.generation_issue = "generator error"
                 if is_llm_upstream_error(str(exc)):
                     self._sigma_upstream_error = str(exc)
                 self.trail.step(
@@ -622,6 +641,16 @@ class OrchestratorRulesMixin:
             self._log_rule_review(result.rules or [], result.review_gaps)
 
             if not result.success or not result.rules:
+                req.generation_issue = (
+                    "invalid model JSON"
+                    if any(
+                        "failed to parse json" in str(msg).lower()
+                        for msg in [result.error, *result.rejected]
+                    )
+                    else "proposal rejected"
+                    if req.sigma_rejections
+                    else "no supported rule"
+                )
                 upstream_reasons = [
                     reason
                     for reason in [result.error or "", *result.rejected]
@@ -697,7 +726,7 @@ class OrchestratorRulesMixin:
             if self.settings.purple_team_validation_enabled:
                 self._run_purple_team_validation(req, result.rules, out_dir, item)
 
-            if getattr(self.settings, "bas_enabled", False):
+            if not self.settings.draft_telemetry and getattr(self.settings, "bas_enabled", False):
                 self._run_bas_validation(req, result.rules, out_dir, item)
 
         for warning in result.warnings:
@@ -706,7 +735,6 @@ class OrchestratorRulesMixin:
             else:
                 log.info("Sigma drafting note for %s: %s", req.hunt_id, warning)
 
-        self.metrics.sigma_rules_produced += len(result.rules)
         req.sigma_rules = result.rules
         req.review_gaps = result.review_gaps
 
@@ -722,6 +750,7 @@ class OrchestratorRulesMixin:
                         r_path, r_yaml, workspace=workspace
                     )
                 except (OSError, ValueError, RuntimeError) as t_err:
+                    req.generation_issue = "native query refresh failed"
                     log.error("Cannot refresh native queries for %s: %s", r_path.name, t_err)
                     self.trail.step("sigma", "Stopped before deploy and probe for %s", req.hunt_id)
                     return
@@ -732,7 +761,7 @@ class OrchestratorRulesMixin:
                 "skipped validation, SIEM deploy, and lab probe for parked draft %s",
                 req.hunt_id,
             )
-        else:
+        elif not self.settings.draft_telemetry:
             if getattr(self.settings, "siem_deploy_enabled", False):
                 req.siem_deployments = self._deploy_native_queries(req, result.rules, out_dir)
             if getattr(self.settings, "lab_hit_probe_enabled", True):
@@ -749,6 +778,7 @@ class OrchestratorRulesMixin:
         try:
             _save_rendered_draft(path, req)
         except OSError as exc:
+            req.generation_issue = "draft update failed"
             log.warning(
                 "Generated %d Sigma rule(s) for %s but could not rewrite the draft (%s); "
                 "the rule files are still at %s.",

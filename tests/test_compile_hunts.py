@@ -153,3 +153,128 @@ def test_reject_duplicate_keys_before_inference(tmp_path, sample):
     assert (
         run(src, tmp_path / "out.zip", inventory=mapping).exit_code == 1 and factory.call_count == 1
     )
+
+
+def test_generate_pack_uses_same_compiler_for_saved_evidence(tmp_path, sample):
+    src, saved, factory = sample
+    out, legacy = tmp_path / "review.zip", tmp_path / "legacy.zip"
+    assert run(src, legacy, saved).exit_code == 0
+    result = CliRunner().invoke(
+        app,
+        [
+            "generate-pack",
+            str(src),
+            str(out),
+            "--telemetry",
+            str(INVENTORY),
+            "--behaviors",
+            str(saved),
+        ],
+    )
+    assert result.exit_code == 0 and factory.call_count == 1
+    assert out.read_bytes() == legacy.read_bytes()
+
+
+@pytest.mark.parametrize("case", ["exact", "excluded", "invalid", "rejected"])
+def test_private_cycle_uses_existing_gates_and_never_publishes(
+    case, tmp_path, settings, mock_hecate, monkeypatch
+):
+    from hecate_runner.cti.base import CTIItem
+    from hecate_runner.orchestrator import build_orchestrator_for_item
+
+    monkeypatch.setattr("hecate_runner.orchestrator.HecateClient", lambda **_: mock_hecate)
+    provider = MagicMock()
+    monkeypatch.setattr(behaviors, "OllamaProvider", provider)
+    settings.draft_telemetry = INVENTORY if case != "invalid" else tmp_path / "missing.json"
+    settings.bas_enabled = settings.siem_deploy_enabled = settings.lab_hit_probe_enabled = True
+    settings.github_publishing_enabled = settings.misp_publishing_enabled = True
+    settings.purple_team_validation_enabled = True
+    sentence = "On Windows, comet.exe spawned orbit.exe."
+    text = "# Recommendations\n" + sentence if case == "excluded" else sentence
+    orch = build_orchestrator_for_item(settings, CTIItem(source="manual", content=text))
+    if case == "rejected":
+        monkeypatch.setattr(
+            "hecate_runner.sigma_review_gate.discard_rejected_rules",
+            lambda rules, **kwargs: ([], [{"title": "held", "reason": "held for review"}]),
+        )
+    side_effect = MagicMock()
+    for method in (
+        "_publish_github",
+        "_publish_misp",
+        "_notify_cycle",
+        "_deploy_native_queries",
+        "_run_bas_validation",
+        "_send_threat_intake_notification",
+        "_lookup_osint",
+    ):
+        monkeypatch.setattr(orch, method, side_effect)
+    monkeypatch.setattr("hecate_runner.notifications.notify_purple_team", side_effect)
+    result = orch.run_once()
+    side_effect.assert_not_called()
+    for method in ("hypothesis_generator", "research_new", "source_evidence", "sigma_generator"):
+        getattr(mock_hecate, method).assert_not_called()
+    provider.return_value.complete.assert_not_called()
+    assert result.generation and not result.generation.release_eligible, result
+    if case == "exact":
+        assert result.exit_code == 0 and result.generation.queries == 1
+        assert result.review_path and result.review_path.stat().st_mode & 0o777 == 0o600
+        with ZipFile(result.review_path) as z:
+            review = json.loads(z.read("composition.json"))
+            assert len(review["candidates"]) == 1
+            query = review["candidates"][0]["eql"]
+            assert "comet.exe" in query and "orbit.exe" in query
+            assert (
+                query
+                == next((settings.hecate_workspace / "queries").rglob("*.eql")).read_text().strip()
+            )
+    else:
+        assert result.exit_code != 0 and not result.review_path and not result.generation.queries
+        assert not list(settings.hecate_workspace.rglob("*.zip"))
+        assert result.generation.status == ("incomplete" if case == "invalid" else "no_queries")
+
+
+@pytest.mark.parametrize("failed", [True, False])
+def test_mapped_lab_reuses_pack_replay_and_holds_mismatches(tmp_path, sample, monkeypatch, failed):
+    from contextlib import nullcontext
+
+    from hecate_runner import pack_lab
+
+    src, saved, _ = sample
+    out = tmp_path / "tested.zip"
+    replay = MagicMock(side_effect=ValueError("mismatched IDs") if failed else None)
+    monkeypatch.setattr(pack_lab, "_node", lambda: nullcontext("lab"))
+    monkeypatch.setattr(pack_lab, "_enterprise", replay)
+    result = CliRunner().invoke(
+        app,
+        [
+            "generate-pack",
+            str(src),
+            str(out),
+            "--telemetry",
+            str(INVENTORY),
+            "--behaviors",
+            str(saved),
+            "--lab",
+        ],
+    )
+    replay.assert_called_once()
+    datasets = replay.call_args.args[2]
+    assert len(datasets) == 3
+    sequence = next(data for data in datasets.values() if "late end" in data["labels"])
+    assert {"outside end", "different actor end", "reverse end", "missing actor end"} <= set(
+        sequence["labels"]
+    )
+    assert next(iter(sequence["expected"].values()))["selected"] == [["0", "1"]]
+    if failed:
+        assert result.exit_code != 0 and not out.exists()
+    else:
+        assert result.exit_code == 0
+        with ZipFile(out) as z:
+            report = json.loads(z.read("composition.json"))
+            lab = report["lab"]
+            assert not lab["release_eligible"] and set(lab["checks"]) == set(datasets)
+            for rule in report["candidates"]:
+                assert (
+                    lab["checks"][rule["id"]]["eql_sha256"]
+                    == hashlib.sha256(rule["eql"].encode()).hexdigest()
+                )

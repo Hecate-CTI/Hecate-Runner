@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import time
@@ -11,9 +12,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+import yaml
 from hecate_agent.agents.llm.sigma.enterprise import EnterpriseRule
 
-from hecate_runner.enterprise_controls import compare, corpus_key
+from hecate_runner.enterprise_controls import check_sigma, compare, composed_controls, corpus_key
 
 IMAGE = "docker.elastic.co/elasticsearch/elasticsearch@sha256:413d8df69823e9f41f6008f025fcbaf31a5849ab9c74894731d7ded65543cd56"
 
@@ -158,7 +160,7 @@ def _enterprise(cid: str, rules: list[EnterpriseRule], datasets: dict[str, dict[
         name = "controls-" + key.lower()
         fields = {k: {"type": "keyword"} for row in data["rows"] for k in row}
         fields["@timestamp"] = {"type": "date"}
-        if "source.ip" in fields:
+        if "source.ip" in fields and "labels" not in data:
             fields["source.ip"] = {"type": "ip"}
         _create_index(cid, name, fields)
         lines = []
@@ -178,6 +180,46 @@ def _enterprise(cid: str, rules: list[EnterpriseRule], datasets: dict[str, dict[
             body = {"query": query, "filter": {"terms": data["scope"]}, "size": 1000}
             response = _request(cid, name + "/_eql/search", json.dumps(body))
             compare(rule, response, data["expected"][rule.code])
+
+
+def replay_composed(candidates: list[dict[str, Any]]) -> dict[str, Any]:
+    """Use the existing pack replay and exact event comparisons for mapped reports."""
+    if not 1 <= len(candidates) <= 64:
+        raise ValueError("Replay requires 1 to 64 mapped candidates per review")
+    rules = []
+    datasets = {}
+    checks = {}
+    for candidate in candidates:
+        code = candidate["id"]
+        rule = EnterpriseRule(
+            code,
+            code,
+            candidate["title"],
+            (),
+            tuple(candidate["fields"]),
+            candidate["eql"],
+            yaml.safe_dump(candidate["sigma"], sort_keys=False, allow_unicode=True)
+            if candidate["sigma"]
+            else None,
+        )
+        controls = composed_controls(candidate)
+        check_sigma(rule, controls, mapped=True)
+        rules.append(rule)
+        datasets[code] = controls
+        checks[code] = {
+            "eql_sha256": hashlib.sha256(rule.eql.encode()).hexdigest(),
+            "sigma": "passed" if rule.sigma else "native sequence only",
+            "controls": controls["labels"],
+            "expected_ids": controls["expected"][code]["selected"],
+        }
+    replay({}, [], {}, rules=rules, datasets=datasets)
+    return {
+        "status": "synthetic_controls_passed",
+        "release_eligible": False,
+        "image": IMAGE,
+        "scope": "Generated keyword examples and exact scoped event IDs. No independent holdout or representative telemetry.",
+        "checks": checks,
+    }
 
 
 def replay(

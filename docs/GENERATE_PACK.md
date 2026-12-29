@@ -9,6 +9,8 @@ run these commands from the Runner directory or the extracted operator kit.
 .venv/bin/hecate-runner generate-pack examples/custom-briefs custom.zip
 ```
 
+For custom inventory mappings, use [generate-pack with telemetry](COMPILE-HUNTS.md). It shares the pack writer and optional isolated lab. Its private review ZIP excludes pilot execution tools. The profile instructions below apply when no inventory is supplied.
+
 ## From reports
 
 Pass a directory of local UTF-8 text reports or Hecate JSON feed items with a

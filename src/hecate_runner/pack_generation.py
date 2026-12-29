@@ -5,17 +5,18 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import re
+import os
 import uuid
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import typer
 import yaml
 from hecate_agent.agents.llm.sigma.enterprise import EnterpriseRule, enterprise_rule
 from hecate_agent.agents.llm.sigma.linux_events import LinuxEvent, linux_event
 from hecate_agent.agents.llm.sigma_generator import SigmaGenerationInput, SigmaGeneratorAgent
+from hecate_agent.core.behavior_extraction import report_passages
 from hecate_agent.core.sigma_evaluator import SigmaEvaluator
 from hecate_agent.core.sigma_transpiler import SigmaTranspiler
 
@@ -203,15 +204,16 @@ def build(briefs: Path, *, lab: bool = False, reports: bool = False) -> bytes:
         if reports and digest in sources:
             continue
         passages = (
-            [part.strip() for part in re.split(r"(?<=[.!?])\s+|[\r\n]+", text) if part.strip()]
-            if reports
-            else [text]
+            [(p.text, reason) for p, reason in report_passages(text)] if reports else [(text, "")]
         )
         summary = {"passages": len(passages), "matched": 0}
         sources[digest] = summary
-        for number, passage in enumerate(passages, 1):
+        for number, (passage, reason) in enumerate(passages, 1):
             if reports and (
-                len(passage) > 750 or len(passage) < 15 or passage.startswith(("`", "{", "<", ">"))
+                reason
+                or len(passage) > 750
+                or len(passage) < 15
+                or passage.startswith(("`", "{", "<", ">"))
             ):
                 unselected += 1
                 continue
@@ -369,18 +371,43 @@ Expected alternatives include the following. {p.benign}
         + "\n\n"
         + _resource("pack-guide.md").decode()
     ).encode()
-    files["manifest.json"] = _json({k: "sha256:" + _sha(v) for k, v in files.items()})
-    root = "Hecate-Review" if enterprise else "Hecate-Linux"
+    return review_archive(files, root="Hecate-Review" if enterprise else "Hecate-Linux")
+
+
+def review_archive(files: dict[str, bytes], *, root: str = "") -> bytes:
+    """One deterministic archive writer. Keep existing private and pilot manifest formats."""
+    prefix = root + "/" if root else ""
+    digest_prefix = "sha256:" if root else ""
+    manifest = {k: digest_prefix + _sha(v) for k, v in files.items()}
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        for name, payload in sorted(files.items()):
-            z.writestr(zipfile.ZipInfo(root + "/" + name), payload)
+        for name, payload in sorted({**files, "manifest.json": _json(manifest)}.items()):
+            z.writestr(zipfile.ZipInfo(prefix + name), payload)
     return buf.getvalue()
+
+
+def save_review(output: Path, data: bytes) -> None:
+    with os.fdopen(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+        try:
+            stream.write(data)
+            stream.flush()
+        except OSError:
+            output.unlink(missing_ok=True)
+            raise
 
 
 def generate_pack(
     briefs: Path,
     output: Path,
+    telemetry: Annotated[
+        Path | None,
+        typer.Option(
+            help="Use declared telemetry for private report review with local extraction."
+        ),
+    ] = None,
+    behaviors: Annotated[
+        Path | None, typer.Option(help="Reuse verified extraction with --telemetry.")
+    ] = None,
     reports: bool = typer.Option(
         False,
         "--reports",
@@ -392,7 +419,14 @@ def generate_pack(
         help="Check exact event IDs in a disposable, network-isolated Elastic container.",
     ),
 ) -> None:
-    """Build a hunt review ZIP from .txt briefs or local reports without calling a model."""
+    """Build a review ZIP. Only --telemetry without saved evidence uses local inference."""
+    if telemetry is not None:
+        from hecate_runner.commands.composition import compile_command
+
+        compile_command(briefs, output, telemetry, behaviors, 16, 128000, lab=lab)
+        return
+    if behaviors is not None:
+        raise typer.BadParameter("Supply --telemetry to replay saved evidence")
     try:
         if output.suffix != ".zip" or output.exists():
             raise ValueError("Choose a new .zip output path")
@@ -407,8 +441,7 @@ def generate_pack(
                 typer.echo(
                     f"{len(report['candidates'])} candidate(s), {report['unselected_passages']} unselected passage(s). Review evidence.json."
                 )
-        with output.open("xb") as stream:
-            stream.write(data)
+        save_review(output, data)
         typer.echo(f"Review package {output}  SHA256 {_sha(data)}")
     except (ValueError, RuntimeError, OSError) as exc:
         typer.echo(f"HOLD {exc}", err=True)
