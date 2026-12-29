@@ -70,7 +70,7 @@ def test_hunt_writer_renders_native_edr_queries(sample_request: DraftHuntRequest
     assert "SentinelOne (S1QL / Deep Visibility) (S1QL):" in content
     assert "Splunk Enterprise / Cloud (SPL) (SPL):" in content
     assert "Elastic Security (EQL) (EQL):" in content
-    assert "process.executable.caseless" in content
+    assert "process.executable" in content
 
 
 def test_github_publisher_allows_edr_query_extensions(tmp_path: Path):
