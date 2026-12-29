@@ -505,6 +505,13 @@ def _render_sigma_rejections(req: DraftHuntRequest) -> str:
     return "\n".join(rows) + "\n\n"
 
 
+def _verification_note(query: Any) -> str:
+    """Whether a real parser accepted the query. No answer counts as unverified."""
+    if getattr(query, "verification", "") == "parsed":
+        return "syntax parsed"
+    return "syntax unverified"
+
+
 def _failed_target_lines(queries: dict[str, Any]) -> list[str]:
     """Name each target without a usable query, so its absence is not read as coverage."""
     failed = [q for q in queries.values() if not (q.success and q.query)]
@@ -626,7 +633,10 @@ def _render_sigma_section(req: DraftHuntRequest) -> str:
                             if t_item.dialect == "kql"
                             else ("text" if t_item.dialect in {"leql", "s1ql"} else t_item.dialect)
                         )
-                        parts.append(f"**{t_item.platform_name} ({t_item.dialect.upper()}):**")
+                        parts.append(
+                            f"**{t_item.platform_name} ({t_item.dialect.upper()}):** "
+                            f"{_verification_note(t_item)}"
+                        )
                         parts.append(f"```{code_lang}")
                         parts.append(t_item.query.strip())
                         parts.append("```")
