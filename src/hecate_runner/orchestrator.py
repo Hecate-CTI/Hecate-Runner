@@ -1351,19 +1351,26 @@ class Orchestrator(
             if source not in hypothesis.data_sources:
                 hypothesis.data_sources.append(source)
 
+        from hecate_runner.orchestrator_grounding import behavior_review_platforms
+
+        scope_parts = [hypothesis.hypothesis, hypothesis.behavior, hypothesis.location]
+        if self._behavior_review:
+            scope_parts.extend(behavior_review_platforms(self._behavior_review))
         technique_facts: dict[str, TechniqueFact] = {}
         with self.metrics.measure("attack_lookup"):
             tactics, platforms = self._resolve_ttps(
                 hypothesis.techniques,
-                scope_text=" ".join(
-                    [hypothesis.hypothesis, hypothesis.behavior, hypothesis.location]
-                ),
+                scope_text=" ".join(scope_parts),
                 facts=technique_facts,
                 protected=[*cti_techniques, *(tid for tid, _ in candidates), *observed_ids],
                 asserted=cti_techniques,
                 intel_text=self._primary_evidence_text(item),
                 specimen=["Linux"] if profile else self._specimen_platforms(item),
             )
+        if self._behavior_review:
+            for p in behavior_review_platforms(self._behavior_review):
+                if p not in platforms:
+                    platforms.append(p)
 
         if (
             sweep_inventory

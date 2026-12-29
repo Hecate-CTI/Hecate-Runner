@@ -30,6 +30,24 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("hecate_runner.orchestrator")
 
+_OS_TYPE_NAMES = {"windows": "Windows", "linux": "Linux", "macos": "macOS"}
+
+
+def behavior_review_platforms(review: dict[str, Any] | None) -> list[str]:
+    """Canonical OS platforms explicitly declared in composed candidate predicates."""
+    if not isinstance(review, dict):
+        return []
+    found: list[str] = []
+    for cand in review.get("candidates") or []:
+        for term in cand.get("terms") or []:
+            if not isinstance(term, dict):
+                continue
+            raw = str(term.get("host.os.type") or "").strip().lower()
+            name = _OS_TYPE_NAMES.get(raw)
+            if name and name not in found:
+                found.append(name)
+    return sorted(found)
+
 
 _KEV_REQUIRED_ACTION_RE = re.compile(
     r"(?is)(?:^|\n)[ \t]*Required Action:\s*\n.*?(?=\n[ \t]*(?:Summary|Technical Details|Description|Affected|References|Indicators)\s*:|\Z)"
@@ -568,15 +586,23 @@ class OrchestratorGroundingMixin:
         evidence = platform_evidence([self._primary_evidence_text(item)])
         self._platform_evidence = evidence.to_dict()
         supported: list[str] = list(evidence.supported)
+        composed_platforms = behavior_review_platforms(getattr(self, "_behavior_review", None))
+        added_from_review = [p for p in composed_platforms if p not in supported]
+        if added_from_review:
+            supported.extend(added_from_review)
+            supported.sort()
         if supported:
+            details = [
+                f"{p} ({', '.join(m['marker'] for m in evidence.markers[p][:6])})"
+                if p in evidence.markers and p not in added_from_review
+                else f"{p} (composed rule host.os.type)"
+                for p in supported
+            ]
             self.trail.step(
                 "scope",
                 "the specimen's evidence shows %s: %s",
                 listing(supported),
-                "; ".join(
-                    f"{p} ({', '.join(m['marker'] for m in evidence.markers[p][:6])})"
-                    for p in supported
-                ),
+                "; ".join(details),
             )
         elif evidence.markers:
             self.trail.step(
