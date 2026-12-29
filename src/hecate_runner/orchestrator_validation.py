@@ -138,7 +138,9 @@ def run_purple_team_validation(
         else:
             rule_events = events.get(category, [])
             rule_techniques = techniques if enable_atomic else None
-            rule_atomic_tests = [t["test_id"] for t in atomic_test_details] if enable_atomic else None
+            rule_atomic_tests = (
+                [t["test_id"] for t in atomic_test_details] if enable_atomic else None
+            )
         baseline = list(get_benign_sample_for_rule(rule_yaml))
         if category == "process_creation" and pair_near_misses:
             for nm in pair_near_misses:
