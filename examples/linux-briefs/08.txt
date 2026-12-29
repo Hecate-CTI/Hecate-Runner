@@ -1,0 +1,1 @@
+Review Linux file deletion events for active authentication and audit logs including /var/log/auth.log for T1685.006. Verify approved log rotation and remote log continuity.

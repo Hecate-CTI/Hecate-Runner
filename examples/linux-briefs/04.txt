@@ -1,0 +1,1 @@
+Review Linux systemd service file creation and change events for T1543.002 under /etc/systemd/system including overrides. Verify package updates and authorized releases.

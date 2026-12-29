@@ -1,0 +1,1538 @@
+[
+  {
+    "id": "LIN-01-review0",
+    "expected": "LIN-01",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/root/.ssh/authorized_keys"
+    }
+  },
+  {
+    "id": "LIN-01-review1",
+    "expected": "LIN-01",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "creation",
+      "file.type": "file",
+      "file.path": "/home/alice/.ssh/authorized_keys"
+    }
+  },
+  {
+    "id": "LIN-01-review2",
+    "expected": "LIN-01",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/home/svc-2/.ssh/authorized_keys"
+    }
+  },
+  {
+    "id": "LIN-01-benign",
+    "expected": "LIN-01",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/home/ci/.ssh/authorized_keys"
+    }
+  },
+  {
+    "id": "LIN-01-near0",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/home/alice/.ssh/authorized_keys.bak"
+    }
+  },
+  {
+    "id": "LIN-01-near1",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/home/alice/.ssh/Authorized_keys"
+    }
+  },
+  {
+    "id": "LIN-01-near2",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/tmp/root/.ssh/authorized_keys"
+    }
+  },
+  {
+    "id": "LIN-01-near3",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/home/alice/x/.ssh/authorized_keys"
+    }
+  },
+  {
+    "id": "LIN-01-near4",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/home/alice/.ssh/known_hosts"
+    }
+  },
+  {
+    "id": "LIN-01-outside",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-other",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/root/.ssh/authorized_keys"
+    }
+  },
+  {
+    "id": "LIN-01-platform",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "macos",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/root/.ssh/authorized_keys"
+    }
+  },
+  {
+    "id": "LIN-01-wrong-kind",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "dir",
+      "file.path": "/root/.ssh/authorized_keys"
+    }
+  },
+  {
+    "id": "LIN-01-read",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "access",
+      "file.type": "file",
+      "file.path": "/root/.ssh/authorized_keys"
+    }
+  },
+  {
+    "id": "LIN-01-action",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/root/.ssh/authorized_keys"
+    }
+  },
+  {
+    "id": "LIN-01-category",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/root/.ssh/authorized_keys"
+    }
+  },
+  {
+    "id": "LIN-01-missing",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": null
+    }
+  },
+  {
+    "id": "LIN-02-review0",
+    "expected": "LIN-02",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/crontab"
+    }
+  },
+  {
+    "id": "LIN-02-review1",
+    "expected": "LIN-02",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "creation",
+      "file.type": "file",
+      "file.path": "/var/spool/cron/crontabs/ana"
+    }
+  },
+  {
+    "id": "LIN-02-review2",
+    "expected": "LIN-02",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/var/spool/cron/root"
+    }
+  },
+  {
+    "id": "LIN-02-benign",
+    "expected": "LIN-02",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/cron.d/backup"
+    }
+  },
+  {
+    "id": "LIN-02-near0",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/crontab.bak"
+    }
+  },
+  {
+    "id": "LIN-02-near1",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/cron.d/backup.old"
+    }
+  },
+  {
+    "id": "LIN-02-near2",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/tmp/cron.d/job"
+    }
+  },
+  {
+    "id": "LIN-02-near3",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/cron.daily/dir/job"
+    }
+  },
+  {
+    "id": "LIN-02-near4",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/cronXd/backup"
+    }
+  },
+  {
+    "id": "LIN-02-outside",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-other",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/crontab"
+    }
+  },
+  {
+    "id": "LIN-02-platform",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "macos",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/crontab"
+    }
+  },
+  {
+    "id": "LIN-02-wrong-kind",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "dir",
+      "file.path": "/etc/crontab"
+    }
+  },
+  {
+    "id": "LIN-02-read",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "access",
+      "file.type": "file",
+      "file.path": "/etc/crontab"
+    }
+  },
+  {
+    "id": "LIN-02-action",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/etc/crontab"
+    }
+  },
+  {
+    "id": "LIN-02-category",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/crontab"
+    }
+  },
+  {
+    "id": "LIN-02-missing",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": null
+    }
+  },
+  {
+    "id": "LIN-04-review0",
+    "expected": "LIN-04",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/systemd/system/example.service"
+    }
+  },
+  {
+    "id": "LIN-04-review1",
+    "expected": "LIN-04",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "creation",
+      "file.type": "file",
+      "file.path": "/etc/systemd/system/worker@.service"
+    }
+  },
+  {
+    "id": "LIN-04-review2",
+    "expected": "LIN-04",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/systemd/system/app.service.d/override.conf"
+    }
+  },
+  {
+    "id": "LIN-04-benign",
+    "expected": "LIN-04",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/systemd/system/backup.service"
+    }
+  },
+  {
+    "id": "LIN-04-near0",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/systemd/system/worker.service.bak"
+    }
+  },
+  {
+    "id": "LIN-04-near1",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/systemd/system/app.service.d/a.conf.save"
+    }
+  },
+  {
+    "id": "LIN-04-near2",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/systemd/user/a.service"
+    }
+  },
+  {
+    "id": "LIN-04-near3",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/systemd/system/wants/a.service"
+    }
+  },
+  {
+    "id": "LIN-04-near4",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/systemd/system/a.timer"
+    }
+  },
+  {
+    "id": "LIN-04-outside",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-other",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/systemd/system/example.service"
+    }
+  },
+  {
+    "id": "LIN-04-platform",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "macos",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/systemd/system/example.service"
+    }
+  },
+  {
+    "id": "LIN-04-wrong-kind",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "dir",
+      "file.path": "/etc/systemd/system/example.service"
+    }
+  },
+  {
+    "id": "LIN-04-read",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "access",
+      "file.type": "file",
+      "file.path": "/etc/systemd/system/example.service"
+    }
+  },
+  {
+    "id": "LIN-04-action",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/etc/systemd/system/example.service"
+    }
+  },
+  {
+    "id": "LIN-04-category",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/systemd/system/example.service"
+    }
+  },
+  {
+    "id": "LIN-04-missing",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": null
+    }
+  },
+  {
+    "id": "LIN-05-review0",
+    "expected": "LIN-05",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/sudoers"
+    }
+  },
+  {
+    "id": "LIN-05-review1",
+    "expected": "LIN-05",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "creation",
+      "file.type": "file",
+      "file.path": "/etc/sudoers.d/analyst"
+    }
+  },
+  {
+    "id": "LIN-05-review2",
+    "expected": "LIN-05",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/sudoers.d/90-admins"
+    }
+  },
+  {
+    "id": "LIN-05-benign",
+    "expected": "LIN-05",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/sudoers.d/deploy"
+    }
+  },
+  {
+    "id": "LIN-05-near0",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/tmp/etc/sudoers"
+    }
+  },
+  {
+    "id": "LIN-05-near1",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/sudoers.d/x.conf"
+    }
+  },
+  {
+    "id": "LIN-05-near2",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/sudoers.d/team/user"
+    }
+  },
+  {
+    "id": "LIN-05-near3",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/sudoers.d/test~"
+    }
+  },
+  {
+    "id": "LIN-05-near4",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/sudoers.tmp"
+    }
+  },
+  {
+    "id": "LIN-05-outside",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-other",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/sudoers"
+    }
+  },
+  {
+    "id": "LIN-05-platform",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "macos",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/sudoers"
+    }
+  },
+  {
+    "id": "LIN-05-wrong-kind",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "dir",
+      "file.path": "/etc/sudoers"
+    }
+  },
+  {
+    "id": "LIN-05-read",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "access",
+      "file.type": "file",
+      "file.path": "/etc/sudoers"
+    }
+  },
+  {
+    "id": "LIN-05-action",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/etc/sudoers"
+    }
+  },
+  {
+    "id": "LIN-05-category",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/sudoers"
+    }
+  },
+  {
+    "id": "LIN-05-missing",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": null
+    }
+  },
+  {
+    "id": "LIN-06-review0",
+    "expected": "LIN-06",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/profile.d/environment.sh"
+    }
+  },
+  {
+    "id": "LIN-06-review1",
+    "expected": "LIN-06",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "creation",
+      "file.type": "file",
+      "file.path": "/home/guest/.bashrc"
+    }
+  },
+  {
+    "id": "LIN-06-review2",
+    "expected": "LIN-06",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/root/.zshrc"
+    }
+  },
+  {
+    "id": "LIN-06-benign",
+    "expected": "LIN-06",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/profile"
+    }
+  },
+  {
+    "id": "LIN-06-near0",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/profile.d/x.sh.bak"
+    }
+  },
+  {
+    "id": "LIN-06-near1",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/home/guest/.bash_history"
+    }
+  },
+  {
+    "id": "LIN-06-near2",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/home/guest/.bashrc.old"
+    }
+  },
+  {
+    "id": "LIN-06-near3",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/profile.d/dev/rc.sh"
+    }
+  },
+  {
+    "id": "LIN-06-near4",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/home/user/.BASHRC"
+    }
+  },
+  {
+    "id": "LIN-06-outside",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-other",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/profile.d/environment.sh"
+    }
+  },
+  {
+    "id": "LIN-06-platform",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "macos",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/profile.d/environment.sh"
+    }
+  },
+  {
+    "id": "LIN-06-wrong-kind",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "dir",
+      "file.path": "/etc/profile.d/environment.sh"
+    }
+  },
+  {
+    "id": "LIN-06-read",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "access",
+      "file.type": "file",
+      "file.path": "/etc/profile.d/environment.sh"
+    }
+  },
+  {
+    "id": "LIN-06-action",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/etc/profile.d/environment.sh"
+    }
+  },
+  {
+    "id": "LIN-06-category",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/profile.d/environment.sh"
+    }
+  },
+  {
+    "id": "LIN-06-missing",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": null
+    }
+  },
+  {
+    "id": "LIN-07-review0",
+    "expected": "LIN-07",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/ld.so.preload"
+    }
+  },
+  {
+    "id": "LIN-07-review1",
+    "expected": "LIN-07",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "creation",
+      "file.type": "file",
+      "file.path": "/etc/ld.so.preload"
+    }
+  },
+  {
+    "id": "LIN-07-review2",
+    "expected": "LIN-07",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/ld.so.preload"
+    }
+  },
+  {
+    "id": "LIN-07-benign",
+    "expected": "LIN-07",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/ld.so.preload"
+    }
+  },
+  {
+    "id": "LIN-07-near0",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/ld.so.preload.old"
+    }
+  },
+  {
+    "id": "LIN-07-near1",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/ld.so.conf"
+    }
+  },
+  {
+    "id": "LIN-07-near2",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/tmp/etc/ld.so.preload"
+    }
+  },
+  {
+    "id": "LIN-07-near3",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/ldXsoXpreload"
+    }
+  },
+  {
+    "id": "LIN-07-near4",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/LD.SO.PRELOAD"
+    }
+  },
+  {
+    "id": "LIN-07-outside",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-other",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/ld.so.preload"
+    }
+  },
+  {
+    "id": "LIN-07-platform",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "macos",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/ld.so.preload"
+    }
+  },
+  {
+    "id": "LIN-07-wrong-kind",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "dir",
+      "file.path": "/etc/ld.so.preload"
+    }
+  },
+  {
+    "id": "LIN-07-read",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "access",
+      "file.type": "file",
+      "file.path": "/etc/ld.so.preload"
+    }
+  },
+  {
+    "id": "LIN-07-action",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/etc/ld.so.preload"
+    }
+  },
+  {
+    "id": "LIN-07-category",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/etc/ld.so.preload"
+    }
+  },
+  {
+    "id": "LIN-07-missing",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": null
+    }
+  },
+  {
+    "id": "LIN-08-review0",
+    "expected": "LIN-08",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/var/log/auth.log"
+    }
+  },
+  {
+    "id": "LIN-08-review1",
+    "expected": "LIN-08",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/var/log/audit/audit.log"
+    }
+  },
+  {
+    "id": "LIN-08-review2",
+    "expected": "LIN-08",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/var/log/secure"
+    }
+  },
+  {
+    "id": "LIN-08-benign",
+    "expected": "LIN-08",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/var/log/wtmp"
+    }
+  },
+  {
+    "id": "LIN-08-near0",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/var/log/auth.log.1"
+    }
+  },
+  {
+    "id": "LIN-08-near1",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/var/log/audit.log"
+    }
+  },
+  {
+    "id": "LIN-08-near2",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/var/log/secure.gz"
+    }
+  },
+  {
+    "id": "LIN-08-near3",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/var/log/wtmp.old"
+    }
+  },
+  {
+    "id": "LIN-08-near4",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/var/log/lastlog.1"
+    }
+  },
+  {
+    "id": "LIN-08-outside",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-other",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/var/log/auth.log"
+    }
+  },
+  {
+    "id": "LIN-08-platform",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "macos",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/var/log/auth.log"
+    }
+  },
+  {
+    "id": "LIN-08-wrong-kind",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "dir",
+      "file.path": "/var/log/auth.log"
+    }
+  },
+  {
+    "id": "LIN-08-read",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "access",
+      "file.type": "file",
+      "file.path": "/var/log/auth.log"
+    }
+  },
+  {
+    "id": "LIN-08-action",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "change",
+      "file.type": "file",
+      "file.path": "/var/log/auth.log"
+    }
+  },
+  {
+    "id": "LIN-08-category",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": "/var/log/auth.log"
+    }
+  },
+  {
+    "id": "LIN-08-missing",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "deletion",
+      "file.type": "file",
+      "file.path": null
+    }
+  },
+  {
+    "id": "LIN-03-review0",
+    "expected": "LIN-03",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "start",
+      "process.parent.executable": "/usr/sbin/nginx",
+      "process.executable": "/bin/sh"
+    }
+  },
+  {
+    "id": "LIN-03-review1",
+    "expected": "LIN-03",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "start",
+      "process.parent.executable": "/usr/sbin/php-fpm8.2",
+      "process.executable": "/usr/bin/bash"
+    }
+  },
+  {
+    "id": "LIN-03-review2",
+    "expected": "LIN-03",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "start",
+      "process.parent.executable": "/sbin/httpd",
+      "process.executable": "/bin/dash"
+    }
+  },
+  {
+    "id": "LIN-03-benign",
+    "expected": "LIN-03",
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "start",
+      "process.parent.executable": "/usr/sbin/apache2",
+      "process.executable": "/bin/bash"
+    }
+  },
+  {
+    "id": "LIN-03-sibling",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "start",
+      "process.parent.executable": "/usr/sbin/nginx",
+      "process.executable": "/usr/bin/python3"
+    }
+  },
+  {
+    "id": "LIN-03-ssh",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "start",
+      "process.parent.executable": "/usr/sbin/sshd",
+      "process.executable": "/bin/sh"
+    }
+  },
+  {
+    "id": "LIN-03-suffix",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "start",
+      "process.parent.executable": "/usr/sbin/nginx.old",
+      "process.executable": "/bin/sh"
+    }
+  },
+  {
+    "id": "LIN-03-case",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "start",
+      "process.parent.executable": "/usr/sbin/nginx",
+      "process.executable": "/bin/Sh"
+    }
+  },
+  {
+    "id": "LIN-03-unknown",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "start",
+      "process.parent.executable": null,
+      "process.executable": "/bin/sh"
+    }
+  },
+  {
+    "id": "LIN-03-prefix",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "start",
+      "process.parent.executable": "/usr/sbin/nginx",
+      "process.executable": "/tmp/bin/sh"
+    }
+  },
+  {
+    "id": "LIN-03-name",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "start",
+      "process.parent.executable": "nginx",
+      "process.executable": "sh"
+    }
+  },
+  {
+    "id": "LIN-03-similar",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "start",
+      "process.parent.executable": "/usr/sbin/httpd",
+      "process.executable": "/bin/shadow"
+    }
+  },
+  {
+    "id": "LIN-03-outside",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-other",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "start",
+      "process.parent.executable": "/usr/sbin/nginx",
+      "process.executable": "/bin/sh"
+    }
+  },
+  {
+    "id": "LIN-03-platform",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "macos",
+      "event.category": "process",
+      "event.type": "start",
+      "process.parent.executable": "/usr/sbin/nginx",
+      "process.executable": "/bin/sh"
+    }
+  },
+  {
+    "id": "LIN-03-end",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "process",
+      "event.type": "end",
+      "process.parent.executable": "/usr/sbin/nginx",
+      "process.executable": "/bin/sh"
+    }
+  },
+  {
+    "id": "LIN-03-category",
+    "expected": null,
+    "fields": {
+      "host.id": "lin-a",
+      "host.os.type": "linux",
+      "event.category": "file",
+      "event.type": "start",
+      "process.parent.executable": "/usr/sbin/nginx",
+      "process.executable": "/bin/sh"
+    }
+  }
+]

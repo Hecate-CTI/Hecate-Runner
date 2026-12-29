@@ -75,7 +75,7 @@ from hecate_runner.orchestrator_derivations import (
     research_tradecraft_text as research_tradecraft_text,
 )
 from hecate_runner.orchestrator_enrichment import OrchestratorEnrichmentMixin
-from hecate_runner.orchestrator_grounding import OrchestratorGroundingMixin
+from hecate_runner.orchestrator_grounding import OrchestratorGroundingMixin, is_attack_reference
 from hecate_runner.orchestrator_intake import OrchestratorIntakeMixin
 from hecate_runner.orchestrator_publishing import OrchestratorPublishingMixin
 from hecate_runner.orchestrator_rules import OrchestratorRulesMixin
@@ -1119,9 +1119,21 @@ class Orchestrator(
         parked_count: int,
     ) -> tuple[list[str], list[str], dict[str, TechniqueFact], RunResult | None]:
         """Ground extracted techniques against ATT&CK, platform scopes, and claim evidence."""
+        from hecate_agent.agents.llm.sigma.linux_events import linux_event
+
         model_techniques = list(hypothesis.techniques)
         cti_techniques = [str(t) for t in (item.metadata.get("techniques") or [])]
 
+        profile = linux_event(item.content) if not sweep_inventory else None
+        if profile and (
+            not item.content.strip().startswith(("Defensive Linux ", "Review Linux ", "Linux T"))
+            or item.source not in {"manual", "file"}
+            or (cti_techniques and cti_techniques != [profile.technique])
+            or (item.source_url and not is_attack_reference(item.source_url))
+            or item.metadata.get("indicators")
+            or item.metadata.get("reference_only")
+        ):
+            profile = None
         candidates: list[tuple[str, str]] = []
         self._wording_matched = []
         self._unevidenced_dropped = []
@@ -1179,6 +1191,27 @@ class Orchestrator(
                     item=item,
                 )
 
+            # A focused defensive brief requests a test, it does not report an
+            # observed incident. Do not expand its scope using model associations.
+            if profile:
+                hypothesis.techniques = [profile.technique]
+                cti_techniques = [profile.technique]
+                hypothesis.data_sources = [
+                    "endpoint_process_and_lineage"
+                    if profile.kind == "process"
+                    else "file_events_persistence"
+                ]
+                self._technique_evidence = [
+                    {
+                        "technique_id": profile.technique,
+                        "status": "requested",
+                        "passage": item.content[:220],
+                        "source": "brief",
+                        "behaviour": profile.title,
+                    }
+                ]
+                self.trail.step("scope", "Linux review requested for %s only", profile.technique)
+
             # Discard retired impairment labels before deriving tactics or
             # consuming a technique slot. Keep the original CTI as evidence.
             hypothesis.techniques = [
@@ -1220,7 +1253,7 @@ class Orchestrator(
                 protected=[*cti_techniques, *(tid for tid, _ in candidates), *observed_ids],
                 asserted=cti_techniques,
                 intel_text=self._primary_evidence_text(item),
-                specimen=self._specimen_platforms(item),
+                specimen=["Linux"] if profile else self._specimen_platforms(item),
             )
 
         if (

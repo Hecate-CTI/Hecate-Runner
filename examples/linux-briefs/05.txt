@@ -1,0 +1,1 @@
+Review Linux file writes to /etc/sudoers and local sudoers policy drop-ins for T1548.003. Compare approved role changes.

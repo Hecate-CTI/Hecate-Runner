@@ -1,0 +1,1 @@
+Review Linux file changes to /etc/ld.so.preload for T1574.006. Compare authorized instrumentation.

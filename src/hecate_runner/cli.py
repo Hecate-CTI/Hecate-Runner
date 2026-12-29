@@ -111,6 +111,7 @@ from hecate_runner.orchestrator import (
     build_orchestrator_for_item,
 )
 from hecate_runner.otx_poller import run_otx_poll
+from hecate_runner.pack_generation import generate_pack
 from hecate_runner.parked_store import get_parked, list_parked, parked_dir, restore
 from hecate_runner.promotion_policy import evaluate_promotion, load_policy
 from hecate_runner.query_execution import ProposedQuery, get_provider, validate_guardrails
@@ -127,6 +128,8 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+
+app.command("generate-pack")(generate_pack)
 app.command("publish-review")(publish_review)
 app.command("source-review")(source_review)
 app.add_typer(release_app, name="release")

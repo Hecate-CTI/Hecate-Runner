@@ -1,0 +1,1 @@
+Review Linux file changes to shell startup files including .bashrc and /etc/profile for T1546.004. Check approved account provisioning.

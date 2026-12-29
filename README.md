@@ -4,6 +4,16 @@ Hecate-Runner coordinates threat intelligence intake, hunt generation, scheduled
 hunt execution, lab validation, publication and Slack operations. It imports
 [Hecate-Core](https://github.com/Hecate-CTI/Hecate-Core) in-process.
 
+## Generate a hunt pack
+
+Use the [Linux pack generator](docs/GENERATE_PACK.md) to turn source briefs
+into a review ZIP with Sigma, Elastic EQL, test results and a read-only pilot.
+With the paired Core and Runner environment installed, try the eight examples.
+
+```bash
+.venv/bin/hecate-runner generate-pack examples/linux-briefs review.zip
+```
+
 ## Standalone Elastic pilot
 
 Start with the [first engagement guide](docs/ELASTIC-PILOT.md) and select from

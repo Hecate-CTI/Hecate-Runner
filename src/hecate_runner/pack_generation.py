@@ -1,0 +1,285 @@
+"""Offline brief-to-pilot packaging. Matching is conservative and all-or-nothing."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import uuid
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import typer
+import yaml
+from hecate_agent.agents.llm.sigma.linux_events import LinuxEvent, linux_event
+from hecate_agent.agents.llm.sigma_generator import SigmaGenerationInput, SigmaGeneratorAgent
+from hecate_agent.core.sigma_evaluator import SigmaEvaluator
+from hecate_agent.core.sigma_transpiler import SigmaTranspiler
+
+from hecate_runner.draft_quality import rule_problem
+
+DATA = Path(__file__).parent / "pack_data"
+RUNTIME = (
+    "pilot.py",
+    "correlation.py",
+    "schedule.py",
+    "summary.py",
+    "task_fields.py",
+    "reader-role.example.json",
+    "scope.example.json",
+    "LICENSE",
+)
+
+
+def _resource(name: str) -> bytes:
+    path = DATA / name
+    if not path.exists():
+        repo = DATA.parents[2]
+        path = repo / name if name == "LICENSE" else repo / "deploy/hunt-pilot" / name
+    return path.read_bytes()
+
+
+def _json(obj: object) -> bytes:
+    return (json.dumps(obj, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode()
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _compile(profile: LinuxEvent, text: str) -> tuple[bytes, bytes]:
+    # Standalone compilation never enables providers or loads site credentials.
+    request = SigmaGenerationInput(
+        hypothesis=profile.question,
+        threat_intel=text,
+        techniques=[profile.technique],
+        platforms=["Linux"],
+        references=[profile.source],
+    )
+    result = SigmaGeneratorAgent(llm_enabled=False).execute(request)
+    if not result.success or not result.data or result.data.rejected or len(result.data.rules) != 1:
+        raise ValueError(f"{profile.code} did not produce a single accepted rule")
+    rule = result.data.rules[0]
+    doc = yaml.safe_load(rule.rule_yaml)
+    if (
+        rule.origin != "deterministic"
+        or doc["tags"] != ["attack." + profile.technique.lower()]
+        or doc["logsource"] != {"product": "linux", "category": profile.category}
+        or doc["detection"] != profile.detection()
+    ):
+        raise ValueError(f"{profile.code} scope changed")
+    # A byte-identical selection keeps its identity between builds.
+    doc["id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, profile.source + _sha(_json(doc["detection"]))))
+    doc.pop("date", None)
+    raw = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
+    problem = rule_problem(doc, profile.code + ".yml")
+    if problem:
+        raise ValueError(f"{profile.code}: {problem}")
+    q = SigmaTranspiler().transpile(raw, ["elastic_eql"])["elastic_eql"]
+    if not q.success or not q.query or not q.query.strip():
+        raise ValueError(f"{profile.code} failed Elastic translation")
+    return raw.encode(), (q.query.strip() + "\n").encode()
+
+
+def path_controls(p: LinuxEvent) -> list[dict[str, Any]]:
+    """Generate boundary cases from literal arguments independently of the EQL renderer."""
+    process = p.kind == "process"
+    path = p.paths[-1]
+    target = "process.executable" if process else "file.path"
+    base = {
+        "host.id": p.code,
+        "host.os.type": "linux",
+        "event.category": "process" if process else "file",
+        "event.type": {"process": "start", "write": "change", "delete": "deletion"}[p.kind],
+        target: path,
+    }
+    if process:
+        base["process.parent.executable"] = p.paths[0]
+    else:
+        base["file.type"] = "file"
+    cases: list[tuple[str, bool, dict[str, str | None]]] = [
+        ("match", True, {}),
+        ("outside", False, {"host.id": "lin-other"}),
+        ("wrong-os", False, {"host.os.type": "macos"}),
+        ("missing", False, {target: None}),
+        ("prefix", False, {target: "/tmp" + path}),
+        ("suffix", False, {target: path + ".old"}),
+        ("wrong-action", False, {"event.type": "end" if process else "access"}),
+        ("category", False, {"event.category": "file" if process else "process"}),
+    ]
+    if process:
+        cases.append(("wrong-parent", False, {"process.parent.executable": p.paths[0] + ".old"}))
+    else:
+        cases.append(("directory", False, {"file.type": "dir"}))
+        cases.append(("creation", p.kind == "write", {"event.type": "creation"}))
+        cases.append(
+            ("opposite", False, {"event.type": "deletion" if p.kind == "write" else "change"})
+        )
+    return [
+        {
+            "id": p.code + "-" + label,
+            "expected": p.code if hit else None,
+            "fields": {**base, **diff},
+        }
+        for label, hit, diff in cases
+    ]
+
+
+def verify_controls(profile: LinuxEvent, raw: bytes, rows: list[dict[str, Any]]) -> None:
+    evaluator = SigmaEvaluator(raw.decode())
+    expected = {row["id"] for row in rows if row["expected"] == profile.code}
+    if (
+        not expected
+        or len({row["id"] for row in rows}) != len(rows)
+        or (not profile.paths and (len(expected) != 4 or len(rows) != 128))
+    ):
+        raise ValueError("Incomplete or duplicate controls")
+    found = set()
+    for row in rows:
+        fields = row["fields"]
+        if (
+            fields["host.id"] != (profile.code if profile.paths else "lin-a")
+            or fields["host.os.type"] != "linux"
+        ):
+            continue
+        if fields["event.category"] != ("process" if profile.kind == "process" else "file"):
+            continue
+        # Sigma fields before the ECS mapping. The scope and event family belong
+        # to the source selection, not to the Sigma condition itself.
+        event = {
+            **fields,
+            "TargetFilename": fields.get("file.path"),
+            "Image": fields.get("process.executable"),
+            "ParentImage": fields.get("process.parent.executable"),
+        }
+        if evaluator.matches(event):
+            found.add(row["id"])
+    if found != expected or evaluator.errors:
+        raise ValueError(f"{profile.code} failed exact control replay")
+
+
+def build(briefs: Path, *, lab: bool = False) -> bytes:
+    rows = json.loads(_resource("linux-controls.json"))
+    files = {name: _resource(name) for name in RUNTIME}
+    selected: dict[str, tuple[LinuxEvent, str]] = {}
+    for path in sorted(briefs.glob("*.txt")):
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+            raise ValueError("Expected regular UTF-8 briefs up to 64 KiB")
+        text = path.read_text(encoding="utf-8")
+        profile = linux_event(text)
+        if not profile:
+            raise ValueError(f"{path.name}: unsupported or ambiguous evidence, review with draft")
+        if profile.code in selected:
+            raise ValueError(f"Multiple briefs target {profile.code}. Consolidate before building.")
+        selected[profile.code] = (profile, text)
+    if not selected:
+        raise ValueError("Supply a directory with one or more .txt briefs")
+    extra = {code: path_controls(p) for code, (p, _) in selected.items() if p.paths}
+    catalog = {}
+    options = {}
+    queries = {}
+    index = []
+    for code, (p, text) in sorted(selected.items()):
+        raw, q = _compile(p, text)
+        verify_controls(p, raw, extra.get(code, rows))
+        queries[code] = q.decode()
+        fields = ["@timestamp", "event.type", "event.category", "host.id", "host.os.type"]
+        fields += (
+            ["process.executable", "process.parent.executable"]
+            if p.kind == "process"
+            else ["file.path", "file.type"]
+        )
+        catalog[code] = {
+            "title": p.title,
+            "fields": sorted(fields),
+            "technique": p.technique,
+            "source_digest": "sha256:" + _sha(q),
+            "brief_digest": "sha256:" + _sha(text.encode()),
+        }
+        options[code] = {"index": "replace-exact-data-stream", "host.id": ["REPLACE_HOST_ID"]}
+        files[f"hunts/{code}/rule.eql"] = q
+        files[f"hunts/{code}/rule.yml"] = raw
+        files[f"hunts/{code}/Hunt.md"] = f"""# {code} | {p.title}
+
+## Learn
+
+{p.question}
+
+{p.context} [ATT&CK {p.technique}]({p.source}). The specific selectors are local design choices.
+
+## Observe
+
+Verify {", ".join(fields)} on the same event. Confirm stable IDs and full case-preserving paths.
+
+## Check
+
+Review [Sigma](rule.yml) and [Elastic EQL](rule.eql) with the source owner. {p.triage}
+
+Expected alternatives include the following. {p.benign}
+
+## Keep
+
+{p.limits} Record private event references, gaps, change approval and disposition.
+""".encode()
+        index.append(f"- [{code} · {p.title}](hunts/{code}/Hunt.md)")
+    if lab:
+        from hecate_runner.pack_lab import replay
+
+        replay(queries, rows, extra)
+    scope = json.loads(files["scope.example.json"])
+    first = min(selected)
+    scope["hunts"] = {first: options[first]}
+    files["scope.example.json"] = _json(scope)
+    files["catalog.json"] = _json(catalog)
+    files["hunt-options.json"] = _json(options)
+    files["validation.json"] = _json(
+        {
+            "status": "review",
+            "sources": "synthetic",
+            "records": (len(rows) if len(selected) > len(extra) else 0)
+            + sum(len(v) for v in extra.values()),
+            "ssh_writer_controls": 12 if lab and "LIN-01" in queries else 0,
+            "elastic_version": "8.17.4" if lab else None,
+            "sigma": "passed",
+            "elastic": "passed" if lab else "pending",
+            "expected_ids": {
+                code: sorted(r["id"] for r in extra.get(code, rows) if r["expected"] == code)
+                for code in selected
+            },
+        }
+    )
+    files["README.md"] = (
+        "# Hecate • Linux review pack\n\n"
+        + "\n".join(index)
+        + "\n\n"
+        + _resource("pack-guide.md").decode()
+    ).encode()
+    files["manifest.json"] = _json({k: "sha256:" + _sha(v) for k, v in files.items()})
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, data in sorted(files.items()):
+            z.writestr(zipfile.ZipInfo("Hecate-Linux/" + name), data)
+    return buf.getvalue()
+
+
+def generate_pack(
+    briefs: Path,
+    output: Path,
+    lab: bool = typer.Option(
+        False,
+        "--lab",
+        help="Check exact event IDs in a disposable, network-isolated Elastic container.",
+    ),
+) -> None:
+    """Build a Linux review ZIP from local .txt briefs without calling a model."""
+    try:
+        if output.suffix != ".zip" or output.exists():
+            raise ValueError("Choose a new .zip output path")
+        data = build(briefs, lab=lab)
+        with output.open("xb") as stream:
+            stream.write(data)
+        typer.echo(f"Review package {output}  SHA256 {_sha(data)}")
+    except (ValueError, RuntimeError, OSError) as exc:
+        typer.echo(f"HOLD {exc}", err=True)
+        raise typer.Exit(code=1) from exc
