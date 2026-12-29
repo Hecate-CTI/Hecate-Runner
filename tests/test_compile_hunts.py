@@ -289,3 +289,59 @@ def test_mapped_lab_reuses_pack_replay_and_holds_mismatches(tmp_path, sample, mo
                     lab["checks"][rule["id"]]["eql_sha256"]
                     == hashlib.sha256(rule["eql"].encode()).hexdigest()
                 )
+
+
+def test_mixed_platform_draft_keeps_all_composed_rule_platforms(
+    tmp_path, settings, mock_hecate, monkeypatch
+):
+    from hecate_agent.core.llm_provider import LLMResponse
+
+    from hecate_runner.cti.base import CTIItem
+    from hecate_runner.orchestrator import build_orchestrator_for_item
+
+    monkeypatch.setattr("hecate_runner.orchestrator.HecateClient", lambda **_: mock_hecate)
+    monkeypatch.setattr(behaviors, "_has_configured_provider", lambda: False)
+    provider = MagicMock()
+    provider.return_value = MagicMock(spec=["model", "provider_name", "complete"])
+    provider.return_value.provider_name = "ollama"
+    provider.return_value.model = "test"
+    provider.return_value.complete.return_value = LLMResponse(
+        json.dumps(
+            {
+                "events": [
+                    {
+                        "id": 2,
+                        "subject": "the operator",
+                        "action": "wrote",
+                        "object": "/etc/cron.d/telemetry_sync",
+                        "family": "file",
+                        "platform": "Linux",
+                    }
+                ]
+            }
+        ),
+        5,
+        10,
+        "test",
+        1,
+        0,
+    )
+    monkeypatch.setattr(behaviors, "OllamaProvider", provider)
+    settings.draft_telemetry = INVENTORY
+    settings.bas_enabled = settings.siem_deploy_enabled = settings.lab_hit_probe_enabled = False
+    settings.github_publishing_enabled = settings.misp_publishing_enabled = False
+    settings.purple_team_validation_enabled = True
+    text = (
+        "On Windows, mshta.exe spawned regsvr32.exe.\n"
+        "On Linux, the operator wrote /etc/cron.d/telemetry_sync."
+    )
+    orch = build_orchestrator_for_item(settings, CTIItem(source="manual", content=text))
+    result = orch.run_once()
+    assert result.exit_code == 0 and result.generation and result.generation.queries == 2
+    draft_md = next((settings.hecate_workspace / "hunts").rglob("H-*.md")).read_text()
+    import yaml
+
+    frontmatter = yaml.safe_load(draft_md.split("---", 2)[1])
+    assert set(frontmatter["platform"]) == {"Linux", "Windows"}
+    assert "Linux Audit & Sensor Requirements" in draft_md
+    assert "Windows Audit Policies & Telemetry" in draft_md
