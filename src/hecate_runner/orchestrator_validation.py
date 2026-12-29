@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 from hecate_runner.cti.base import CTIItem
 
@@ -29,7 +32,13 @@ def run_purple_team_validation(
         log.warning("Purple-team replay unavailable: %s", exc)
         return
 
-    from hecate_runner.purple_team import get_benign_sample_for_rule, replay_events, replay_rule
+    from hecate_runner.purple_team import (
+        get_benign_sample_for_rule,
+        is_scoped_threat_rule,
+        replay_events,
+        replay_rule,
+        source_process_pair_controls,
+    )
 
     started = orch.trail.elapsed
     tuner = SigmaSelfTuner(max_iterations=3)
@@ -97,21 +106,81 @@ def run_purple_team_validation(
             log.debug("Failed querying atomic tests map for technique %s: %s", tid, exc)
     req.purple_team_atomic_tests = atomic_test_details
 
+    source_only_events: dict[str, list[dict[str, Any]]] | None = None
+    _pair_positives, pair_near_misses = source_process_pair_controls(cti_text)
+
     replayed = matched = tuned = baseline_matches = 0
     holdout_passed = holdout_failed = holdout_unavailable = 0
     for rule in rules:
         rule_yaml = str(rule.get("rule_yaml", "")).strip()
         if not rule_yaml:
             continue
+        category = str(rule.get("logsource_category", ""))
+        try:
+            rule_doc = yaml.safe_load(rule_yaml)
+        except Exception:
+            rule_doc = None
+        scoped = isinstance(rule_doc, dict) and is_scoped_threat_rule(rule_doc)
+        if scoped and enable_atomic:
+            if source_only_events is None:
+                source_only_events = replay_events(
+                    orch._indicator_records,
+                    artifacts,
+                    cti_text=cti_text,
+                    techniques=techniques,
+                    enable_atomic=False,
+                    platforms=platforms,
+                    http_requests=item.metadata.get("http_requests"),
+                )
+            rule_events = source_only_events.get(category, [])
+            rule_techniques: list[str] | None = None
+            rule_atomic_tests: list[str] | None = None
+        else:
+            rule_events = events.get(category, [])
+            rule_techniques = techniques if enable_atomic else None
+            rule_atomic_tests = (
+                [t["test_id"] for t in atomic_test_details] if enable_atomic else None
+            )
+        baseline = list(get_benign_sample_for_rule(rule_yaml))
+        if category == "process_creation" and pair_near_misses:
+            for nm in pair_near_misses:
+                if nm not in rule_events and nm not in baseline:
+                    baseline.append(nm)
         outcome = replay_rule(
             rule_yaml,
-            events.get(str(rule.get("logsource_category", "")), []),
-            get_benign_sample_for_rule(rule_yaml),
+            rule_events,
+            baseline,
             tuner,
-            emulated_techniques=techniques if enable_atomic else None,
-            atomic_tests=[t["test_id"] for t in atomic_test_details] if enable_atomic else None,
+            emulated_techniques=rule_techniques,
+            atomic_tests=rule_atomic_tests,
         )
+        if scoped and enable_atomic:
+            outcome.notes.append(
+                "Scoped rule evaluated against source-derived events only; generic Atomic Red Team tests skipped."
+            )
         rule["purple_team"] = outcome.to_dict()
+        path = Path(str(rule.get("path") or ""))
+        if outcome.attempts and path.name:
+            # Persist repair/tuning history under private workspace state, never
+            # inside queries/<hunt_id>/.
+            workspace = getattr(getattr(orch, "settings", None), "hecate_workspace", None)
+            base_dir = Path(workspace) if workspace else out_dir
+            attempt_root = base_dir / ".hecate" / "replay_attempts" / out_dir.name
+            attempt_root.mkdir(parents=True, exist_ok=True)
+            (attempt_root / f"{path.stem}.json").write_text(
+                json.dumps(
+                    {
+                        "hunt_id": getattr(req, "hunt_id", ""),
+                        "rule": path.name,
+                        "status": outcome.status,
+                        "tuning_rejected": outcome.tuning_rejected,
+                        "attempts": outcome.attempts,
+                    },
+                    indent=2,
+                    sort_keys=True,
+                ),
+                encoding="utf-8",
+            )
         if outcome.holdout.get("status") == "passed":
             holdout_passed += 1
         elif outcome.holdout.get("status") in {"failed", "error"}:
@@ -129,7 +198,6 @@ def run_purple_team_validation(
         if outcome.tuned:
             tuned += 1
             rule["rule_yaml"] = outcome.final_rule
-        path = Path(str(rule.get("path") or ""))
         if path.is_file():
             text = (
                 re.sub(

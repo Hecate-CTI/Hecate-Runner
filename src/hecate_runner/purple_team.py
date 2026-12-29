@@ -275,6 +275,63 @@ def _posted(path: str, text: str) -> bool:
     )
 
 
+def source_process_pair_controls(
+    cti_text: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Derive positive and near-miss process_creation events from report text alone.
+
+    Uses the verified passage boundary and parent/child extractor rather than
+    the generated rule YAML, so a rule with wrong fields or missing parent
+    constraints still fails replay.
+    """
+    if not cti_text or not isinstance(cti_text, str):
+        return [], []
+    try:
+        from hecate_agent.agents.llm.sigma.enterprise import process_pair
+        from hecate_agent.core.behavior_extraction import report_passages
+    except ImportError:
+        return [], []
+
+    pairs: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for passage, excluded in report_passages(cti_text):
+        if excluded:
+            continue
+        pair = process_pair(passage.text)
+        if not pair:
+            continue
+        parent, _verb, child = pair
+        key = (parent.lower(), child.lower())
+        if key not in seen:
+            seen.add(key)
+            pairs.append((parent, child))
+
+    positives: list[dict[str, Any]] = []
+    near_misses: list[dict[str, Any]] = []
+    for parent, child in pairs:
+        positives.append(
+            {
+                "ParentImage": f"C:\\Tools\\{parent}",
+                "Image": f"C:\\Tools\\{child}",
+                "CommandLine": child,
+            }
+        )
+        for nm_parent, nm_child in (
+            (parent, "other-child.exe"),
+            ("other-parent.exe", child),
+        ):
+            if (nm_parent.lower(), nm_child.lower()) in seen:
+                continue
+            event = {
+                "ParentImage": f"C:\\Tools\\{nm_parent}",
+                "Image": f"C:\\Tools\\{nm_child}",
+                "CommandLine": nm_child,
+            }
+            if event not in near_misses:
+                near_misses.append(event)
+    return positives, near_misses
+
+
 def replay_events(
     records: Iterable[Any],
     artifacts: Iterable[Any],
@@ -541,8 +598,14 @@ def replay_events(
         )
         add("proxy", {"c-uri": ep})
 
-    # Process events must come from extracted artifacts or explicitly synthetic
-    # Atomic definitions. RCE alone does not establish a command or account.
+    # Synthesize source-grounded parent/child process events from non-excluded
+    # report passages (never from the generated rule YAML).
+    for pair_event in source_process_pair_controls(raw_cti)[0]:
+        add("process_creation", pair_event)
+
+    # Process events must come from extracted artifacts, verified source
+    # behavior passages, or explicitly synthetic Atomic definitions. RCE alone
+    # does not establish a command or account.
 
     # Dynamic Adversary Emulation via Atomic Red Team
     if enable_atomic and techniques:
@@ -584,6 +647,7 @@ class ReplayResult:
     training_metrics: dict[str, Any] = field(default_factory=dict)
     holdout: dict[str, Any] = field(default_factory=lambda: {"status": "unavailable"})
     tuning_rejected: bool = False
+    attempts: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def matched(self) -> bool:
@@ -605,6 +669,7 @@ class ReplayResult:
             "training_metrics": self.training_metrics,
             "holdout": self.holdout,
             "tuning_rejected": self.tuning_rejected,
+            "attempts": list(self.attempts),
             "notes": list(self.notes),
         }
 
@@ -663,6 +728,46 @@ def is_scoped_threat_rule(rule_data: dict[str, Any]) -> bool:
     return False
 
 
+def _serialize_tuning_attempts(
+    tuning: Any,
+    final_outcome: str,
+) -> list[dict[str, Any]]:
+    """Capture every repair/tuning iteration so failed attempts are preserved."""
+    attempts: list[dict[str, Any]] = []
+    for step in getattr(tuning, "history", None) or []:
+        step_yaml = str(getattr(step, "rule_yaml", "") or "")
+        step_metrics = getattr(step, "metrics", None)
+        attempts.append(
+            {
+                "iteration": getattr(step, "iteration", len(attempts) + 1),
+                "rule_sha256": hashlib.sha256(step_yaml.encode()).hexdigest(),
+                "rule_yaml": step_yaml,
+                "tp": getattr(step_metrics, "true_positives", None),
+                "fp": getattr(step_metrics, "false_positives", None),
+                "fn": getattr(step_metrics, "false_negatives", None),
+                "tn": getattr(step_metrics, "true_negatives", None),
+                "recall": getattr(step_metrics, "recall", None),
+                "actions_taken": list(getattr(step, "actions_taken", None) or []),
+                "outcome": "intermediate",
+            }
+        )
+    if attempts:
+        attempts[-1]["outcome"] = final_outcome
+    else:
+        final_yaml = str(getattr(tuning, "final_rule", "") or "")
+        if final_yaml:
+            attempts.append(
+                {
+                    "iteration": 1,
+                    "rule_sha256": hashlib.sha256(final_yaml.encode()).hexdigest(),
+                    "rule_yaml": final_yaml,
+                    "actions_taken": [],
+                    "outcome": final_outcome,
+                }
+            )
+    return attempts
+
+
 def replay_rule(
     rule_yaml: str,
     events: list[dict[str, Any]],
@@ -719,11 +824,13 @@ def replay_rule(
             **common,
         )
     final_rule, tuned = rule_yaml, False
+    attempts: list[dict[str, Any]] = []
     if not split.available:
         notes.append("Independent holdout unavailable; automatic tuning disabled. " + split.reason)
     elif result.false_positives and result.true_positives and tuner is not None:
         # Reuse the batch eval's TP events instead of re-evaluating each event.
         matched = list(result.triggering_events or [])
+        tuning: Any = None
         try:
             tuning = tuner.tune(rule_yaml, copy.deepcopy(matched), copy.deepcopy(split.benign))
             import yaml
@@ -731,6 +838,7 @@ def replay_rule(
 
             problem = review_block_reason(yaml.safe_load(tuning.final_rule))
             if problem:
+                attempts = _serialize_tuning_attempts(tuning, "rejected_policy")
                 raise ValueError(problem)
             candidate = SigmaEvaluator.evaluate_rule(
                 tuning.final_rule, split.positive, split.benign
@@ -742,7 +850,12 @@ def replay_rule(
                 and candidate.true_positives >= result.true_positives
             ):
                 final_rule, tuned, result = tuning.final_rule, True, candidate
+                attempts = _serialize_tuning_attempts(tuning, "accepted")
+            else:
+                attempts = _serialize_tuning_attempts(tuning, "no_improvement")
         except Exception as exc:
+            if tuning is not None and not attempts:
+                attempts = _serialize_tuning_attempts(tuning, "rejected_error")
             notes.append(f"Training-only tuning failed; original rule retained: {exc}")
     training_metrics = metrics(result, len(split.positive), len(split.benign))
     tuning_rejected = False
@@ -767,6 +880,8 @@ def replay_rule(
             if not passed and tuned:
                 tuning_rejected = True
                 final_rule, tuned = rule_yaml, False
+                if attempts:
+                    attempts[-1]["outcome"] = "rejected_holdout"
                 notes.append(
                     "Frozen candidate failed the untouched holdout; no retry or automatic rule replacement."
                 )
@@ -780,6 +895,7 @@ def replay_rule(
                     holdout=holdout,
                     evaluation_scope=evaluation_scope,
                     tuning_rejected=tuning_rejected,
+                    attempts=attempts,
                     notes=notes,
                     **common,
                 )
@@ -799,6 +915,7 @@ def replay_rule(
                 },
                 training_metrics=training_metrics,
                 evaluation_scope=evaluation_scope,
+                attempts=attempts,
                 notes=["Holdout evaluation failed; original rule retained."],
                 **common,
             )
@@ -829,6 +946,7 @@ def replay_rule(
         training_metrics=training_metrics,
         holdout=holdout,
         evaluation_scope=evaluation_scope,
+        attempts=attempts,
         notes=notes,
         **common,
     )
