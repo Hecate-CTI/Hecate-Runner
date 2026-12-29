@@ -38,6 +38,45 @@ def _save_rendered_draft(path: Path, req: DraftHuntRequest) -> None:
     atomic_write_text(path, text)
 
 
+_SYSTEMS = {"windows": "Windows", "linux": "Linux", "macos": "macOS"}
+_WINDOWS_RE = re.compile(r"\\|\.(?:exe|dll|sys|ps1|bat|cmd)\b|\bpowershell\b", re.IGNORECASE)
+_LINUX_RE = re.compile(
+    r"\b(?:nsenter|bpftool|kprobe|systemctl)\b|(?<!\S)/(?:dev/shm|proc|sys|etc/cron\.\w+|etc/systemd)/",
+    re.IGNORECASE,
+)
+_UNIX_RE = re.compile(r"(?<!\S)/\w|\b(?:ba|z|da)?sh\b")
+
+
+def _shown_system(texts: list[str]) -> str:
+    """``windows``, ``linux`` or ``unix`` (Linux or macOS) when the text shows it, else ""."""
+    windows = any(_WINDOWS_RE.search(text) for text in texts)
+    linux = any(_LINUX_RE.search(text) for text in texts)
+    unix = linux or any(_UNIX_RE.search(text) for text in texts)
+    if windows == unix:
+        return ""
+    return "windows" if windows else "linux" if linux else "unix"
+
+
+def _rule_systems(named: str, texts: list[str], platforms: list[str]) -> list[str]:
+    """The systems of the hunt that a rule fits, one rule each.
+
+    ``[""]`` means one rule that names no system, because neither the hunt nor
+    the text says. Text that shows a system outside the hunt's list wins: the
+    list may be incomplete, and dropping the rule would hide the behavior.
+    """
+    shown = named.strip().lower() or _shown_system(texts)
+    allowed = {"unix": {"linux", "macos"}, "": set(_SYSTEMS)}.get(shown, {shown})
+    scope = [name for name in _SYSTEMS if name in {p.strip().lower() for p in platforms}]
+    fits = [name for name in scope if name in allowed]
+    if fits:
+        return fits
+    return [shown] if shown in _SYSTEMS else [""]
+
+
+def _system_title(title: str, system: str, systems: list[str]) -> str:
+    return f"{title[:110]} ({_SYSTEMS[system]})" if len(systems) > 1 else title[:120]
+
+
 class OrchestratorRulesMixin:
     """Mixin for multi-pass Sigma rule generation, reviewer gap synthesis, and deployment."""
 
@@ -207,75 +246,69 @@ class OrchestratorRulesMixin:
             if problem:
                 continue
 
-            # Determine product (linux vs windows)
-            cand_platform = candidate.get("platform")
-            if not cand_platform:
-                sel = detection.get("selection") or {}
-                img = str(sel.get("Image|endswith", ""))
-                cmd_val = str(candidate.get("command", ""))
-                if img.startswith("/") or any(
-                    u in cmd_val or u in img for u in ("nsenter", "bpftool", "bash", "sh", "kprobe")
-                ):
-                    cand_platform = "linux"
-
-            logsource: dict[str, str] = {"category": cat}
-            if cand_platform in ("linux", "unix"):
-                logsource["product"] = "linux"
-            elif cand_platform == "windows":
-                logsource["product"] = "windows"
+            selection = detection.get("selection") or {}
+            systems = _rule_systems(
+                str(candidate.get("platform") or ""),
+                [str(candidate.get("command", "")), str(selection.get("Image|endswith", ""))],
+                req.platforms,
+            )
 
             techs = list(req.hypothesis.techniques)
-            document = {
-                "title": full_title[:120],
-                "id": str(uuid.uuid4()),
-                "status": "experimental",
-                "description": (
-                    f"Pass 2 rule for an uncovered behavior from rule review: "
-                    f'"{candidate.get("command", "")}".'
-                ),
-                "references": [item.source_url] if item.source_url else [],
-                "author": "hecate (auto-generated pass 2 from uncovered review behaviors - requires analyst review)",
-                "date": date.today().isoformat(),
-                "tags": [f"attack.{t.lower()}" for t in techs],
-                "logsource": logsource,
-                "detection": detection,
-                "falsepositives": ["Legitimate administration or automation matching the command"],
-                "level": str(candidate.get("level", "medium")),
-            }
-            if req.hunt_id:
-                document["hunt_id"] = req.hunt_id
-
-            rule_yaml = yaml.safe_dump(document, sort_keys=False, allow_unicode=True, width=100)
-
-            # Write rule to out_dir
-            out_dir.mkdir(parents=True, exist_ok=True)
-            slug = "".join(c if c.isalnum() else "_" for c in full_title.lower())
-            slug = "_".join(part for part in slug.split("_") if part)[:60]
-            base_fname = f"{cat}__{slug or 'rule'}.yml"
-            rule_path = out_dir / base_fname
-            counter = 2
-            while rule_path.exists():
-                rule_path = out_dir / f"{base_fname[:-4]}_{counter}.yml"
-                counter += 1
-
-            try:
-                # Defer native transpile to the single post-purple/BAS pass in
-                # ``_attach_sigma_rules`` so each rule converts once.
-                rule_path.write_text(rule_yaml, encoding="utf-8")
-            except OSError as exc:
-                log.warning("Failed to write Pass 2 rule to %s: %s", rule_path, exc)
-                continue
-
-            pass2_rules.append(
-                {
-                    "logsource_category": cat,
-                    "title": full_title[:120],
-                    "level": document["level"],
-                    "techniques": techs,
-                    "rule_yaml": rule_yaml,
-                    "path": str(rule_path),
+            for system in systems:
+                rule_title = _system_title(full_title, system, systems)
+                document = {
+                    "title": rule_title,
+                    "id": str(uuid.uuid4()),
+                    "status": "experimental",
+                    "description": (
+                        f"Pass 2 rule for an uncovered behavior from rule review: "
+                        f'"{candidate.get("command", "")}".'
+                    ),
+                    "references": [item.source_url] if item.source_url else [],
+                    "author": "hecate (auto-generated pass 2 from uncovered review behaviors - requires analyst review)",
+                    "date": date.today().isoformat(),
+                    "tags": [f"attack.{t.lower()}" for t in techs],
+                    "logsource": {"category": cat, **({"product": system} if system else {})},
+                    "detection": detection,
+                    "falsepositives": [
+                        "Legitimate administration or automation matching the command"
+                    ],
+                    "level": str(candidate.get("level", "medium")),
                 }
-            )
+                if req.hunt_id:
+                    document["hunt_id"] = req.hunt_id
+
+                rule_yaml = yaml.safe_dump(document, sort_keys=False, allow_unicode=True, width=100)
+
+                # Write rule to out_dir
+                out_dir.mkdir(parents=True, exist_ok=True)
+                slug = "".join(c if c.isalnum() else "_" for c in rule_title.lower())
+                slug = "_".join(part for part in slug.split("_") if part)[:60]
+                base_fname = f"{cat}__{slug or 'rule'}.yml"
+                rule_path = out_dir / base_fname
+                counter = 2
+                while rule_path.exists():
+                    rule_path = out_dir / f"{base_fname[:-4]}_{counter}.yml"
+                    counter += 1
+
+                try:
+                    # Defer native transpile to the single post-purple/BAS pass in
+                    # ``_attach_sigma_rules`` so each rule converts once.
+                    rule_path.write_text(rule_yaml, encoding="utf-8")
+                except OSError as exc:
+                    log.warning("Failed to write Pass 2 rule to %s: %s", rule_path, exc)
+                    continue
+
+                pass2_rules.append(
+                    {
+                        "logsource_category": cat,
+                        "title": rule_title,
+                        "level": document["level"],
+                        "techniques": techs,
+                        "rule_yaml": rule_yaml,
+                        "path": str(rule_path),
+                    }
+                )
             covered_titles.add(full_title.lower())
             covered_titles.add(title.lower())
 
@@ -378,16 +411,10 @@ class OrchestratorRulesMixin:
                     continue
 
                 cat = "file_event"
-                if path_cand.startswith("/"):
-                    cand_product = "linux"
-                elif "\\" in path_cand:
-                    cand_product = "windows"
-                else:
-                    scoped = {p.lower() for p in req.platforms}
-                    if len(scoped) != 1 or not scoped <= {"linux", "windows", "macos"}:
-                        continue  # A bare filename cannot determine the endpoint OS.
-                    cand_product = next(iter(scoped))
-                logsource_block: dict[str, str] = {"category": cat, "product": cand_product}
+                shown = _shown_system([path_cand])
+                systems = _rule_systems("", [path_cand], req.platforms)
+                if not shown and (systems == [""] or len(systems) > 1):
+                    continue  # A bare filename cannot determine the endpoint OS.
 
                 detection = {
                     "selection": {"TargetFilename|contains": path_cand},
@@ -404,58 +431,62 @@ class OrchestratorRulesMixin:
                 elif ".sys" in p_lower and "T1068" not in techs:
                     techs.append("T1068")
 
-                document = {
-                    "title": full_title[:120],
-                    "id": str(uuid.uuid4()),
-                    "status": "experimental",
-                    "description": (
-                        f"Pass 2 rule auto-generated for uncovered behavior: "
-                        f"Detects file creation, modification, or artifact staging at '{path_cand}'."
-                    ),
-                    "references": [item.source_url] if item.source_url else [],
-                    "author": "hecate (auto-generated pass 2 from uncovered review behaviors - requires analyst review)",
-                    "date": date.today().isoformat(),
-                    "tags": [f"attack.{t.lower()}" for t in techs],
-                    "logsource": logsource_block,
-                    "detection": detection,
-                    "falsepositives": [
-                        "Legitimate system administration or authorized tool activity matching the path"
-                    ],
-                    "level": "high",
-                }
-                if req.hunt_id:
-                    document["hunt_id"] = req.hunt_id
-
-                rule_yaml = yaml.safe_dump(document, sort_keys=False, allow_unicode=True, width=100)
-
-                out_dir.mkdir(parents=True, exist_ok=True)
-                slug = "".join(c if c.isalnum() else "_" for c in path_cand.lower())
-                slug = "_".join(part for part in slug.split("_") if part)[:60]
-                base_fname = f"{cat}__{slug or 'rule'}.yml"
-                rule_path = out_dir / base_fname
-                counter = 2
-                while rule_path.exists():
-                    rule_path = out_dir / f"{base_fname[:-4]}_{counter}.yml"
-                    counter += 1
-
-                try:
-                    # Defer native transpile to the single post-purple/BAS pass.
-                    rule_path.write_text(rule_yaml, encoding="utf-8")
-                except OSError as exc:
-                    log.warning("Failed to write Pass 2 rule to %s: %s", rule_path, exc)
-                    continue
-
-                pass2_rules.append(
-                    {
-                        "logsource_category": cat,
-                        "title": full_title[:120],
-                        "level": document["level"],
-                        "techniques": techs,
-                        "rule_yaml": rule_yaml,
-                        "path": str(rule_path),
+                for system in systems:
+                    rule_title = _system_title(full_title, system, systems)
+                    document = {
+                        "title": rule_title,
+                        "id": str(uuid.uuid4()),
+                        "status": "experimental",
+                        "description": (
+                            f"Pass 2 rule auto-generated for uncovered behavior: "
+                            f"Detects file creation, modification, or artifact staging at '{path_cand}'."
+                        ),
+                        "references": [item.source_url] if item.source_url else [],
+                        "author": "hecate (auto-generated pass 2 from uncovered review behaviors - requires analyst review)",
+                        "date": date.today().isoformat(),
+                        "tags": [f"attack.{t.lower()}" for t in techs],
+                        "logsource": {"category": cat, **({"product": system} if system else {})},
+                        "detection": detection,
+                        "falsepositives": [
+                            "Legitimate system administration or authorized tool activity matching the path"
+                        ],
+                        "level": "high",
                     }
-                )
-                covered_titles.add(full_title.lower())
+                    if req.hunt_id:
+                        document["hunt_id"] = req.hunt_id
+
+                    rule_yaml = yaml.safe_dump(
+                        document, sort_keys=False, allow_unicode=True, width=100
+                    )
+
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    slug = "".join(c if c.isalnum() else "_" for c in path_cand.lower())
+                    slug = "_".join(part for part in slug.split("_") if part)[:60]
+                    base_fname = f"{cat}__{slug or 'rule'}.yml"
+                    rule_path = out_dir / base_fname
+                    counter = 2
+                    while rule_path.exists():
+                        rule_path = out_dir / f"{base_fname[:-4]}_{counter}.yml"
+                        counter += 1
+
+                    try:
+                        # Defer native transpile to the single post-purple/BAS pass.
+                        rule_path.write_text(rule_yaml, encoding="utf-8")
+                    except OSError as exc:
+                        log.warning("Failed to write Pass 2 rule to %s: %s", rule_path, exc)
+                        continue
+
+                    pass2_rules.append(
+                        {
+                            "logsource_category": cat,
+                            "title": rule_title,
+                            "level": document["level"],
+                            "techniques": techs,
+                            "rule_yaml": rule_yaml,
+                            "path": str(rule_path),
+                        }
+                    )
+                    covered_titles.add(full_title.lower())
 
         return pass2_rules
 
