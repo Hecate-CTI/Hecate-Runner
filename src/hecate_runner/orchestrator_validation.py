@@ -108,9 +108,17 @@ def run_purple_team_validation(
 
     source_only_events: dict[str, list[dict[str, Any]]] | None = None
     _pair_positives, pair_near_misses = source_process_pair_controls(cti_text)
+    review = getattr(orch, "_behavior_review", None)
+    composed_by_id: dict[str, dict[str, Any]] = {}
+    if isinstance(review, dict):
+        for cand in review.get("candidates") or []:
+            sigma_doc = cand.get("sigma")
+            if isinstance(sigma_doc, dict) and sigma_doc.get("id"):
+                composed_by_id[str(sigma_doc["id"])] = cand
 
     replayed = matched = tuned = baseline_matches = 0
     holdout_passed = holdout_failed = holdout_unavailable = 0
+    composed_event_total = 0
     for rule in rules:
         rule_yaml = str(rule.get("rule_yaml", "")).strip()
         if not rule_yaml:
@@ -120,44 +128,73 @@ def run_purple_team_validation(
             rule_doc = yaml.safe_load(rule_yaml)
         except Exception:
             rule_doc = None
-        scoped = isinstance(rule_doc, dict) and is_scoped_threat_rule(rule_doc)
-        if scoped and enable_atomic:
-            if source_only_events is None:
-                source_only_events = replay_events(
-                    orch._indicator_records,
-                    artifacts,
-                    cti_text=cti_text,
-                    techniques=techniques,
-                    enable_atomic=False,
-                    platforms=platforms,
-                    http_requests=item.metadata.get("http_requests"),
-                )
-            rule_events = source_only_events.get(category, [])
-            rule_techniques: list[str] | None = None
-            rule_atomic_tests: list[str] | None = None
-        else:
-            rule_events = events.get(category, [])
-            rule_techniques = techniques if enable_atomic else None
-            rule_atomic_tests = (
-                [t["test_id"] for t in atomic_test_details] if enable_atomic else None
-            )
-        baseline = list(get_benign_sample_for_rule(rule_yaml))
-        if category == "process_creation" and pair_near_misses:
-            for nm in pair_near_misses:
-                if nm not in rule_events and nm not in baseline:
-                    baseline.append(nm)
-        outcome = replay_rule(
-            rule_yaml,
-            rule_events,
-            baseline,
-            tuner,
-            emulated_techniques=rule_techniques,
-            atomic_tests=rule_atomic_tests,
+        composed_cand = (
+            composed_by_id.get(str(rule_doc.get("id") or ""))
+            if isinstance(rule_doc, dict)
+            else None
         )
-        if scoped and enable_atomic:
+        if composed_cand is not None:
+            from hecate_runner.enterprise_controls import composed_controls
+
+            controls = composed_controls(composed_cand)
+            selected = {
+                int(idx[0]) for idx in controls["expected"][composed_cand["id"]]["selected"]
+            }
+            pos_events: list[dict[str, Any]] = []
+            neg_events: list[dict[str, Any]] = []
+            for idx, row in enumerate(controls["rows"]):
+                if any(row.get(k) not in vals for k, vals in controls["scope"].items()):
+                    continue
+                if idx in selected:
+                    pos_events.append(row)
+                else:
+                    neg_events.append(row)
+            composed_event_total += len(pos_events) + len(neg_events)
+            outcome = replay_rule(rule_yaml, pos_events, neg_events, tuner=None)
+            outcome.evaluation_scope = "composed_synthetic_controls"
             outcome.notes.append(
-                "Scoped rule evaluated against source-derived events only; generic Atomic Red Team tests skipped."
+                "Checked against predicate-derived composed synthetic controls (in-process Sigma only; run generate-pack --lab for isolated Elastic and sequence verification)."
             )
+            scoped = False
+        else:
+            scoped = isinstance(rule_doc, dict) and is_scoped_threat_rule(rule_doc)
+            if scoped and enable_atomic:
+                if source_only_events is None:
+                    source_only_events = replay_events(
+                        orch._indicator_records,
+                        artifacts,
+                        cti_text=cti_text,
+                        techniques=techniques,
+                        enable_atomic=False,
+                        platforms=platforms,
+                        http_requests=item.metadata.get("http_requests"),
+                    )
+                rule_events = source_only_events.get(category, [])
+                rule_techniques: list[str] | None = None
+                rule_atomic_tests: list[str] | None = None
+            else:
+                rule_events = events.get(category, [])
+                rule_techniques = techniques if enable_atomic else None
+                rule_atomic_tests = (
+                    [t["test_id"] for t in atomic_test_details] if enable_atomic else None
+                )
+            baseline = list(get_benign_sample_for_rule(rule_yaml))
+            if category == "process_creation" and pair_near_misses:
+                for nm in pair_near_misses:
+                    if nm not in rule_events and nm not in baseline:
+                        baseline.append(nm)
+            outcome = replay_rule(
+                rule_yaml,
+                rule_events,
+                baseline,
+                tuner,
+                emulated_techniques=rule_techniques,
+                atomic_tests=rule_atomic_tests,
+            )
+            if scoped and enable_atomic:
+                outcome.notes.append(
+                    "Scoped rule evaluated against source-derived events only; generic Atomic Red Team tests skipped."
+                )
         rule["purple_team"] = outcome.to_dict()
         path = Path(str(rule.get("path") or ""))
         if outcome.attempts and path.name:
@@ -229,7 +266,7 @@ def run_purple_team_validation(
     req.purple_team_rules_evaluated = replayed
     req.purple_team_rules_replay_matched = matched
     req.purple_team_rules_tuned = tuned
-    req.purple_team_telemetry_count = sum(len(v) for v in events.values())
+    req.purple_team_telemetry_count = sum(len(v) for v in events.values()) + composed_event_total
 
     emulation_desc = (
         f" synthesised (source artifacts and {len(techniques)} Atomic Red Team technique definition(s))"

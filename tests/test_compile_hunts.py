@@ -217,6 +217,10 @@ def test_private_cycle_uses_existing_gates_and_never_publishes(
     assert result.generation and not result.generation.release_eligible, result
     if case == "exact":
         assert result.exit_code == 0 and result.generation.queries == 1
+        assert result.generation.replayed == 1 and result.generation.matched == 1
+        draft_md = next((settings.hecate_workspace / "hunts").rglob("H-*.md")).read_text()
+        assert "0 UNSUPPORTED" in draft_md or "UNSUPPORTED" not in draft_md
+        assert "declared in the supplied telemetry inventory" in draft_md
         assert result.review_path and result.review_path.stat().st_mode & 0o777 == 0o600
         with ZipFile(result.review_path) as z:
             review = json.loads(z.read("composition.json"))
