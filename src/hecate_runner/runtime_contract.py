@@ -169,7 +169,7 @@ def check_runtime_contract() -> dict[str, object]:
         path = out / "platform.yml"
         transpile_and_write_native(path, rule.rule_yaml, workspace=workspace)
         require(
-            path.read_text() == rule.rule_yaml and path.with_suffix(".spl").is_file(),
+            path.read_text() == rule.rule_yaml and path.with_suffix(".eql").is_file(),
             "Generated rule and native query were not refreshed together",
         )
         artifacts = {p.name: p.read_bytes() for p in out.iterdir()}

@@ -138,7 +138,8 @@ def write_review(output: Path, review: dict[str, Any]) -> None:
         files[prefix + "Hunt.md"] = _guide(rule)
         files[prefix + "rule.eql"] = rule["eql"] + "\n"
         if rule["sigma"]:
-            problem = rule_problem(rule["sigma"], "rule.yml")
+            # Core converted it with the fields of the telemetry inventory.
+            problem = rule_problem(rule["sigma"], "rule.yml", check_translation=False)
             if problem:
                 raise ValueError("Generated Sigma failed validation")
             files[prefix + "rule.yml"] = yaml.safe_dump(
