@@ -19,7 +19,7 @@ For repeatable runs, extract once and reuse the private evidence file. Only the 
   --telemetry examples/composition/telemetry.json --behaviors behaviors.json
 ```
 
-Replace the input with an approved UTF-8 text report, Hecate feed item with a string `content`, or a directory containing only reports. Keep the mapping, extraction and output files outside any input directory. Supply new output paths. By default, extraction uses the configured workspace LLM (override with `--provider`, `--model`, or `--local` for loopback Ollama `qwen2.5:7b-instruct-q4_K_M`). The same 16-call and 128,000-token budget defaults and overrides apply as in Phase 1. Replay verifies file and content hashes, passage exclusions, spans, claim labels and passage coverage against the original reports. It cannot prove that the model found every action or interpreted the text correctly. Use trusted local extraction files.
+Replace the input with an approved UTF-8 text report, Hecate feed item with a string `content`, or a directory containing only reports. Keep the mapping, extraction and output files outside any input directory. Supply new output paths. Input is private and stays on the local model unless you add `--public-by NAME`. Only public input can use a cloud model through `--provider` or `--model`. The same 16-call and 128,000-token budget defaults and overrides apply as in Phase 1. Replay verifies file and content hashes, passage exclusions, spans, claim labels and passage coverage against the original reports. It cannot prove that the model found every action or interpreted the text correctly. Use trusted local extraction files.
 
 ## Test the generated pack
 

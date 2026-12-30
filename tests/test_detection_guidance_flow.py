@@ -24,6 +24,7 @@ ITEM = CTIItem(
     ),
     source="otx",
     title="A fake resume installed VShell",
+    data_label="public",
 )
 
 PAGE = (

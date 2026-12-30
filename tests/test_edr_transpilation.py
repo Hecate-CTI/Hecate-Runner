@@ -73,6 +73,19 @@ def test_hunt_writer_renders_native_edr_queries(sample_request: DraftHuntRequest
     assert "process.executable" in content
 
 
+def test_the_draft_says_which_queries_failed_or_were_not_parsed(
+    sample_request: DraftHuntRequest, tmp_path: Path
+) -> None:
+    rule = sample_request.sigma_rules[0]
+    rule["rule_yaml"] = rule["rule_yaml"].replace(
+        "  condition:", "    LogonId: '0x3e7'\n  condition:"
+    )
+    content = write_draft(sample_request, tmp_path / "hunts").read_text(encoding="utf-8")
+    assert "Splunk Enterprise / Cloud (SPL) (SPL):** syntax unverified" in content
+    assert "**No query for these targets:**" in content
+    assert "- SentinelOne (S1QL / Deep Visibility): unmapped fields." in content
+
+
 def test_github_publisher_allows_edr_query_extensions(tmp_path: Path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()

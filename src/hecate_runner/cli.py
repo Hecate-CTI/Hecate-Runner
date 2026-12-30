@@ -46,7 +46,7 @@ from hecate_runner.commands.bas import (
     bas_synthesize_cmd,
     bas_verify_cmd,
 )
-from hecate_runner.commands.behaviors import extract_command
+from hecate_runner.commands.behaviors import extract_command, input_label
 from hecate_runner.commands.composition import compile_command
 from hecate_runner.commands.daemon import _print_result, daemon_cmd
 from hecate_runner.commands.deploy import (
@@ -303,6 +303,31 @@ def demo(
 
 
 @app.command()
+def label(
+    target: Annotated[str, typer.Argument(help="A CTI queue file, or a hunt ID such as H-0001.")],
+    public_by: Annotated[
+        str,
+        typer.Option("--public-by", metavar="NAME", help="Your name. Only a person sets public."),
+    ],
+) -> None:
+    """Label a queued input or a finished hunt public. Anything unlabeled is private."""
+    from hecate_runner.data_labels import label_hunt_public, label_text_public
+
+    settings = Settings()
+    path = Path(target)
+    try:
+        if path.is_file():
+            text = path.read_text(encoding="utf-8", errors="replace")
+            label_text_public(settings.cti_queue_dir_resolved, text, public_by)
+        else:
+            label_hunt_public(settings.hecate_workspace, target, public_by)
+    except (OSError, ValueError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=2) from None
+    console.print(f"{target} is labelled public by {public_by.strip()}.")
+
+
+@app.command()
 def draft(
     telemetry: Annotated[
         Path | None, typer.Option(help="Use a local telemetry inventory for an unpublished review.")
@@ -343,6 +368,15 @@ def draft(
             "--force", "--ignore-quota", help="Bypass daily draft and research quota limits."
         ),
     ] = False,
+    public_by: Annotated[
+        str,
+        typer.Option(
+            "--public-by",
+            metavar="NAME",
+            help="Your name, to label this input public. Without it the input is private: "
+            "local model only, no outside services.",
+        ),
+    ] = "",
     provider: Annotated[
         str | None,
         typer.Option(
@@ -364,7 +398,7 @@ def draft(
     you chose the item. Everything after intake is the scheduled cycle: source
     evidence, research, the hypothesis, technique and platform checks, the
     claim and grounding audits, and Sigma drafting. With --telemetry, behavior
-    extraction uses the configured LLM (or local Ollama via --local). The draft
+    extraction uses the model the input's label allows. The draft
     counts against the daily draft and research quotas unless --force is given.
     """
     if text is not None and file is not None:
@@ -373,6 +407,7 @@ def draft(
     settings = Settings()
     if telemetry is not None:
         settings.draft_telemetry = telemetry.absolute()
+    label = input_label(public_by, provider, model, local)
     if local:
         settings.draft_local = True
         settings.hecate_llm_model = model
@@ -417,6 +452,7 @@ def draft(
         identifier=str(file) if file is not None else "manual",
         title=title.strip(),
         source_url=url.strip(),
+        data_label=label,
     )
     result = build_orchestrator_for_item(settings, item, ignore_quota=force).run_once(
         dry_run=dry_run

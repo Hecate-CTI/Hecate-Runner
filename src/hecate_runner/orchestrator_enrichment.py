@@ -6,9 +6,11 @@ import json
 import logging
 import os
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from hecate_agent.core.data_rules import LabelledThreadPoolExecutor, outside_allowed
 
 from hecate_runner.cti import CTIItem
 from hecate_runner.indicator_sweep import parse_indicator_inventory
@@ -62,7 +64,8 @@ class OrchestratorEnrichmentMixin:
             # No source fetches, secondary context, or intake notifications.
             narrative = self._item_has_narrative(item, _indicator_only_source(item))
             return item.content, "", narrative, self._sweep_inventory(item, narrative), None
-        self._send_threat_intake_notification(item)
+        if outside_allowed():
+            self._send_threat_intake_notification(item)
 
         source_is_indicator_only = _indicator_only_source(item)
         intel_has_narrative = self._item_has_narrative(item, source_is_indicator_only)
@@ -83,13 +86,20 @@ class OrchestratorEnrichmentMixin:
         normalized, observable_count = self._extract_and_record_indicators(
             item, source_is_indicator_only
         )
-        self._enriched_context = self._lookup_osint(item, source_is_indicator_only)
-
-        catalog_context = self._lookup_catalog_context(item)
+        if outside_allowed():
+            self._enriched_context = self._lookup_osint(item, source_is_indicator_only)
+            catalog_context = self._lookup_catalog_context(item)
+        else:
+            self._enriched_context = catalog_context = ""
+            self.trail.step("enrichment", "skipped: private input is not sent to outside services")
         if catalog_context:
             self._enriched_context = self._join_context(self._enriched_context, catalog_context)
 
-        vt_context = self._lookup_vt_behavior(item, normalized, observable_count)
+        vt_context = (
+            self._lookup_vt_behavior(item, normalized, observable_count)
+            if outside_allowed()
+            else ""
+        )
         if vt_context:
             self._enriched_context = self._join_context(self._enriched_context, vt_context)
 
@@ -344,7 +354,7 @@ class OrchestratorEnrichmentMixin:
                 provider.close()
 
         matches_by_catalog: dict[str, list[Any]] = {}
-        with ThreadPoolExecutor(max_workers=min(3, len(catalogs))) as pool:
+        with LabelledThreadPoolExecutor(max_workers=min(3, len(catalogs))) as pool:
             futures = [pool.submit(enrich, name) for name in catalogs]
             for future in as_completed(futures):
                 catalog, matches, error = future.result()
@@ -392,7 +402,7 @@ class OrchestratorEnrichmentMixin:
                 return value, extract_vt_behavior_graph(value)
 
             graphs: dict[str, dict[str, Any]] = {}
-            with ThreadPoolExecutor(max_workers=min(2, len(candidate_hashes))) as pool:
+            with LabelledThreadPoolExecutor(max_workers=min(2, len(candidate_hashes))) as pool:
                 futures = [pool.submit(lookup, value) for value in candidate_hashes]
                 for future in as_completed(futures):
                     value, graph = future.result()

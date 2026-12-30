@@ -19,6 +19,7 @@ ITEM = CTIItem(
     content=f"OTX Pulse: A fake resume installed VShell\nDescription: A resume executable.\nReferences: {REPORT}",
     source="otx",
     title="A fake resume installed VShell",
+    data_label="public",
 )
 PAGE = (
     "ANY.RUN showed the executable launching cmd.exe, opening a DOCX in Word. "

@@ -408,7 +408,7 @@ def generate_pack(
     telemetry: Annotated[
         Path | None,
         typer.Option(
-            help="Use declared telemetry for private report review with the configured LLM (or local Ollama via --local)."
+            help="Use declared telemetry for report review. Private input uses the local model only."
         ),
     ] = None,
     behaviors: Annotated[
@@ -438,8 +438,12 @@ def generate_pack(
         bool,
         typer.Option("--local", help="Force local Ollama loopback with no cloud credentials."),
     ] = False,
+    public_by: Annotated[
+        str,
+        typer.Option("--public-by", metavar="NAME", help="Your name, to label the source public."),
+    ] = "",
 ) -> None:
-    """Build a review ZIP. Only --telemetry without saved evidence calls the configured LLM (or local Ollama via --local)."""
+    """Build a review ZIP. Only --telemetry without saved evidence calls a model: the local one unless the source is public."""
     if telemetry is not None:
         if reports:
             raise typer.BadParameter("--reports cannot be combined with --telemetry")
@@ -456,6 +460,7 @@ def generate_pack(
             provider=provider,
             model=model,
             local=local,
+            public_by=public_by,
         )
         return
     if behaviors is not None:

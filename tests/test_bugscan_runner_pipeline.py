@@ -60,40 +60,43 @@ detection:
 
 
 @pytest.mark.parametrize("offline_val", ["none", "offline", "disabled", "NONE"])
-def test_r1_offline_provider_falls_back_to_local_session(monkeypatch, offline_val):
-    local_mock = MagicMock(return_value=MagicMock(spec=["model", "provider_name", "complete"]))
-    local_mock.return_value.provider_name = "ollama"
-    local_mock.return_value.model = "qwen2.5:7b-instruct-q4_K_M"
-    monkeypatch.setattr(behaviors, "OllamaProvider", local_mock)
+def test_r1_offline_provider_uses_the_local_model(monkeypatch, offline_val):
+    local = MagicMock(spec=["model", "provider_name", "complete"], provider_name="ollama")
+    monkeypatch.setattr(behaviors.data_rules, "local_model", lambda: local)
     monkeypatch.setenv("HECATE_LLM_PROVIDER", offline_val)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-not-be-used")
     create_mock = MagicMock(side_effect=AssertionError("create_provider must not be called"))
     monkeypatch.setattr(behaviors, "create_provider", create_mock)
 
-    session = behaviors.extraction_session(4, 1000)
-    assert session._provider is local_mock.return_value
+    with behaviors.data_rules.job("public"):
+        assert behaviors.extraction_session(4, 1000)._provider is local
     create_mock.assert_not_called()
 
 
-def test_r1_model_only_routes_ollama_tag_locally_and_cloud_model_to_provider(monkeypatch):
-    local_mock = MagicMock(return_value=MagicMock(spec=["model", "provider_name", "complete"]))
-    local_mock.return_value.provider_name = "ollama"
-    cloud_provider = MagicMock(spec=["model", "provider_name", "complete"])
-    cloud_provider.provider_name = "litellm"
-    create_mock = MagicMock(return_value=cloud_provider)
-    monkeypatch.setattr(behaviors, "OllamaProvider", local_mock)
+def test_r1_public_input_routes_an_ollama_tag_locally_and_a_cloud_model_to_its_provider(
+    monkeypatch,
+):
+    create_mock = MagicMock()
     monkeypatch.setattr(behaviors, "create_provider", create_mock)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-configured")
     monkeypatch.delenv("HECATE_LLM_PROVIDER", raising=False)
 
-    local_sess = behaviors.extraction_session(4, 1000, model="qwen2.5:14b")
-    assert local_sess._provider is local_mock.return_value
-    assert local_mock.call_args.kwargs["model"] == "qwen2.5:14b"
-    create_mock.assert_not_called()
+    with behaviors.data_rules.job("public"):
+        behaviors.extraction_session(4, 1000, model="qwen2.5:14b")
+        create_mock.assert_called_once_with({"provider": "ollama", "model": "qwen2.5:14b"})
+        behaviors.extraction_session(4, 1000, model="anthropic/claude-haiku-4-5")
+        create_mock.assert_called_with({"model": "anthropic/claude-haiku-4-5"})
 
-    cloud_sess = behaviors.extraction_session(4, 1000, model="anthropic/claude-haiku-4-5")
-    assert cloud_sess._provider is cloud_provider
-    create_mock.assert_called_once_with({"model": "anthropic/claude-haiku-4-5"})
+
+def test_r1_private_input_ignores_a_cloud_model_named_in_settings(monkeypatch):
+    local = MagicMock(spec=["model", "provider_name", "complete"], provider_name="ollama")
+    monkeypatch.setattr(behaviors.data_rules, "local_model", lambda: local)
+    create_mock = MagicMock(side_effect=AssertionError("create_provider must not be called"))
+    monkeypatch.setattr(behaviors, "create_provider", create_mock)
+    with behaviors.data_rules.job("private"):
+        session = behaviors.extraction_session(
+            4, 1000, provider_name="litellm", model="anthropic/claude-sonnet-5-5"
+        )
+    assert session._provider is local
 
 
 def test_r1_draft_forwards_llm_flags_and_settings_to_draft_review(monkeypatch, tmp_path):
@@ -123,6 +126,8 @@ def test_r1_draft_forwards_llm_flags_and_settings_to_draft_review(monkeypatch, t
             "litellm",
             "--model",
             "anthropic/claude-sonnet-5-5",
+            "--public-by",
+            "Reviewer",
         ],
     )
     assert res.exit_code == 0, res.output

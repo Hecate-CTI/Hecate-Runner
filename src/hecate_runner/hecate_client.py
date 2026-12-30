@@ -17,6 +17,8 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from hecate_agent.core import data_rules, run_cost
+
 from hecate_runner.metrics import LLMUsage
 
 log = logging.getLogger(__name__)
@@ -74,6 +76,9 @@ ALLOWED_WORKER_LLM_ENV_VARS = frozenset(
 
 ALLOWED_WORKER_ENV_PREFIXES = (
     "HECATE_LLM_",
+    "HECATE_LOCAL_LLM_",
+    "HECATE_RUN_",
+    "HECATE_CLAUDE_",
     "HECATE_OLLAMA_",
     "OLLAMA_",
     "HECATE_RUNNER_SOURCE_EVIDENCE_",
@@ -212,6 +217,8 @@ _LLM_UPSTREAM_ERROR_MARKERS = (
     "upstream failure",
     "missing anthropic_api_key",
     "missing openai_api_key",
+    # Core's data rules: the local model failed on a job that may not use the cloud.
+    "nothing was sent to the cloud",
 )
 _LLM_UPSTREAM_STATUS_RE = re.compile(
     r"\b(?:error code:|http)\s*(?:401|403|429|500|502|503|504)\b", re.IGNORECASE
@@ -242,6 +249,26 @@ class SigmaResult:
     usage: LLMUsage | None = None
     #: Behaviours the rule reviewer found no rule for (each with a verified quote).
     review_gaps: list[dict[str, str]] = field(default_factory=list)
+
+
+def worker_run_env() -> dict[str, str]:
+    """Makes a worker's model calls count toward the cost cap of the run that started it."""
+    active = data_rules.current_job()
+    return {run_cost.RUN_ENV: active.run_id} if active is not None else {}
+
+
+def _worker_data(summary: Any) -> None:
+    """Add a worker's label, models and failure to the job that started it."""
+    active = data_rules.current_job()
+    if active is None:
+        return
+    if isinstance(summary, dict):
+        active.merge(summary)
+        return
+    # Killed or crashed before it could report.
+    active.lost_record()
+    if active.label != data_rules.PUBLIC:
+        active.fail("The local model did not finish in time. Nothing was sent to the cloud.")
 
 
 class HecateClient:
@@ -294,7 +321,7 @@ class HecateClient:
         from hecate_agent.core.subprocess_utils import run_process_group
 
         deadline = self._resolve_timeout(timeout_sec)
-        env = {**os.environ, **self.env_overrides}
+        env = {**os.environ, **self.env_overrides, **worker_run_env()}
         env["HECATE_WORKSPACE"] = str(self.workspace.resolve())
         try:
             completed = run_process_group(
@@ -304,25 +331,36 @@ class HecateClient:
                     "-m",
                     "hecate_runner.api_worker",
                 ],
-                input=json.dumps({"stage": stage, "arguments": arguments}),
+                input=json.dumps(
+                    {
+                        "stage": stage,
+                        "arguments": arguments,
+                        "data_label": data_rules.current_label(),
+                    }
+                ),
                 timeout=deadline,
                 cwd=self.workspace,
                 env=env,
                 check=True,
             )
         except subprocess.TimeoutExpired:
+            _worker_data(None)
             raise TimeoutError(f"{stage} timed out after {deadline:g} seconds") from None
         except subprocess.CalledProcessError as exc:
+            _worker_data(None)
             # Never include provider output, inputs or credentials in service logs.
             raise HecateError(f"{stage} worker exited with status {exc.returncode}") from None
         try:
             response = json.loads(completed.stdout)
             if response.get("version") != 1 or not isinstance(response.get("ok"), bool):
                 raise ValueError("Invalid response envelope")
+            _worker_data(response.get("data"))
             if not response["ok"]:
                 usage = response.get("usage")
+                failure = (response.get("data") or {}).get("failure")
                 raise HecateError(
-                    f"{stage} API call failed in isolated worker",
+                    f"{stage} API call failed in isolated worker"
+                    + (f": {failure}" if failure else ""),
                     usage=LLMUsage(**usage) if isinstance(usage, dict) else None,
                 )
             result = response["result"]
@@ -430,7 +468,7 @@ class HecateClient:
         from hecate_agent.core.source_evidence import SourceArtifact, SourceEvidence
         from hecate_agent.core.subprocess_utils import run_process_group
 
-        raw_env = {**os.environ, **self.env_overrides}
+        raw_env = {**os.environ, **self.env_overrides, **worker_run_env()}
         raw_env["HECATE_WORKSPACE"] = str(self.workspace.resolve())
         env = sanitize_worker_env(raw_env)
         try:
@@ -441,17 +479,25 @@ class HecateClient:
                     "-m",
                     "hecate_runner.source_evidence_worker",
                 ],
-                input=json.dumps({"url": url, "indicators": indicators}),
+                input=json.dumps(
+                    {
+                        "url": url,
+                        "indicators": indicators,
+                        "data_label": data_rules.current_label(),
+                    }
+                ),
                 timeout=timeout_sec,
                 cwd=self.workspace,
                 env=env,
                 check=True,
             )
         except subprocess.TimeoutExpired as exc:
+            _worker_data(None)
             raise TimeoutError(
                 f"Source extraction and classification timed out after {timeout_sec:g} seconds"
             ) from exc
         except subprocess.CalledProcessError as exc:
+            _worker_data(None)
             # Provider errors can contain credentials or source text; do not
             # copy worker output into the cycle log.
             raise HecateError(
@@ -459,6 +505,7 @@ class HecateClient:
             ) from exc
 
         payload = json.loads(result.stdout)
+        _worker_data(payload.get("data"))
         raw = payload["evidence"]
         evidence = SourceEvidence(
             **{

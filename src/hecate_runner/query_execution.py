@@ -26,6 +26,7 @@ from urllib.parse import quote, urlsplit
 from uuid import UUID
 
 import httpx
+from hecate_agent.core.data_rules import client_system
 from hecate_agent.core.subprocess_utils import run_process_group
 
 log = logging.getLogger(__name__)
@@ -338,6 +339,7 @@ class _HTTPQueryProvider(QueryProvider):
     def _cleanup_pending(self, client: httpx.Client, env: dict[str, str], data: Any) -> None:
         pass
 
+    @client_system()
     def execute(self, query: ProposedQuery) -> QueryResult:
         try:
             violations = validate_guardrails(
@@ -683,6 +685,7 @@ class SplunkQueryProvider(QueryProvider):
             )
         return errors
 
+    @client_system()
     def execute(self, query: ProposedQuery) -> QueryResult:
         query_text = query.query_text.strip()
         if not query_text.startswith("|") and not query_text.startswith("index="):

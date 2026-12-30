@@ -190,7 +190,8 @@ def check_sigma(rule: EnterpriseRule, data: dict[str, Any], *, mapped: bool = Fa
     if not rule.sigma:
         return
     doc = yaml.safe_load(rule.sigma)
-    issue = rule_problem(doc, rule.code + ".yml")
+    # Core converted it with the fields its profile declares.
+    issue = rule_problem(doc, rule.code + ".yml", check_translation=False)
     if issue:
         raise ValueError(f"{rule.code}: {issue}")
     evaluator = SigmaEvaluator(rule.sigma)

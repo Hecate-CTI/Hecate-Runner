@@ -48,6 +48,7 @@ def test_a_drafted_cycle_logs_every_stage_in_order(
         "start",
         "intake",
         "triage",
+        "data",
         "quota",
         "route",
         "source",

@@ -28,6 +28,7 @@ import jwt
 from hecate_agent.core.sqlite_utils import connect_sqlite
 
 from hecate_runner.config import Settings
+from hecate_runner.data_labels import require_public_hunt, require_stored_hunt_public
 from hecate_runner.hunt_audit import (
     parse_hunt_file,
     strip_incremental_updates,
@@ -908,6 +909,7 @@ def enqueue_hunt(settings: Settings, hunt_id: str) -> str:
     # Hard policy blocks (for example TLP:RED) raise here. Review-classified
     # bundles are still published so a human can review them in GitHub.
     files, digest = _snapshot_bundle(settings, hunt_id)
+    require_public_hunt(settings.hecate_workspace, hunt_id, files, "GitHub")
     reviewed = True
     policy = load_policy(settings.hecate_workspace, settings.github_publishing_policy_path)
     if policy["target_visibility"] == "public":
@@ -1000,6 +1002,8 @@ def sync_outbox(settings: Settings, *, max_items: int = 20) -> list[PublishResul
                         prepare_public_review(settings, files)
                         outbox.await_review(int(row["id"]))
                         continue
+                # Its label can have become stricter since it was queued.
+                require_stored_hunt_public(settings.hecate_workspace, str(row["hunt_id"]), "GitHub")
                 if client is None:
                     client = GitHubAppClient(settings)
                 result = client.publish(row)

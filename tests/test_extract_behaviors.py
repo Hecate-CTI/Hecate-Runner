@@ -15,7 +15,7 @@ from hecate_runner.commands import behaviors
 def provider(monkeypatch):
     factory = MagicMock()
     factory.return_value = MagicMock(spec=["complete", "model"], model="test")
-    monkeypatch.setattr(behaviors, "OllamaProvider", factory)
+    monkeypatch.setattr(behaviors.data_rules, "local_model", factory)
     result = {
         "events": [
             {
@@ -49,7 +49,7 @@ def test_local_review_json_supports_txt_and_feed_input(tmp_path, provider):
     assert doc["status"] == "review" and doc["summary"]["reported_activity"] == 2
     assert doc["summary"]["duplicates"] == 1 and doc["model_usage"]["model_calls"] == 2
     assert out.stat().st_mode & 0o777 == 0o600
-    assert provider.call_args.kwargs["base_url"] == "http://127.0.0.1:11434"
+    provider.assert_called_once_with()  # the local model configured for private data
     assert "do-not-transmit" not in str(provider.return_value.complete.call_args_list)
     assert "do-not-transmit" not in out.read_text()
     assert text not in result.output
@@ -121,21 +121,27 @@ def test_configured_provider_is_used_and_local_flag_overrides(tmp_path, provider
         0.001,
     )
     create = MagicMock(return_value=cloud)
-    monkeypatch.setattr(behaviors, "create_provider", create)
+    monkeypatch.setattr(
+        behaviors, "create_router", lambda: MagicMock(provider_for=lambda **_: create())
+    )
     monkeypatch.setenv("HECATE_LLM_PROVIDER", "litellm")
     monkeypatch.setenv("HECATE_LLM_MODEL", "anthropic/claude-sonnet-5-5")
 
     src = tmp_path / "report.txt"
     src.write_text("The app exported the directory.")
     out_cloud = tmp_path / "cloud.json"
-    res = CliRunner().invoke(app, ["extract-behaviors", str(src), str(out_cloud)])
+    res = CliRunner().invoke(
+        app, ["extract-behaviors", str(src), str(out_cloud), "--public-by", "Reviewer"]
+    )
     assert res.exit_code == 0, res.output
     assert "litellm:anthropic/claude-sonnet-5-5" in res.output
     create.assert_called_once()
     provider.assert_not_called()
 
     out_local = tmp_path / "local.json"
-    res_local = CliRunner().invoke(app, ["extract-behaviors", "--local", str(src), str(out_local)])
+    res_local = CliRunner().invoke(
+        app, ["extract-behaviors", "--local", str(src), str(out_local), "--public-by", "Reviewer"]
+    )
     assert res_local.exit_code == 0, res_local.output
     assert "local calls" in res_local.output
     provider.assert_called_once()

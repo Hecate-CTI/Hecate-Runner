@@ -29,6 +29,7 @@ from hecate_agent.core.provenance import refang
 from hecate_agent.core.sqlite_utils import connect_sqlite
 
 from hecate_runner.config import Settings
+from hecate_runner.data_labels import require_public_hunt, require_stored_hunt_public
 from hecate_runner.github_publisher import snapshot_hunt_artifacts
 from hecate_runner.integration_health import protect_request_logs
 from hecate_runner.private_data import prepare_directory, protect_file
@@ -205,6 +206,7 @@ def enqueue_misp_hunt(
     if not (settings.misp_base_url and _writer_key(settings)):
         raise MispPublishError("MISP_BASE_URL and a MISP writer API key are required")
     files, _ = snapshot_hunt_artifacts(settings, hunt_id)
+    require_public_hunt(settings.hecate_workspace, hunt_id, files, "MISP")
     records = indicator_records or []
     digest = hashlib.sha256(
         json.dumps({"files": files, "records": records}, sort_keys=True).encode()
@@ -339,6 +341,7 @@ def sync_misp_outbox(
                     (time.time() + 300, _target(settings), row["hunt_id"]),
                 )
             try:
+                require_stored_hunt_public(settings.hecate_workspace, str(row["hunt_id"]), "MISP")
                 event_id = _publish(client, row)
                 with _connect(settings) as db:
                     db.execute(

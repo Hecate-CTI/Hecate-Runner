@@ -22,7 +22,7 @@ INVENTORY = Path(__file__).resolve().parents[1] / "examples/composition/telemetr
 def sample(tmp_path, monkeypatch):
     factory = MagicMock()
     factory.return_value = MagicMock(spec=["complete", "model"], model="test")
-    monkeypatch.setattr(behaviors, "OllamaProvider", factory)
+    monkeypatch.setattr(behaviors.data_rules, "local_model", factory)
     events = [
         dict(id=1, subject="The operator", action=verb, object=target, family="cloud", platform="")
         for verb, target in [("exported", "a directory"), ("deleted", "a dashboard")]
@@ -184,14 +184,16 @@ def test_private_cycle_uses_existing_gates_and_never_publishes(
 
     monkeypatch.setattr("hecate_runner.orchestrator.HecateClient", lambda **_: mock_hecate)
     provider = MagicMock()
-    monkeypatch.setattr(behaviors, "OllamaProvider", provider)
+    monkeypatch.setattr(behaviors.data_rules, "local_model", provider)
     settings.draft_telemetry = INVENTORY if case != "invalid" else tmp_path / "missing.json"
     settings.bas_enabled = settings.siem_deploy_enabled = settings.lab_hit_probe_enabled = True
     settings.github_publishing_enabled = settings.misp_publishing_enabled = True
     settings.purple_team_validation_enabled = True
     sentence = "On Windows, comet.exe spawned orbit.exe."
     text = "# Recommendations\n" + sentence if case == "excluded" else sentence
-    orch = build_orchestrator_for_item(settings, CTIItem(source="manual", content=text))
+    orch = build_orchestrator_for_item(
+        settings, CTIItem(source="manual", content=text, data_label="private")
+    )
     if case == "rejected":
         monkeypatch.setattr(
             "hecate_runner.sigma_review_gate.discard_rejected_rules",
@@ -300,7 +302,6 @@ def test_mixed_platform_draft_keeps_all_composed_rule_platforms(
     from hecate_runner.orchestrator import build_orchestrator_for_item
 
     monkeypatch.setattr("hecate_runner.orchestrator.HecateClient", lambda **_: mock_hecate)
-    monkeypatch.setattr(behaviors, "_has_configured_provider", lambda: False)
     provider = MagicMock()
     provider.return_value = MagicMock(spec=["model", "provider_name", "complete"])
     provider.return_value.provider_name = "ollama"
@@ -326,7 +327,7 @@ def test_mixed_platform_draft_keeps_all_composed_rule_platforms(
         1,
         0,
     )
-    monkeypatch.setattr(behaviors, "OllamaProvider", provider)
+    monkeypatch.setattr(behaviors.data_rules, "local_model", provider)
     settings.draft_telemetry = INVENTORY
     settings.bas_enabled = settings.siem_deploy_enabled = settings.lab_hit_probe_enabled = False
     settings.github_publishing_enabled = settings.misp_publishing_enabled = False
@@ -335,7 +336,9 @@ def test_mixed_platform_draft_keeps_all_composed_rule_platforms(
         "On Windows, mshta.exe spawned regsvr32.exe.\n"
         "On Linux, the operator wrote /etc/cron.d/telemetry_sync."
     )
-    orch = build_orchestrator_for_item(settings, CTIItem(source="manual", content=text))
+    orch = build_orchestrator_for_item(
+        settings, CTIItem(source="manual", content=text, data_label="private")
+    )
     result = orch.run_once()
     assert result.exit_code == 0 and result.generation and result.generation.queries == 2
     draft_md = next((settings.hecate_workspace / "hunts").rglob("H-*.md")).read_text()

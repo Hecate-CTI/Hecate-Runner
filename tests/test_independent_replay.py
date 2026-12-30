@@ -196,7 +196,7 @@ def test_safe_expansion_updates_only_the_explicit_rule(tmp_path):
     assert result.ok
     assert "actual-campaign.org" in query.read_text()
     assert other.read_text() == RULE
-    assert query.with_suffix(".spl").exists()
+    assert query.with_suffix(".eql").exists()
 
 
 def test_candidate_must_cover_every_miss(tmp_path):

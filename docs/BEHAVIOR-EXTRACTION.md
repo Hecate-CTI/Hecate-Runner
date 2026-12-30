@@ -4,7 +4,7 @@ The [product roadmap](HECATE-ROADMAP.md) starts with understanding an unfamiliar
 
 ## Run
 
-Use the paired Core and Runner builds. By default, extraction uses the workspace-configured LLM (`HECATE_LLM_PROVIDER` / `HECATE_LLM_MODEL` or provider API keys in `.env`, e.g. `litellm` with `anthropic/claude-sonnet-5-5`). Override with `--provider` and `--model`, or pass `--local` to force local Ollama loopback (`127.0.0.1:11434`, default `qwen2.5:7b-instruct-q4_K_M`, no cloud credentials). When no cloud provider or API key is configured, extraction falls back to local Ollama.
+Use the paired Core and Runner builds. Input is private unless you add `--public-by NAME`, and private input runs only on the local model set in `HECATE_LOCAL_LLM_MODEL`. Public input uses the configured workspace model, or the one you name with `--provider` and `--model`. Naming a cloud model for private input is an error. `--local` keeps public input on the local model too.
 
 ```bash
 .venv/bin/hecate-runner extract-behaviors examples/intelligence behavior-review.json

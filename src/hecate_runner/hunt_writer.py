@@ -16,10 +16,12 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from hecate_agent.core import data_rules
 from hecate_agent.core.atomic_write import atomic_write_text
 from hecate_agent.core.lab_probe import summarize_probe
 
 from hecate_runner.bas.approved import confirms_technique, result_fidelity_scope, result_status
+from hecate_runner.data_labels import describe
 from hecate_runner.draft_quality import InvalidDraftError, current_techniques, validate_markdown
 from hecate_runner.hecate_client import HypothesisResult
 
@@ -546,6 +548,26 @@ def _render_sigma_rejections(req: DraftHuntRequest) -> str:
     return "\n".join(rows) + "\n\n"
 
 
+def _verification_note(query: Any) -> str:
+    """Whether a real parser accepted the query. No answer counts as unverified."""
+    if getattr(query, "verification", "") == "parsed":
+        return "syntax parsed"
+    return "syntax unverified"
+
+
+def _failed_target_lines(queries: dict[str, Any]) -> list[str]:
+    """Name each target without a usable query, so its absence is not read as coverage."""
+    failed = [q for q in queries.values() if not (q.success and q.query)]
+    if not failed:
+        return []
+    lines = ["**No query for these targets:**", ""]
+    for query in failed:
+        status = str(getattr(query, "status", "") or "error").replace("_", " ")
+        reason = " ".join(str(query.error_message or "no query returned").split())
+        lines.append(f"- {query.platform_name}: {status}. {_cell(reason, 200)}")
+    return [*lines, ""]
+
+
 def _render_sigma_section(req: DraftHuntRequest) -> str:
     """Render the drafted Sigma rules, or the old placeholder if there are none.
 
@@ -696,7 +718,10 @@ def _render_sigma_section(req: DraftHuntRequest) -> str:
                             if t_item.dialect == "kql"
                             else ("text" if t_item.dialect in {"leql", "s1ql"} else t_item.dialect)
                         )
-                        parts.append(f"**{t_item.platform_name} ({t_item.dialect.upper()}):**")
+                        parts.append(
+                            f"**{t_item.platform_name} ({t_item.dialect.upper()}):** "
+                            f"{_verification_note(t_item)}"
+                        )
                         parts.append(f"```{code_lang}")
                         parts.append(t_item.query.strip())
                         parts.append("```")
@@ -704,8 +729,13 @@ def _render_sigma_section(req: DraftHuntRequest) -> str:
                     if is_deterministic_ioc:
                         parts.append("</details>")
                         parts.append("")
+                parts.extend(_failed_target_lines(t_queries))
             except Exception as exc:
-                log.debug("Failed transpiling rule for hunt display: %s", exc)
+                log.warning("Failed transpiling rule for hunt display: %s", exc)
+                parts += [
+                    f"> **No native queries shown:** conversion failed ({_cell(str(exc))}).",
+                    "",
+                ]
 
     return "\n".join(parts)
 
@@ -1944,6 +1974,8 @@ def render_draft(req: DraftHuntRequest) -> str:
         else ""
     )
 
+    # The job the draft is rendered in knows its label and every model it used.
+    data_summary = (data_rules.current_job() or data_rules.Job()).summary()
     # OBSERVE mirrors the three subsections of Hecate's own HUNT_LOCK template.
     # CHECK/KEEP stay honest: no fake "Human to populate" that looks half-done,
     # and no empty KEEP dressed as a finished findings form.
@@ -1961,6 +1993,7 @@ def render_draft(req: DraftHuntRequest) -> str:
 - **Hunter:** hecate-runner orchestrator (draft)
 - **Status:** planning
 - **Readiness:** {readiness}
+- **Data:** {describe(data_summary)}
 - **MITRE ATT&CK:** {techniques_display}
 
 ---
@@ -2088,6 +2121,9 @@ Source CTI:
         f"hunt_id: {req.hunt_id}\n"
         f"title: {_title_scalar(hyp.hypothesis)}\n"
         "status: planning\n"
+        f"data_label: {data_summary['label']}\n"
+        f"generated_with: {json.dumps(data_summary['generated'])}\n"
+        f"generation_models: {json.dumps(sorted(data_summary['models']))}\n"
         "source_claims_reviewed: false\n"
         f"readiness: {readiness}\n"
         f"date: {req.generated_at.strftime('%Y-%m-%d')}\n"

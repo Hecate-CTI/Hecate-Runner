@@ -41,20 +41,33 @@ def main() -> None:
             os.dup2(sink.fileno(), 1)
             os.dup2(sink.fileno(), 2)
             with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+                data: dict[str, Any] | None = None
                 try:
+                    from hecate_agent.core import data_rules
+
                     request = json.load(sys.stdin)
-                    result = generate(request["stage"], request["arguments"])
+                    # No label from the parent means private, as everywhere else.
+                    with data_rules.job(request.get("data_label")) as job:
+                        try:
+                            result = generate(request["stage"], request["arguments"])
+                        finally:
+                            data = job.summary()
                     # Serialize before committing the response; unsupported data
                     # cannot leave a partial success followed by an error envelope.
                     response = json.dumps(
-                        {"version": 1, "ok": True, "result": result},
+                        {"version": 1, "ok": True, "result": result, "data": data},
                         default=lambda value: str(value) if isinstance(value, Path) else _invalid(),
                         allow_nan=False,
                     )
                 except Exception as exc:
                     usage = getattr(exc, "usage", None)
                     response = json.dumps(
-                        {"version": 1, "ok": False, "usage": asdict(usage) if usage else None},
+                        {
+                            "version": 1,
+                            "ok": False,
+                            "usage": asdict(usage) if usage else None,
+                            "data": data,
+                        },
                         allow_nan=False,
                     )
         response_stream.write(response)

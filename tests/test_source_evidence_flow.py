@@ -27,6 +27,7 @@ ITEM = CTIItem(
     source="otx",
     title="A fake resume installed VShell",
     metadata={"indicators": {"FileHash-SHA256": [LOADER, DECODED]}},
+    data_label="public",
 )
 
 EVIDENCE = SourceEvidence(

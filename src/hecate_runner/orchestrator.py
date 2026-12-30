@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from hecate_agent.core import data_rules, run_cost
 from hecate_agent.core.grounding import (
     TechniqueFact,
 )
@@ -174,6 +175,7 @@ class RunResult:
             "parked_no_techniques",
             "parked_metadata",
             "parked_out_of_scope",
+            "parked_cost_cap",
             "dead_letter",
         }
 
@@ -441,6 +443,9 @@ class Orchestrator(
 
     def _record_llm_unhealthy(self, detail: str) -> None:
         """Persist bounded LLM integration failure so subsequent cycles back off until recovered."""
+        active = data_rules.current_job()
+        if active is not None and active.failure:
+            return  # the local model failed; the cloud provider's health is unchanged
         try:
             record_health(
                 self.settings.hecate_workspace,
@@ -456,6 +461,8 @@ class Orchestrator(
         """Abort before consuming quotas or creating drafts when LLM auth/health is known broken."""
         if dry_run or self.settings.draft_telemetry:
             return None
+        if not data_rules.outside_allowed() and data_rules.cloud_approval() is None:
+            return None  # the cloud provider's health says nothing about the local model
         reason = find_missing_llm_credentials(self.settings) or cached_llm_health_failure(
             self.settings
         )
@@ -823,7 +830,7 @@ class Orchestrator(
             clip(topic, 80),
             f", technique {technique}" if technique else "",
             research_depth,
-            "on" if intel_has_narrative else "off",
+            "on" if intel_has_narrative and data_rules.outside_allowed() else "off",
             len(research_context),
         )
         research_started = self.trail.elapsed
@@ -872,7 +879,7 @@ class Orchestrator(
                         technique=technique,
                         depth=research_depth,
                         timeout_sec=self.settings.llm_timeout_sec,
-                        web_search_enabled=intel_has_narrative,
+                        web_search_enabled=intel_has_narrative and data_rules.outside_allowed(),
                         source_context=research_context,
                     )
                     measured.set_usage(research_result.usage)
@@ -1607,6 +1614,8 @@ class Orchestrator(
             self._attach_sigma_rules(req, path, item, technique_facts)
 
         sigma_llm_err = getattr(self, "_sigma_upstream_error", None)
+        if not sigma_llm_err and (active := data_rules.current_job()):
+            sigma_llm_err = active.failure  # the stage carried on after the local model failed
         if sigma_llm_err:
             log.warning(
                 "Rolling back %s because Sigma generation failed on an upstream LLM error (%s); "
@@ -1784,7 +1793,47 @@ class Orchestrator(
                 )
             log.info("No CTI in queue; nothing to do this cycle.")
             return RunResult(outcome="no_cti", parked_count=parked_count)
+        try:
+            with data_rules.job(item.data_label) as job:
+                self.trail.step("data", "input is %s", job.label)
+                try:
+                    return self._run_item(
+                        item, state=state, parked_count=parked_count, dry_run=dry_run
+                    )
+                finally:
+                    self._report_cost(job)
+        except data_rules.CostCapError as exc:
+            # Trying again would cost the same again, so a person decides.
+            self._rollback_incomplete_research()
+            self._refund_reserved_slot(state)
+            self.trail.step("cost", "stopped and parked: %s", exc)
+            try:
+                park(self.settings.cti_queue_dir_resolved, item, str(exc))
+            except OSError as error:
+                return self._handle_item_failure(
+                    item, "write_error", str(error), parked_count, state
+                )
+            self._advance_past(item)
+            return RunResult(outcome="parked_cost_cap", detail=str(exc), parked_count=parked_count)
+        except data_rules.JobStoppedError as exc:
+            # A stage caught this and went on. The job must stop all the same:
+            # the item stays queued and its quota is returned.
+            self._rollback_incomplete_research()
+            self._refund_reserved_slot(state)
+            self.trail.step("data", "stopped: %s", exc)
+            return RunResult(outcome="llm_error", detail=str(exc), parked_count=parked_count)
 
+    def _report_cost(self, job: data_rules.Job) -> None:
+        summary = job.summary()
+        if summary["cost_usd"]:
+            self.trail.step(
+                "cost", "$%.4f of the $%.2f cap for this run", summary["cost_usd"], run_cost.cap()
+            )
+
+    def _run_item(
+        self, item: CTIItem, *, state: OrchestratorState, parked_count: int, dry_run: bool
+    ) -> RunResult:
+        """Take one labelled item through every stage, inside its data-rules job."""
         log.info("Picked up CTI item from %s (%d chars)", item.source, len(item.content))
         self.metrics.set_source(item.source, item.identifier)
 
@@ -1982,6 +2031,10 @@ class Orchestrator(
                         "activation_gate: %s (authoring as parked draft)",
                         decision.reason,
                     )
+
+        # Never write a draft after the local model failed, even if a stage carried on.
+        if active := data_rules.current_job():
+            active.check()
 
         # 7. Drafting, Publication & Notifications Phase
         return self._execute_drafting_and_publishing_phase(

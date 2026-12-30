@@ -11,6 +11,7 @@ from typing import Annotated, Any
 
 import typer
 import yaml
+from hecate_agent.core import data_rules
 from hecate_agent.core.behavior_composition import Inventory, Observation, compose
 from hecate_agent.core.behavior_extraction import verified_events
 from pydantic import ValidationError
@@ -18,6 +19,7 @@ from pydantic import ValidationError
 from hecate_runner.commands.behaviors import (
     analyze_reports,
     extraction_session,
+    input_label,
     reports,
     session_call_summary,
 )
@@ -154,7 +156,8 @@ def write_review(output: Path, review: dict[str, Any]) -> None:
         files[prefix + "Hunt.md"] = _guide(rule)
         files[prefix + "rule.eql"] = rule["eql"] + "\n"
         if rule["sigma"]:
-            problem = rule_problem(rule["sigma"], "rule.yml")
+            # Core converted it with the fields of the telemetry inventory.
+            problem = rule_problem(rule["sigma"], "rule.yml", check_translation=False)
             if problem:
                 raise ValueError("Generated Sigma failed validation")
             files[prefix + "rule.yml"] = yaml.safe_dump(
@@ -219,8 +222,12 @@ def compile_command(
         bool,
         typer.Option("--local", help="Force local Ollama loopback with no cloud credentials."),
     ] = False,
+    public_by: Annotated[
+        str,
+        typer.Option("--public-by", metavar="NAME", help="Your name, to label the source public."),
+    ] = "",
 ) -> None:
-    """Compose private EQL and Sigma drafts using the configured LLM (or local Ollama via --local) unless replaying evidence."""
+    """Compose EQL and Sigma drafts. Private input, the default, uses the local model only."""
     try:
         if (
             output.suffix != ".zip"
@@ -234,10 +241,11 @@ def compile_command(
         calls = 0
         session = None
         if behaviors is None:
-            session = extraction_session(
-                max_calls, max_tokens, provider_name=provider, model=model, local_only=local
-            )
-            doc = analyze_reports(texts, duplicates, session)
+            with data_rules.job(input_label(public_by, provider, model, local)):
+                session = extraction_session(
+                    max_calls, max_tokens, provider_name=provider, model=model, local_only=local
+                )
+                doc = analyze_reports(texts, duplicates, session)
             calls = session.calls
         else:
             doc = _read(behaviors, 67108864)

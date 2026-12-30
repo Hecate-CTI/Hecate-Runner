@@ -10,14 +10,16 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+from hecate_agent.core import data_rules
 from hecate_agent.core.behavior_extraction import RESPONSE_SCHEMA, extract_behaviors
-from hecate_agent.core.llm_provider import OllamaProvider, create_provider
+from hecate_agent.core.llm_provider import create_provider
+from hecate_agent.core.llm_router import create_router
 from hecate_agent.core.source_extraction import SourceExtractionSession
 
 from hecate_runner.report_input import read_report
 
-MODEL = "qwen2.5:7b-instruct-q4_K_M"
 _OFFLINE_PROVIDERS = frozenset({"none", "offline", "disabled"})
+_LOCAL_PROVIDERS = _OFFLINE_PROVIDERS | {"ollama"}
 _OLLAMA_TAG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*$")
 _CLOUD_MODEL_PREFIXES = (
     "anthropic/",
@@ -87,21 +89,6 @@ def analyze_reports(
     }
 
 
-def local_session(
-    max_calls: int, max_tokens: int, *, model: str | None = None
-) -> SourceExtractionSession:
-    # No inherited cloud credentials, routing or escalation for private inputs.
-    provider = OllamaProvider(
-        model=model or MODEL,
-        response_schema=RESPONSE_SCHEMA,
-        base_url="http://127.0.0.1:11434",
-        num_ctx=8192,
-        think=False,
-        timeout_sec=400,
-    )
-    return SourceExtractionSession(max_calls=max_calls, max_tokens=max_tokens, provider=provider)
-
-
 def _is_local_model(model: str) -> bool:
     lowered = model.strip().lower()
     if lowered.startswith("ollama/"):
@@ -111,27 +98,38 @@ def _is_local_model(model: str) -> bool:
     return bool(_OLLAMA_TAG_RE.match(lowered))
 
 
-def _has_configured_provider() -> bool:
-    try:
-        from hecate_agent.core.workspace import load_workspace_env
+def input_label(
+    public_by: str, provider: str | None = None, model: str | None = None, local: bool = False
+) -> str:
+    """The input's label, checked against the model options given on the command line.
 
-        load_workspace_env()
-    except Exception:
-        pass
-    explicit = (os.getenv("HECATE_LLM_PROVIDER") or "").strip().lower()
-    if explicit in _OFFLINE_PROVIDERS:
-        return False
-    if explicit:
-        return True
-    return any(
-        os.getenv(key)
-        for key in (
-            "ANTHROPIC_API_KEY",
-            "OPENAI_API_KEY",
-            "AWS_PROFILE",
-            "AWS_ACCESS_KEY_ID",
-        )
+    Private input runs on the local model only, so asking for a cloud one is an
+    error rather than something to ignore. A local model named here replaces the
+    configured one for this run.
+    """
+    label = data_rules.person_label(public_by)
+    name = (provider or "").strip().lower()
+    chosen = (model or "").strip()
+    on_ollama = local or name in _LOCAL_PROVIDERS
+    cloud_model = bool(chosen) and (
+        chosen.lower().startswith(_CLOUD_MODEL_PREFIXES)
+        if on_ollama
+        else not _is_local_model(chosen)
     )
+    if local and cloud_model:
+        raise typer.BadParameter("--local needs an Ollama model name")
+    if (
+        label != data_rules.PUBLIC
+        and not local
+        and (name not in {"", *_LOCAL_PROVIDERS} or cloud_model)
+    ):
+        raise typer.BadParameter(
+            "This input is private, so only the local model may read it. Add --public-by NAME if a "
+            "person has confirmed it is public, or remove the provider and model options."
+        )
+    if chosen and not cloud_model and (local or label != data_rules.PUBLIC):
+        os.environ["HECATE_LOCAL_LLM_MODEL"] = re.sub(r"(?i)^ollama/", "", chosen)
+    return label
 
 
 def extraction_session(
@@ -142,26 +140,25 @@ def extraction_session(
     model: str | None = None,
     local_only: bool = False,
 ) -> SourceExtractionSession:
-    """Use the workspace-configured LLM (e.g. Claude Sonnet), falling back to local Ollama."""
-    normalized_provider = (provider_name or "").strip().lower()
-    clean_model = (
-        model.removeprefix("ollama/") if model and model.lower().startswith("ollama/") else model
-    )
-    if local_only or normalized_provider in _OFFLINE_PROVIDERS:
-        return local_session(max_calls, max_tokens, model=clean_model)
-    if provider_name:
-        cfg = {k: v for k, v in (("provider", provider_name), ("model", model)) if v}
-        provider: Any = create_provider(cfg)
-    elif model:
-        if _is_local_model(model) or not _has_configured_provider():
-            return local_session(max_calls, max_tokens, model=clean_model)
-        provider = create_provider({"model": model})
-    elif _has_configured_provider():
-        provider = create_provider()
+    """The model the current job's label allows.
+
+    Private input always uses the local model, whatever the settings name. Public
+    input uses the model asked for, or the workspace's own.
+    """
+    name = (provider_name or os.getenv("HECATE_LLM_PROVIDER") or "").strip().lower()
+    provider: Any
+    if local_only or name in _OFFLINE_PROVIDERS or not data_rules.outside_allowed():
+        provider = data_rules.local_model()
+    elif provider_name or model:
+        if model and not provider_name and _is_local_model(model):
+            provider_name, model = "ollama", re.sub(r"(?i)^ollama/", "", model)
+        provider = create_provider(
+            {k: v for k, v in (("provider", provider_name), ("model", model)) if v}
+        )
     else:
-        return local_session(max_calls, max_tokens)
+        provider = create_router().provider_for(capability="source_extraction")
     if (
-        getattr(provider, "provider_name", "") == "ollama"
+        getattr(provider, "provider_name", "ollama") == "ollama"
         and getattr(provider, "response_schema", None) is None
     ):
         provider.response_schema = RESPONSE_SCHEMA
@@ -201,17 +198,21 @@ def extract_command(
         bool,
         typer.Option("--local", help="Force local Ollama loopback with no cloud credentials."),
     ] = False,
+    public_by: str = typer.Option(
+        "", "--public-by", metavar="NAME", help="Your name, to label this input public."
+    ),
 ) -> None:
-    """Extract reviewable behaviors using the configured LLM (or local Ollama via --local). Output contains source quotes."""
+    """Extract reviewable behaviors. Private input, the default, uses the local model only."""
     try:
         if output.suffix != ".json" or output.exists() or output.is_symlink():
             raise ValueError("Choose a new .json output path")
         if not output.parent.is_dir():
             raise ValueError("Output directory does not exist")
-        session = extraction_session(
-            max_calls, max_tokens, provider_name=provider, model=model, local_only=local
-        )
-        result = analyze(source, session)
+        with data_rules.job(input_label(public_by, provider, model, local)):
+            session = extraction_session(
+                max_calls, max_tokens, provider_name=provider, model=model, local_only=local
+            )
+            result = analyze(source, session)
         raw = (json.dumps(result, indent=2, ensure_ascii=False) + "\n").encode()
         with os.fdopen(
             os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
