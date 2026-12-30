@@ -164,7 +164,7 @@ def read_artifact(path: Path, workspace: Path) -> str:
         return raw.decode("utf-8")
 
 
-def write_artifact(path: Path, content: str, workspace: Path) -> None:
+def write_artifact(path: Path, content: str, workspace: Path, *, mode: int = 0o660) -> None:
     raw = content.encode("utf-8")
     if len(raw) > MAX_ARTIFACT_BYTES:
         raise ValueError("Artifact exceeds its byte limit")
@@ -172,17 +172,19 @@ def write_artifact(path: Path, content: str, workspace: Path) -> None:
         if parent_fd is None:
             from hecate_agent.core.atomic_write import atomic_write_text
 
-            atomic_write_text(checked, content, newline="")
+            atomic_write_text(checked, content, mode=mode, newline="")
             return
         temporary = f".{checked.name}.{secrets.token_hex(12)}.tmp"
         try:
             fd = os.open(
                 temporary,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                0o660,
+                mode,
                 dir_fd=parent_fd,
             )
             with os.fdopen(fd, "wb") as stream:
+                if mode != 0o660:
+                    os.fchmod(stream.fileno(), mode)
                 stream.write(raw)
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -191,6 +193,42 @@ def write_artifact(path: Path, content: str, workspace: Path) -> None:
         finally:
             with suppress(FileNotFoundError):
                 os.unlink(temporary, dir_fd=parent_fd)
+
+
+def write_unique_artifact(path: Path, content: str, workspace: Path, *, mode: int = 0o600) -> None:
+    """Create a new workspace artifact exclusively (O_EXCL | O_NOFOLLOW) so prior records stay intact."""
+    raw = content.encode("utf-8")
+    if len(raw) > MAX_ARTIFACT_BYTES:
+        raise ValueError("Artifact exceeds its byte limit")
+    with _parent(workspace, path) as (checked, parent_fd):
+        if parent_fd is None:
+            fd = os.open(checked, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(raw)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            except BaseException:
+                with suppress(OSError):
+                    checked.unlink(missing_ok=True)
+                raise
+            return
+        fd = os.open(
+            checked.name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            mode,
+            dir_fd=parent_fd,
+        )
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                os.fchmod(stream.fileno(), mode)
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(checked.name, dir_fd=parent_fd)
+            raise
 
 
 def remove_artifact(path: Path, workspace: Path) -> None:
