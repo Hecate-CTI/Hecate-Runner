@@ -51,6 +51,7 @@ def _seed_hunt(
         }
     ).items():
         (q_dir / name).write_text(body, encoding="utf-8")
+        (q_dir / name).with_suffix(".yml").write_text("title: fixture\n", encoding="utf-8")
     return hunt_path
 
 

@@ -28,6 +28,7 @@ def mock_workspace(tmp_path: Path) -> Path:
     ws.mkdir()
     q_dir = ws / "queries" / "H-0007"
     q_dir.mkdir(parents=True)
+    (q_dir / "process__chmod.yml").write_text("title: chmod\n", encoding="utf-8")
     (q_dir / "process__chmod.spl").write_text('Image="*/chmod"', encoding="utf-8")
     (q_dir / "process__chmod.kql").write_text(
         "ProcessEvents | where Image has 'chmod'", encoding="utf-8"
@@ -1215,6 +1216,7 @@ def test_audit_workspace_splits_planning_hunts_from_missing_remote(
 
     plan_q = mock_workspace / "queries" / "H-0008"
     plan_q.mkdir(parents=True)
+    (plan_q / "process__who.yml").write_text("title: whoami\n", encoding="utf-8")
     (plan_q / "process__who.spl").write_text('Image="*/whoami"', encoding="utf-8")
     (mock_workspace / "hunts" / "2026" / "Q4" / "H-0008.md").write_text(
         "---\n"

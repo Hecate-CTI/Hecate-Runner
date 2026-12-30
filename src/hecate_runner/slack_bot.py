@@ -415,6 +415,16 @@ def review_hunt(
             "error": f"{hunt_id} is `{current or 'unknown'}`, not awaiting review",
         }
 
+    if approve:
+        from hecate_runner.generated_queries import generated_query_blockers
+
+        if unchecked := generated_query_blockers(workspace, hunt_id):
+            return {
+                "ok": False,
+                "hunt_id": hunt_id,
+                "error": f"{hunt_id} cannot be approved: {'; '.join(unchecked[:4])}",
+            }
+
     report = evaluate_saved_hunt(workspace, hunt_id, content)
     blocking = report.blocking()
     override_text = override.strip()

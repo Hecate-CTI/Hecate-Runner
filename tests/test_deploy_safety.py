@@ -46,6 +46,7 @@ def _write_hunt(
     q = workspace / "queries" / hunt_id
     q.mkdir(parents=True, exist_ok=True)
     (q / "proc__test.spl").write_text('Image="*\\\\cmd.exe"', encoding="utf-8")
+    (q / "proc__test.yml").write_text("title: Deploy safety fixture\n", encoding="utf-8")
     if status == "testing":
         _attest(workspace, hunt_id)
     return path
@@ -400,8 +401,13 @@ def test_attestation_binds_release_query_set(tmp_path: Path) -> None:
     _attest(tmp_path, "H-0200")
     assert "release query inventory missing" in live_deploy_blockers(tmp_path, "H-0200")
     digest = hashlib.sha256(query.read_bytes()).hexdigest()
+    rule = query.with_suffix(".yml")
+    rule_digest = hashlib.sha256(rule.read_bytes()).hexdigest()
     path.write_text(
-        path.read_text().replace(header, header + f"query_sha256:\n  {query.name}: {digest}\n")
+        path.read_text().replace(
+            header,
+            header + f"query_sha256:\n  {query.name}: {digest}\n  {rule.name}: {rule_digest}\n",
+        )
     )
     _attest(tmp_path, "H-0200")
     assert not live_deploy_blockers(tmp_path, "H-0200")

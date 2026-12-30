@@ -16,6 +16,7 @@ from typing import Any
 import yaml
 from hecate_agent.core.telemetry_mapping import _verified_contract_rows, environment_fields
 
+from hecate_runner.generated_queries import generated_query_blockers
 from hecate_runner.lifecycle import find_hunt_path, parse_hunt_frontmatter
 from hecate_runner.workspace_paths import normalize_hunt_id, read_artifact
 
@@ -261,6 +262,7 @@ def live_deploy_blockers(
         )
     )
     reasons.extend(evidence_quality_blockers(Path(workspace), norm_id, fm, rules=parsed_rules))
+    reasons.extend(generated_query_blockers(Path(workspace), norm_id))
     reasons.extend(backtest_blockers(Path(workspace), norm_id))
     return reasons
 
