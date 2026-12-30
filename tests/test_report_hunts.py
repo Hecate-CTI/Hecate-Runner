@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from hecate_agent.core.llm_provider import LLMProvider, LLMResponse
+from hecate_agent.core.report_hunts import elastic_fields
 from typer.testing import CliRunner
 
 from hecate_runner.cli import app
@@ -220,7 +221,7 @@ def test_a_rewrite_needs_the_same_public_report_and_a_hunt_awaiting_review(
     assert result.exit_code == 2 and provider.asked == []
 
 
-def test_inventory_limits_fields_withholds_metadata_and_records_provenance(
+def test_an_inventory_is_matched_locally_never_sent_and_recorded(
     ws: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from hecate_agent.core.field_inventory import (
@@ -238,7 +239,8 @@ def test_inventory_limits_fields_withholds_metadata_and_records_provenance(
         indices=("private-tenant-index",),
         notes="DO-NOT-SEND-NOTE",
         fields={
-            "o365.audit.Operation": FieldEntry(type="keyword"),
+            "process.name": FieldEntry(type="keyword"),
+            "acme.private_field": FieldEntry(type="keyword"),
             "o365.audit.Parameters": FieldEntry(
                 type="object", searchable=False, indexed=False, enabled=False
             ),
@@ -247,14 +249,9 @@ def test_inventory_limits_fields_withholds_metadata_and_records_provenance(
     inv_path = ws.parent / "draft_inventory.json"
     draft_inv.write_json(inv_path)
 
-    good = {
-        "title": "O365 operation",
-        "query": 'any where o365.audit.Operation == "FileDownloaded"',
-        "quote": GOOD["quote"],
-    }
-    disabled = {
-        "title": "Disabled field",
-        "query": 'any where o365.audit.Parameters == "x"',
+    lacking = {
+        "title": "Lookup of the panel",
+        "query": 'network where dns.question.name == "a.example"',
         "quote": GOOD["quote"],
     }
     result, provider = run(
@@ -267,20 +264,16 @@ def test_inventory_limits_fields_withholds_metadata_and_records_provenance(
             "--inventory",
             str(inv_path),
         ],
-        {"hunts": [good, disabled], "not_covered": [], "context": []},
-        {"hunts": [{"number": 1, **good}]},
+        {"hunts": [GOOD, lacking], "not_covered": [], "context": []},
     )
     assert result.exit_code == 0, result.output
+    # A client's field list describes its systems, so none of it goes to the model.
     prompt_fields = provider.asked[0].split("FIELDS\n", 1)[1].split("\n\n", 1)[0].split()
-    assert prompt_fields == ["o365.audit.Operation"]
-    for leaked in (
-        "o365.audit.Parameters",
-        "secret-customer-export",
-        "private-tenant-index",
-        "DO-NOT-SEND-NOTE",
-    ):
-        assert leaked not in provider.asked[0]
-    assert "o365.audit.Parameters" in provider.asked[1]
+    assert set(prompt_fields) == set(elastic_fields())
+    for private in ("acme", "secret-customer-export", "private-tenant-index", "DO-NOT-SEND-NOTE"):
+        assert private not in provider.asked[0]
+    assert len(provider.asked) == 1
+    assert not (ws / "queries/H-0002").exists()
 
     saved = json.loads((ws / "queries/H-0001" / RECORD).read_text())
     assert saved["inventory_status"] == "declared"
@@ -294,6 +287,7 @@ def test_inventory_limits_fields_withholds_metadata_and_records_provenance(
     assert "Field inventory: declared (draft)" in text
     summary_text = next((ws / "research").glob("report-*.md")).read_text()
     assert "Field inventory: declared (draft)" in summary_text
+    assert "Lookup of the panel: your field inventory has no dns.question.name" in summary_text
 
     # Symlink / missing / empty-queryable inventories fail closed before any model call.
     sym_path = ws.parent / "sym_inventory.json"
@@ -338,7 +332,7 @@ def test_inventory_limits_fields_withholds_metadata_and_records_provenance(
         status="verified",
         draft=False,
         source_sha256="b" * 64,
-        fields={"o365.audit.Operation": FieldEntry(type="keyword")},
+        fields={"process.name": FieldEntry(type="keyword")},
     )
     ver_path = ws.parent / "verified_inventory.json"
     verified_inv.write_json(ver_path)
@@ -349,18 +343,16 @@ def test_inventory_limits_fields_withholds_metadata_and_records_provenance(
             "H-0001",
             str(ws.parent / "report.txt"),
             "--note",
-            "Keep O365 operation.",
+            "Keep it short.",
             "--public-by",
             "ana",
             "--inventory",
             str(ver_path),
         ],
-        {"hunts": [good]},
+        {"hunts": [GOOD]},
     )
     assert res_rw.exit_code == 0, res_rw.output
-    assert prov_rw.asked[0].split("FIELDS\n", 1)[1].split("\n\n", 1)[0].split() == [
-        "o365.audit.Operation"
-    ]
+    assert "inventory" not in prov_rw.asked[0]
     rewritten = json.loads((ws / "queries/H-0002" / RECORD).read_text())
     assert rewritten["inventory_status"] == "verified"
     assert rewritten["inventory_draft"] is False

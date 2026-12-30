@@ -31,13 +31,13 @@ _PUBLIC_BY = typer.Option(
     "",
     "--public-by",
     metavar="NAME",
-    help="Your name, to confirm that this input (and any note or inventory field names) is public.",
+    help="Your name, to confirm that this input (and any note) is public.",
 )
 _INVENTORY = typer.Option(
     None,
     "--inventory",
     metavar="PATH",
-    help="Optional hecate.field_inventory.v1 JSON. Only queryable field names are sent to the model.",
+    help="The fields your data has (hecate.field_inventory.v1). It stays on this machine: hunts that need other fields are listed as gaps.",
 )
 
 
