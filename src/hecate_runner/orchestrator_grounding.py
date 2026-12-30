@@ -65,7 +65,7 @@ def is_attack_reference(url: str) -> bool:
     """Technique pages document many unrelated examples, platforms and actors."""
     try:
         parsed = urlsplit(url)
-        return parsed.hostname == "attack.mitre.org" and bool(
+        return (parsed.hostname or "").rstrip(".").lower() == "attack.mitre.org" and bool(
             re.fullmatch(r"/techniques/T[0-9]{4}(?:/[0-9]{3})?/?", unquote(parsed.path), re.I)
         )
     except ValueError:
@@ -752,8 +752,10 @@ class OrchestratorGroundingMixin:
         """Load the linked research document for context or diagnostics only."""
         if not research_id:
             return ""
-        path = self.settings.hecate_workspace / "research" / f"{research_id}.md"
+        from hecate_runner.workspace_paths import read_artifact, workspace_path
+
         try:
-            return str(path.read_text(encoding="utf-8"))
-        except OSError:
+            path = workspace_path(self.settings.hecate_workspace, "research", f"{research_id}.md")
+            return read_artifact(path, self.settings.hecate_workspace)
+        except (OSError, ValueError):
             return ""

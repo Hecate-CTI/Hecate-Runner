@@ -343,14 +343,29 @@ def draft(
             "--force", "--ignore-quota", help="Bypass daily draft and research quota limits."
         ),
     ] = False,
+    provider: Annotated[
+        str | None,
+        typer.Option(
+            help="Override LLM provider (e.g. litellm, bedrock, ollama, openai; use anthropic/<model> via litellm)."
+        ),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option(help="Override LLM model (e.g. anthropic/claude-sonnet-5-5)."),
+    ] = None,
+    local: Annotated[
+        bool,
+        typer.Option("--local", help="Force local Ollama loopback with no cloud credentials."),
+    ] = False,
 ) -> None:
     """Draft a hunt from intelligence you supply, through the same cycle a feed item takes.
 
     The feeds and their cursors are not touched and triage is skipped, since
     you chose the item. Everything after intake is the scheduled cycle: source
     evidence, research, the hypothesis, technique and platform checks, the
-    claim and grounding audits, and Sigma drafting. The draft counts against
-    the daily draft and research quotas unless --force is given.
+    claim and grounding audits, and Sigma drafting. With --telemetry, behavior
+    extraction uses the configured LLM (or local Ollama via --local). The draft
+    counts against the daily draft and research quotas unless --force is given.
     """
     if text is not None and file is not None:
         console.print("[red]Give the intelligence as an argument or with --file, not both.[/red]")
@@ -358,6 +373,16 @@ def draft(
     settings = Settings()
     if telemetry is not None:
         settings.draft_telemetry = telemetry.absolute()
+    if local:
+        settings.draft_local = True
+        settings.hecate_llm_model = model
+        if telemetry is None:
+            settings.hecate_llm_provider = "ollama"
+    else:
+        if provider:
+            settings.hecate_llm_provider = provider
+        if model:
+            settings.hecate_llm_model = model
     if file is not None and settings.draft_telemetry:
         from hecate_runner.report_input import read_report
 

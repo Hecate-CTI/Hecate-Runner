@@ -57,7 +57,7 @@ def test_fresh_and_replay_are_identical_private_review_bundles(tmp_path, sample)
     replay = tmp_path / "saved.zip"
     assert run(src, out).exit_code == 0
     r = run(src, replay, saved)
-    assert r.exit_code == 0 and "0 local calls" in r.output
+    assert r.exit_code == 0 and "0 model calls (replayed)" in r.output
     assert factory.call_count == 2
     assert out.read_bytes() == replay.read_bytes() and out.stat().st_mode & 0o777 == 0o600
     with ZipFile(out) as z:

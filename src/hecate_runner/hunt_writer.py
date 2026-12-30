@@ -251,12 +251,55 @@ def _defang_network_value(value: str) -> str:
     return defanged.replace(".", "[.]")
 
 
+_INLINE_LINK_URL_RE = re.compile(r"(\]\(\s*)(<?https?://[^\s)>]+>?)(\s*\))")
+_REF_LINK_DEF_URL_RE = re.compile(r"^(\s*\[[^\]]+\]:\s*)(<?https?://\S+>?)")
+
+
+def _is_allowlisted_link_url(raw_url: str) -> bool:
+    from urllib.parse import urlsplit
+
+    url = raw_url.strip("<>")
+    try:
+        host = (urlsplit(url).hostname or "").rstrip(".").lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    return any(
+        host == domain or host.endswith("." + domain)
+        for domain in (*_REFERENCE_DOMAINS, "microsoft.com")
+    )
+
+
+def _defang_prose_line(line: str, patterns: list[re.Pattern[str]]) -> str:
+    def apply_patterns(text: str) -> str:
+        for pattern in patterns:
+            text = pattern.sub(lambda match: _defang_network_value(match.group(0)), text)
+        return text
+
+    ref_match = _REF_LINK_DEF_URL_RE.match(line)
+    if ref_match and _is_allowlisted_link_url(ref_match.group(2)):
+        end = ref_match.end(2)
+        return line[:end] + apply_patterns(line[end:])
+
+    out: list[str] = []
+    pos = 0
+    for match in _INLINE_LINK_URL_RE.finditer(line):
+        if _is_allowlisted_link_url(match.group(2)):
+            out.append(apply_patterns(line[pos : match.start(2)]))
+            out.append(match.group(2))
+            pos = match.end(2)
+    out.append(apply_patterns(line[pos:]))
+    return "".join(out)
+
+
 def _defang_prose_iocs(markdown: str, indicators: set[str]) -> str:
     """Defang network indicators in prose and Sigma provenance metadata.
 
     Detection code in fences remains byte-for-byte intact so reviewed queries
     can still be copied and run. Prose, indicator tables, quoted CTI, and the
     non-executable ``hecate_provenance`` YAML block are presentation text.
+    Allowlisted markdown reference-link destinations remain clickable.
     """
     if not indicators:
         return markdown
@@ -296,9 +339,7 @@ def _defang_prose_iocs(markdown: str, indicators: set[str]) -> str:
                     line = pattern.sub(lambda match: _defang_network_value(match.group(0)), line)
             output.append(line)
             continue
-        for pattern in patterns:
-            line = pattern.sub(lambda match: _defang_network_value(match.group(0)), line)
-        output.append(line)
+        output.append(_defang_prose_line(line, patterns))
     return "".join(output)
 
 
@@ -527,6 +568,8 @@ def _render_sigma_section(req: DraftHuntRequest) -> str:
     matched = sum(1 for r in replay if r.get("matched"))
     replayed = sum(1 for r in replay if r.get("status") and r.get("status") != "no_replay_events")
     baseline_matches = sum(1 for r in replay if r.get("status") == "baseline_match")
+    replay_errors = sum(1 for r in replay if r.get("status") == "error")
+    holdout_failures = sum(1 for r in replay if r.get("status") == "holdout_failed")
     composed_replayed = sum(
         1
         for r in replay
@@ -541,10 +584,17 @@ def _render_sigma_section(req: DraftHuntRequest) -> str:
     if replayed:
         # H-0021 read "validated against dynamic adversary emulation telemetry" when
         # every event was synthesised and BAS was skipped.
+        outcome_clauses: list[str] = []
         if composed_replayed == replayed:
+            if baseline_matches:
+                outcome_clauses.append(f"; {baseline_matches} matched a negative control")
+            if holdout_failures:
+                outcome_clauses.append(f"; {holdout_failures} failed holdout")
+            if replay_errors:
+                outcome_clauses.append(f"; {replay_errors} errored during replay")
             benign_desc = (
-                f"; {baseline_matches} matched a negative control"
-                if baseline_matches
+                "".join(outcome_clauses)
+                if outcome_clauses
                 else " and none of the negative controls"
             )
             replay_desc = (
@@ -556,9 +606,15 @@ def _render_sigma_section(req: DraftHuntRequest) -> str:
             if req.purple_team_atomic_techniques:
                 emulated_str = ", ".join(f"`{t}`" for t in req.purple_team_atomic_techniques[:4])
                 sources += f" and Atomic Red Team test definitions for {emulated_str}"
+            if baseline_matches:
+                outcome_clauses.append(f"; {baseline_matches} matched a small benign sample")
+            if holdout_failures:
+                outcome_clauses.append(f"; {holdout_failures} failed holdout")
+            if replay_errors:
+                outcome_clauses.append(f"; {replay_errors} errored during replay")
             benign_desc = (
-                f"; {baseline_matches} matched a small benign sample"
-                if baseline_matches
+                "".join(outcome_clauses)
+                if outcome_clauses
                 else " and none of a small benign sample"
             )
             replay_desc = (
@@ -1344,9 +1400,7 @@ def _render_telemetry_prerequisites(req: DraftHuntRequest) -> str:
     sources = set(req.hypothesis.data_sources or [])
     lines: list[str] = []
 
-    if any(p in ("windows", "endpoint") for p in platforms_lower) or (
-        not platforms_lower and "registry_events" in sources
-    ):
+    if "windows" in platforms_lower or (not platforms_lower and "registry_events" in sources):
         lines.append("- **Windows Audit Policies & Telemetry:**")
         lines.append(
             "  - Process Creation: Windows Event ID 4688 (with CLI auditing enabled) or Sysmon Event ID 1."
@@ -1365,6 +1419,15 @@ def _render_telemetry_prerequisites(req: DraftHuntRequest) -> str:
             )
         lines.append(
             "  - Scripting: PowerShell ScriptBlock Logging (Microsoft-Windows-PowerShell/Operational Event ID 4104)."
+        )
+
+    if "endpoint" in platforms_lower:
+        lines.append("- **Endpoint Telemetry (OS-agnostic):**")
+        lines.append(
+            "  - File Hash Telemetry: EDR/endpoint agent file creation and execution events with MD5, SHA-1, or SHA-256 hashes across applicable OS families."
+        )
+        lines.append(
+            "  - Process Telemetry: Process start events carrying image hash metadata where supported."
         )
 
     if any(p in ("linux", "containers", "kubernetes") for p in platforms_lower):
@@ -2080,8 +2143,8 @@ Source CTI:
             f"bas_fidelity_scope: {json.dumps(result_fidelity_scope(req.bas_verification))}\n"
             f"bas_cleanup_success: {str(req.bas_verification.get('cleanup_success') is True).lower()}\n"
             f"bas_verification_scope: {json.dumps(req.bas_verification.get('verification_scope', ''))}\n"
-            f"bas_type: {json.dumps('synthesized_probe' if (req.bas_verification.get('provider') == 'mock' or req.bas_verification.get('mock_fallback') or req.bas_verification.get('backend') == 'mock' or result_status(req.bas_verification) == 'simulation_match') else 'live_detonation')}\n"
-            f"bas_live: {str(not (req.bas_verification.get('provider') == 'mock' or req.bas_verification.get('mock_fallback') or req.bas_verification.get('backend') == 'mock' or result_status(req.bas_verification) in {'simulation_match', 'skipped', 'smoke_check_match'})).lower()}\n"
+            f"bas_type: {json.dumps('synthesized_probe' if (req.bas_verification.get('provider') == 'mock' or req.bas_verification.get('mock_fallback') or req.bas_verification.get('backend') == 'mock' or result_status(req.bas_verification) in {'simulation_match', 'simulation_no_match'}) else 'live_detonation')}\n"
+            f"bas_live: {str(not (req.bas_verification.get('provider') == 'mock' or req.bas_verification.get('mock_fallback') or req.bas_verification.get('backend') == 'mock' or result_status(req.bas_verification) in {'simulation_match', 'simulation_no_match', 'skipped', 'smoke_check_match', 'error'})).lower()}\n"
             f"bas_detection_triggered: {str(bool(req.bas_verification.get('rule_triggered'))).lower()}\n"
             f"bas_rules_evaluated: {req.bas_rules_evaluated}\n"
             f"bas_rules_validated: {req.bas_rules_validated if confirms_technique(req.bas_verification) else 0}\n"
@@ -2133,7 +2196,7 @@ Source CTI:
             and str(record.get("value", "")).strip()
         )
     )
-    return _defang_prose_iocs(frontmatter + body, network_iocs)
+    return frontmatter + _defang_prose_iocs(body, network_iocs)
 
 
 def write_draft(req: DraftHuntRequest, hunts_root: Path) -> Path:

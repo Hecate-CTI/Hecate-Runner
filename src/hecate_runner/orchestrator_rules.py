@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from contextlib import suppress
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,7 +22,7 @@ from hecate_runner.cti.reference_rules import reference_candidates
 from hecate_runner.draft_quality import current_techniques, validate_markdown
 from hecate_runner.hecate_client import HecateError, SigmaResult, is_llm_upstream_error
 from hecate_runner.hunt_writer import DraftHuntRequest, render_draft
-from hecate_runner.native_queries import transpile_and_write_native
+from hecate_runner.native_queries import remove_rule_artifacts, transpile_and_write_native
 from hecate_runner.orchestrator_derivations import _RULE_IOC_RE
 from hecate_runner.trail import clip, listing
 from hecate_runner.workspace_paths import workspace_path
@@ -744,15 +745,23 @@ class OrchestratorRulesMixin:
             r_path = Path(r_entry["path"])
             if r_path.parent != out_dir or r_path.suffix not in {".yml", ".yaml"}:
                 raise ValueError("Unexpected query path after validation")
+            if (r_entry.get("purple_team") or {}).get("status") == "error":
+                remove_rule_artifacts(r_path, workspace=workspace)
+                r_entry.pop("_transpile", None)
+                continue
             if r_yaml and r_path.parent.exists():
                 try:
                     r_entry["_transpile"] = transpile_and_write_native(
                         r_path, r_yaml, workspace=workspace
                     )
                 except (OSError, ValueError, RuntimeError) as t_err:
+                    remove_rule_artifacts(r_path, workspace=workspace)
+                    r_entry.pop("_transpile", None)
                     req.generation_issue = "native query refresh failed"
                     log.error("Cannot refresh native queries for %s: %s", r_path.name, t_err)
                     self.trail.step("sigma", "Stopped before deploy and probe for %s", req.hunt_id)
+                    with suppress(OSError):
+                        _save_rendered_draft(path, req)
                     return
 
         if is_parked_draft:

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -31,9 +33,18 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _read(path: Path, limit: int) -> dict[str, Any]:
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > limit:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ValueError("Expected regular, size-limited JSON input") from exc
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("Expected regular, size-limited JSON input")
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
         raise ValueError("Expected regular, size-limited JSON input")
-    obj = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
+    obj = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
     if not isinstance(obj, dict):
         raise ValueError("Expected a JSON object")
     return obj
@@ -196,7 +207,9 @@ def compile_command(
     ] = False,
     provider: Annotated[
         str | None,
-        typer.Option(help="Override LLM provider (e.g. litellm, anthropic, bedrock, ollama)."),
+        typer.Option(
+            help="Override LLM provider (e.g. litellm, bedrock, ollama, openai; use anthropic/<model> via litellm)."
+        ),
     ] = None,
     model: Annotated[
         str | None,
@@ -207,7 +220,7 @@ def compile_command(
         typer.Option("--local", help="Force local Ollama loopback with no cloud credentials."),
     ] = False,
 ) -> None:
-    """Compose private EQL and Sigma drafts using the configured LLM (or local Ollama) unless replaying evidence."""
+    """Compose private EQL and Sigma drafts using the configured LLM (or local Ollama via --local) unless replaying evidence."""
     try:
         if (
             output.suffix != ".zip"
@@ -232,7 +245,14 @@ def compile_command(
         if lab and review["candidates"]:
             from hecate_runner.pack_lab import replay_composed
 
-            review["lab"] = replay_composed(review["candidates"])
+            try:
+                review["lab"] = replay_composed(review["candidates"])
+            except RuntimeError as exc:
+                typer.echo(
+                    "HOLD Local validation failed. Check Docker and the pinned Elastic image.",
+                    err=True,
+                )
+                raise typer.Exit(code=1) from exc
             typer.echo(
                 "Synthetic Elastic controls passed. Independent validation and release pending."
             )
@@ -244,9 +264,7 @@ def compile_command(
         )
         raise typer.Exit(code=1) from exc
     except RuntimeError as exc:
-        typer.echo(
-            "HOLD Local validation failed. Check Docker and the pinned Elastic image.", err=True
-        )
+        typer.echo(f"HOLD {exc}", err=True)
         raise typer.Exit(code=1) from exc
     except (OSError, UnicodeError, RecursionError) as exc:
         typer.echo("HOLD Check input format and file access", err=True)
