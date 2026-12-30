@@ -269,6 +269,17 @@ def set_hunt_lifecycle(
             "error": f"Unable to parse frontmatter in {hunt_path}",
         }
 
+    if canonical_status == "active":
+        from hecate_runner.generated_queries import generated_query_blockers
+
+        # force covers unfinished CHECK/KEEP notes, not a query that failed its own checks.
+        if unchecked := generated_query_blockers(workspace, hunt_id):
+            return {
+                "ok": False,
+                "hunt_id": hunt_id,
+                "error": f"{hunt_id} cannot become active: {'; '.join(unchecked[:4])}",
+            }
+
     if canonical_status == "active" and not force:
         incomplete = hunt_has_incomplete_execution(body)
         if incomplete:

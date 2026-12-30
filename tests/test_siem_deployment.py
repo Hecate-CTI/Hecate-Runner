@@ -28,6 +28,7 @@ def query_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     query_path = tmp_path / "queries" / "H-0200" / "proc.spl"
     query_path.parent.mkdir(parents=True)
     query_path.write_text("search index=original\n", encoding="utf-8")
+    query_path.with_suffix(".yml").write_text("title: fixture\n", encoding="utf-8")
     return query_path
 
 

@@ -242,6 +242,7 @@ def test_maintenance_wildcard_sync_deploy_reconcile_skip_unconfigured_targets(
     q_dir = ws / "queries" / "H-0050"
     q_dir.mkdir(parents=True)
     for ext, text in {
+        ".yml": "title: Hash fixture\n",
         ".spl": 'Hashes="*abc*"',
         ".kql": "DeviceProcessEvents",
         ".cql": "Hashes=/abc/",
