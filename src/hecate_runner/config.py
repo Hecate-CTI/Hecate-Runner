@@ -617,6 +617,16 @@ class Settings(BaseSettings):
         description="Force local Ollama loopback with no cloud credentials during draft --telemetry extraction.",
     )
 
+    report_hunts_enabled: bool = Field(
+        default=False,
+        alias="HECATE_RUNNER_REPORT_HUNTS_ENABLED",
+        description=(
+            "Allow `report-hunts` and `rewrite-hunt`, which write Elastic hunts "
+            "straight from a public report. Off until it has been measured on "
+            "reports Hecate has never seen."
+        ),
+    )
+
     sigma_generation_enabled: bool = Field(
         default=True,
         alias="HECATE_RUNNER_SIGMA_GENERATION_ENABLED",
