@@ -218,3 +218,151 @@ def test_a_rewrite_needs_the_same_public_report_and_a_hunt_awaiting_review(
     assert rewrite(ws, monkeypatch, {"hunts": [OTHER]})[0].exit_code == 0
     result, provider = rewrite(ws, monkeypatch)
     assert result.exit_code == 2 and provider.asked == []
+
+
+def test_inventory_limits_fields_withholds_metadata_and_records_provenance(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hecate_agent.core.field_inventory import (
+        FIELD_INVENTORY_SCHEMA_VERSION,
+        FieldEntry,
+        FieldInventory,
+    )
+
+    draft_inv = FieldInventory(
+        schema_version=FIELD_INVENTORY_SCHEMA_VERSION,
+        status="declared",
+        draft=True,
+        source="secret-customer-export.json",
+        source_sha256="a" * 64,
+        indices=("private-tenant-index",),
+        notes="DO-NOT-SEND-NOTE",
+        fields={
+            "o365.audit.Operation": FieldEntry(type="keyword"),
+            "o365.audit.Parameters": FieldEntry(
+                type="object", searchable=False, indexed=False, enabled=False
+            ),
+        },
+    )
+    inv_path = ws.parent / "draft_inventory.json"
+    draft_inv.write_json(inv_path)
+
+    good = {
+        "title": "O365 operation",
+        "query": 'any where o365.audit.Operation == "FileDownloaded"',
+        "quote": GOOD["quote"],
+    }
+    disabled = {
+        "title": "Disabled field",
+        "query": 'any where o365.audit.Parameters == "x"',
+        "quote": GOOD["quote"],
+    }
+    result, provider = run(
+        monkeypatch,
+        [
+            "report-hunts",
+            str(ws.parent / "report.txt"),
+            "--public-by",
+            "ana",
+            "--inventory",
+            str(inv_path),
+        ],
+        {"hunts": [good, disabled], "not_covered": [], "context": []},
+        {"hunts": [{"number": 1, **good}]},
+    )
+    assert result.exit_code == 0, result.output
+    prompt_fields = provider.asked[0].split("FIELDS\n", 1)[1].split("\n\n", 1)[0].split()
+    assert prompt_fields == ["o365.audit.Operation"]
+    for leaked in (
+        "o365.audit.Parameters",
+        "secret-customer-export",
+        "private-tenant-index",
+        "DO-NOT-SEND-NOTE",
+    ):
+        assert leaked not in provider.asked[0]
+    assert "o365.audit.Parameters" in provider.asked[1]
+
+    saved = json.loads((ws / "queries/H-0001" / RECORD).read_text())
+    assert saved["inventory_status"] == "declared"
+    assert saved["inventory_draft"] is True
+    assert saved["inventory_source_sha256"] == "a" * 64
+    assert saved["queries"]["hunt.eql"]["inventory_status"] == "declared"
+    assert saved["queries"]["hunt.eql"]["inventory_draft"] is True
+    assert saved["queries"]["hunt.eql"]["inventory_source_sha256"] == "a" * 64
+    text = hunt(ws, "H-0001")
+    assert "fields from declared inventory (draft)" in text
+    assert "Field inventory: declared (draft)" in text
+    summary_text = next((ws / "research").glob("report-*.md")).read_text()
+    assert "Field inventory: declared (draft)" in summary_text
+
+    # Symlink / missing / empty-queryable inventories fail closed before any model call.
+    sym_path = ws.parent / "sym_inventory.json"
+    sym_path.symlink_to(inv_path)
+    res_sym, prov_sym = run(
+        monkeypatch,
+        [
+            "report-hunts",
+            str(ws.parent / "report.txt"),
+            "--public-by",
+            "ana",
+            "--inventory",
+            str(sym_path),
+        ],
+    )
+    assert res_sym.exit_code == 2 and prov_sym.asked == []
+
+    empty_inv = FieldInventory(
+        schema_version=FIELD_INVENTORY_SCHEMA_VERSION,
+        status="declared",
+        draft=True,
+        fields={"raw": FieldEntry(type="text", searchable=False, indexed=False, enabled=False)},
+    )
+    empty_path = ws.parent / "empty_inventory.json"
+    empty_inv.write_json(empty_path)
+    res_empty, prov_empty = run(
+        monkeypatch,
+        [
+            "report-hunts",
+            str(ws.parent / "report.txt"),
+            "--public-by",
+            "ana",
+            "--inventory",
+            str(empty_path),
+        ],
+    )
+    assert res_empty.exit_code == 2 and prov_empty.asked == []
+
+    # rewrite-hunt forwards --inventory and records verified status.
+    verified_inv = FieldInventory(
+        schema_version=FIELD_INVENTORY_SCHEMA_VERSION,
+        status="verified",
+        draft=False,
+        source_sha256="b" * 64,
+        fields={"o365.audit.Operation": FieldEntry(type="keyword")},
+    )
+    ver_path = ws.parent / "verified_inventory.json"
+    verified_inv.write_json(ver_path)
+    res_rw, prov_rw = run(
+        monkeypatch,
+        [
+            "rewrite-hunt",
+            "H-0001",
+            str(ws.parent / "report.txt"),
+            "--note",
+            "Keep O365 operation.",
+            "--public-by",
+            "ana",
+            "--inventory",
+            str(ver_path),
+        ],
+        {"hunts": [good]},
+    )
+    assert res_rw.exit_code == 0, res_rw.output
+    assert prov_rw.asked[0].split("FIELDS\n", 1)[1].split("\n\n", 1)[0].split() == [
+        "o365.audit.Operation"
+    ]
+    rewritten = json.loads((ws / "queries/H-0002" / RECORD).read_text())
+    assert rewritten["inventory_status"] == "verified"
+    assert rewritten["inventory_draft"] is False
+    assert rewritten["inventory_source_sha256"] == "b" * 64
+    assert "fields from verified inventory;" in hunt(ws, "H-0002")
