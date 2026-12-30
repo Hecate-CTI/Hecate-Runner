@@ -4,11 +4,16 @@ Off by default. Set `HECATE_RUNNER_REPORT_HUNTS_ENABLED=true` to try it.
 
 ```bash
 hecate-runner report-hunts report.txt --public-by NAME
+hecate-runner report-hunts report.txt --public-by NAME --inventory inventory.json
 hecate-runner rewrite-hunt H-0001 report.txt --public-by NAME --note "Name the parent process."
 ```
 
-`--public-by` is your confirmation that the report, and any note, may go to a cloud model.
-Without it nothing is sent. `HECATE_RUN_COST_CAP_USD` limits the cost of each run.
+`--public-by` is your confirmation that the report, any note, and any inventory's queryable field
+names may go to a cloud model. Without it nothing is sent. `HECATE_RUN_COST_CAP_USD` limits the
+cost of each run. When `--inventory` is given (`hecate.field_inventory.v1`), only its queryable
+fields are sent and accepted; metadata (`source`, `indices`, `notes`) and non-searchable fields
+are withheld, and the inventory status/draft/digest are recorded in `generated.json`, the draft,
+and the summary.
 
 Each hunt is saved as its own draft, `hunts/YYYY/Qn/H-XXXX.md`, with its query in
 `queries/H-XXXX/hunt.eql` and its checks in `generated.json` beside it. Start with
