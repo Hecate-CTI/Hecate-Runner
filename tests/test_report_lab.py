@@ -160,7 +160,7 @@ def test_only_a_refusal_counts_as_a_failed_query(
         with pytest.raises(RuntimeError):
             report_lab._search("lab", "any where true")
     else:
-        assert report_lab._search("lab", "any where true") == expected
+        assert report_lab._search("lab", "any where true") == (expected, 0)
 
 
 def test_a_lab_that_cannot_load_its_event_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -185,3 +185,47 @@ def test_the_real_lab_tells_good_queries_from_bad_ones() -> None:
     }
     results = report_lab.run_queries(queries)
     assert {name for name, error in results.items() if not error} == {"plain", "runs", "range"}
+
+
+def scenario(match: str, near: str, other: str) -> dict[str, Any]:
+    def one(name: str) -> list[dict[str, Any]]:
+        fields = {"event.category": "process", "host.id": "a", "process.name": name}
+        return [{"after_seconds": 0, "fields": fields}]
+
+    return {
+        "match": one(match),
+        "near_misses": [{"what": "near", "events": one(near)}],
+        "lookalike": {"what": "other", "events": one(other)},
+        "problems": [],
+    }
+
+
+def test_the_verdict_names_what_was_missed_and_what_wrongly_matched() -> None:
+    hits = {"match": 0, "near miss 1": 2, "lookalike": 0}
+    names = {"near miss 1": "not a document", "lookalike": "autosave"}
+    assert report_lab.verdict(hits, names) == [
+        "missed the activity",
+        "also matches near miss 1: not a document",
+    ]
+    assert report_lab.verdict({"match": 1, "near miss 1": 0, "lookalike": 0}, names) == []
+
+
+@pytest.mark.skipif(
+    not os.environ.get("HECATE_TEST_LAB"), reason="needs Docker; set HECATE_TEST_LAB=1"
+)
+def test_the_real_lab_finds_the_activity_and_keeps_scenarios_apart() -> None:
+    query = 'process where process.name == "bad.exe"'
+    pair = (
+        'sequence by host.id with maxspan=1m [process where process.name == "bad.exe"] '
+        '[process where process.name == "good.exe"]'
+    )
+    cases = {
+        "right": (query, scenario("bad.exe", "good.exe", "other.exe")),
+        "blind": (query, scenario("good.exe", "bad.exe", "other.exe")),
+        # Its two halves exist only in different scenarios, so nothing may match.
+        "apart": (pair, scenario("bad.exe", "good.exe", "other.exe")),
+    }
+    found = report_lab.run_scenarios(cases)
+    assert found["right"] == []
+    assert found["blind"] == ["missed the activity", "also matches near miss 1: near"]
+    assert found["apart"] == ["missed the activity"]
