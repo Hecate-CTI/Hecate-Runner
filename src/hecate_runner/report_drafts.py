@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import re
@@ -15,7 +16,9 @@ from hecate_agent.core.report_hunts import record
 from hecate_runner.data_labels import describe
 from hecate_runner.generated_queries import RECORD, SCHEMA
 from hecate_runner.hunt_writer import draft_hunt_path
-from hecate_runner.workspace_paths import write_artifact
+from hecate_runner.lifecycle import find_hunt_path, parse_hunt_frontmatter
+from hecate_runner.pack_lab import IMAGE
+from hecate_runner.workspace_paths import query_directory, read_artifact, write_artifact
 
 QUERY_FILE = "hunt.eql"
 
@@ -31,15 +34,24 @@ def _fenced(text: str) -> str:
     return f"{fence}\n{text}\n{fence}"
 
 
+def checks_line(entry: dict[str, Any]) -> str:
+    """What has been checked, in the one line of a draft that a lab run replaces."""
+    lab = entry.get("lab")
+    if lab == "passed":
+        checked = "Elasticsearch runs it in the lab, where no event was meant to match"
+    elif lab:
+        checked = f"**failed its lab run: {_line(entry['lab_run']['error'])}**"
+    elif entry["parses"]:
+        checked = "parses"
+    else:
+        checked = "**not checked by a parser; it needs a lab run before approval**"
+    return f"Checks: {checked}; known Elastic fields only; quote found in the report."
+
+
 def _hunt_text(
     hunt_id: str, hunt: dict[str, Any], found: dict[str, Any], job: dict[str, Any], summary: str
 ) -> str:
     title = " ".join(hunt["title"].split()) or "Untitled hunt"
-    checked = (
-        "parses"
-        if hunt["parses"]
-        else "**not checked by a parser; it needs a lab run before approval**"
-    )
     fields = {
         "hunt_id": hunt_id,
         "title": f"DRAFT - {title}",
@@ -71,10 +83,10 @@ def _hunt_text(
     lines = [
         f"---\n{header}\n---",
         f"# {hunt_id}: DRAFT - {_line(title)}",
-        "Written from a report by a model. It has not run anywhere, and nothing has checked that you have the data it needs.",
+        "Written from a report by a model. Nothing has checked that it finds the activity, or that you have the data it needs.",
         "## Query",
         _fenced(hunt["query"]),
-        f"Checks: {checked}; known Elastic fields only; quote found in the report.",
+        checks_line(hunt),
         "## What it rests on",
         "\n".join(f"> {_line(line)}" for line in hunt["quote"].splitlines() if line.strip()),
         "## Source",
@@ -120,6 +132,55 @@ def _summary_text(ids: list[str], found: dict[str, Any], job: dict[str, Any]) ->
             listing([_line(entry) for entry in found["context"]]),
         ]
     ) + "\n"  # fmt: skip
+
+
+def _saved(workspace: Path, hunt_id: str) -> tuple[dict[str, Any], str]:
+    """A hunt's record and its query, if the query is still the one that was checked."""
+    folder = query_directory(workspace, hunt_id)
+    saved = json.loads(read_artifact(folder / RECORD, workspace))
+    query = read_artifact(folder / QUERY_FILE, workspace)
+    if saved["queries"][QUERY_FILE]["sha256"] != hashlib.sha256(query.encode()).hexdigest():
+        raise ValueError("its query changed after it was checked")
+    return dict(saved), query
+
+
+def awaiting_lab(workspace: Path, hunt_id: str) -> str:
+    """The exact query to run. Raises ValueError with a reason if this hunt is not up for review."""
+    try:
+        path = find_hunt_path(workspace, hunt_id)
+        status = parse_hunt_frontmatter(read_artifact(path, workspace))[0]["status"] if path else ""
+        _, query = _saved(workspace, hunt_id)
+    except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("it was not written from a report") from exc
+    if status != "planning":
+        raise ValueError(f"it is {status or 'missing'}, not awaiting review")
+    return query
+
+
+def save_lab_result(workspace: Path, hunt_id: str, query: str, error: str) -> None:
+    """Record a lab run of exactly this query, in its record and in the draft."""
+    root = workspace / "hunts"
+    with hunt_id_lock(root):
+        if awaiting_lab(workspace, hunt_id) != query:
+            raise ValueError("its query changed during the lab run")
+        saved, _ = _saved(workspace, hunt_id)
+        entry = saved["queries"][QUERY_FILE]
+        old_line = checks_line(entry)
+        entry["lab"] = "failed" if error else "passed"
+        entry["lab_run"] = {
+            "image": IMAGE,
+            "date": f"{datetime.now(UTC):%Y-%m-%d}",
+            "error": error,
+        }
+        path = find_hunt_path(workspace, hunt_id)
+        assert path is not None
+        text = read_artifact(path, workspace).replace(old_line, checks_line(entry), 1)
+        write_artifact(
+            query_directory(workspace, hunt_id) / RECORD,
+            json.dumps(saved, indent=2, ensure_ascii=False) + "\n",
+            workspace,
+        )
+        write_artifact(path, text, workspace)
 
 
 def earlier_runs(workspace: Path, report_sha256: str) -> list[Path]:
