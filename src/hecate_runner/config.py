@@ -611,6 +611,11 @@ class Settings(BaseSettings):
         alias="HECATE_RUNNER_DRAFT_TELEMETRY",
         description="Local inventory for private, source-bound draft generation. Disables automatic publishing and SIEM actions for these reviews.",
     )
+    draft_local: bool = Field(
+        default=False,
+        alias="HECATE_RUNNER_DRAFT_LOCAL",
+        description="Force local Ollama loopback with no cloud credentials during draft --telemetry extraction.",
+    )
 
     sigma_generation_enabled: bool = Field(
         default=True,

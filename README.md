@@ -7,9 +7,10 @@ hunt execution, lab validation, publication and Slack operations. It imports
 ## Extract behaviors from unfamiliar intelligence
 
 Start with the [product roadmap](docs/HECATE-ROADMAP.md). The first stage
-uses local Ollama inference to extract activities, source quotes and candidate
-telemetry from reports outside the existing profiles. See the
-[behavior extraction guide](docs/BEHAVIOR-EXTRACTION.md) for setup and limits.
+uses the workspace-configured LLM (or `--local` Ollama loopback) to extract
+activities, source quotes and candidate telemetry from reports outside the
+existing profiles. See the [behavior extraction guide](docs/BEHAVIOR-EXTRACTION.md)
+for setup and limits.
 
 ```bash
 .venv/bin/hecate-runner extract-behaviors examples/intelligence behavior-review.json

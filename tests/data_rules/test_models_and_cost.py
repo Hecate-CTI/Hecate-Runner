@@ -22,21 +22,21 @@ def models(monkeypatch, tmp_path):
 def test_private_reports_use_the_configured_local_model(models, monkeypatch):
     monkeypatch.setenv("HECATE_LOCAL_LLM_MODEL", "chosen-by-a-person")
     with data_rules.job("private"):
-        provider = behaviors.model_session(4, 9000)._provider
+        provider = behaviors.extraction_session(4, 9000)._provider
     assert (provider.provider_name, provider.model) == ("ollama", "chosen-by-a-person")
     assert provider.response_schema == behaviors.RESPONSE_SCHEMA
 
 
 def test_public_reports_use_sonnet(models):
     with data_rules.job("public"):
-        provider = behaviors.model_session(4, 9000)._provider
+        provider = behaviors.extraction_session(4, 9000)._provider
     assert (provider.provider_name, provider.model) == ("anthropic", "claude-sonnet-5-6")
 
 
 def test_a_private_report_without_a_local_model_stops(models, monkeypatch):
     monkeypatch.delenv("HECATE_LOCAL_LLM_MODEL", raising=False)
     with pytest.raises(data_rules.LocalModelError), data_rules.job("private"):
-        behaviors.model_session(4, 9000)
+        behaviors.extraction_session(4, 9000)
 
 
 def test_no_model_name_is_hardcoded():
@@ -104,3 +104,50 @@ def test_the_run_cost_is_reported(settings, mock_hecate, outside, caplog, monkey
     with caplog.at_level("INFO"):
         cycle(settings, mock_hecate, "public")
     assert "$0.0431 of the $2.00 cap" in caplog.text
+
+
+COMMANDS = {
+    "extract-behaviors": ["extract-behaviors", "{src}", "{out}.json"],
+    "compile-hunts": ["compile-hunts", "{src}", "{out}.zip", "--telemetry", "{inventory}"],
+    "generate-pack": ["generate-pack", "{src}", "{out}.zip", "--telemetry", "{inventory}"],
+    "draft": ["draft", "--file", "{src}"],
+}
+CLOUD = (["--provider", "litellm"], ["--model", "anthropic/claude-sonnet-5-6"])
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("cloud", CLOUD, ids=["provider", "model"])
+def test_a_cloud_model_for_unlabelled_input_is_refused_before_any_call(
+    models, monkeypatch, tmp_path, command, cloud
+):
+    from pathlib import Path
+
+    from typer.testing import CliRunner
+
+    from hecate_runner import cli
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("no model or draft may start")
+
+    monkeypatch.setattr(behaviors, "extraction_session", forbidden)
+    monkeypatch.setattr("hecate_runner.commands.composition.extraction_session", forbidden)
+    monkeypatch.setattr(cli, "build_orchestrator_for_item", forbidden)
+    source = tmp_path / "report.txt"
+    source.write_text("The app exported the directory.")
+    names = {
+        "src": source,
+        "out": tmp_path / "out",
+        "inventory": Path(__file__).parents[2] / "examples/composition/telemetry.json",
+    }
+    args = [part.format(**names) for part in COMMANDS[command]]
+    result = CliRunner().invoke(cli.app, [*args, *cloud])
+    assert result.exit_code == 2, result.output
+    assert "private" in result.output
+
+
+def test_a_local_model_named_on_the_command_line_is_the_one_used(models, monkeypatch):
+    monkeypatch.setenv("HECATE_LOCAL_LLM_MODEL", "configured:1b")
+    label = behaviors.input_label("", None, "ollama/other:2b", local=True)
+    with data_rules.job(label):
+        provider = behaviors.extraction_session(4, 9000, local_only=True)._provider
+    assert (label, provider.model) == ("private", "other:2b")

@@ -57,7 +57,7 @@ def test_fresh_and_replay_are_identical_private_review_bundles(tmp_path, sample)
     replay = tmp_path / "saved.zip"
     assert run(src, out).exit_code == 0
     r = run(src, replay, saved)
-    assert r.exit_code == 0 and "0 local calls" in r.output
+    assert r.exit_code == 0 and "0 model calls (replayed)" in r.output
     assert factory.call_count == 2
     assert out.read_bytes() == replay.read_bytes() and out.stat().st_mode & 0o777 == 0o600
     with ZipFile(out) as z:
@@ -177,7 +177,7 @@ def test_generate_pack_uses_same_compiler_for_saved_evidence(tmp_path, sample):
 
 @pytest.mark.parametrize("case", ["exact", "excluded", "invalid", "rejected"])
 def test_private_cycle_uses_existing_gates_and_never_publishes(
-    case, tmp_path, settings, mock_hecate, monkeypatch
+    case, tmp_path, settings, mock_hecate, monkeypatch, caplog
 ):
     from hecate_runner.cti.base import CTIItem
     from hecate_runner.orchestrator import build_orchestrator_for_item
@@ -210,8 +210,11 @@ def test_private_cycle_uses_existing_gates_and_never_publishes(
         "_lookup_osint",
     ):
         monkeypatch.setattr(orch, method, side_effect)
+    import logging
+
     monkeypatch.setattr("hecate_runner.notifications.notify_purple_team", side_effect)
-    result = orch.run_once()
+    with caplog.at_level(logging.INFO):
+        result = orch.run_once()
     side_effect.assert_not_called()
     for method in ("hypothesis_generator", "research_new", "source_evidence", "sigma_generator"):
         getattr(mock_hecate, method).assert_not_called()
@@ -220,7 +223,11 @@ def test_private_cycle_uses_existing_gates_and_never_publishes(
     if case == "exact":
         assert result.exit_code == 0 and result.generation.queries == 1
         assert result.generation.replayed == 1 and result.generation.matched == 1
+        assert "Atomic Red Team" not in caplog.text
+        assert "composed synthetic control" in caplog.text
         draft_md = next((settings.hecate_workspace / "hunts").rglob("H-*.md")).read_text()
+        assert "Atomic Red Team test definitions" not in draft_md
+        assert "composed synthetic controls (in-process Sigma only)" in draft_md
         assert "0 UNSUPPORTED" in draft_md or "UNSUPPORTED" not in draft_md
         assert "declared in the supplied telemetry inventory" in draft_md
         assert result.review_path and result.review_path.stat().st_mode & 0o777 == 0o600
@@ -284,3 +291,60 @@ def test_mapped_lab_reuses_pack_replay_and_holds_mismatches(tmp_path, sample, mo
                     lab["checks"][rule["id"]]["eql_sha256"]
                     == hashlib.sha256(rule["eql"].encode()).hexdigest()
                 )
+
+
+def test_mixed_platform_draft_keeps_all_composed_rule_platforms(
+    tmp_path, settings, mock_hecate, monkeypatch
+):
+    from hecate_agent.core.llm_provider import LLMResponse
+
+    from hecate_runner.cti.base import CTIItem
+    from hecate_runner.orchestrator import build_orchestrator_for_item
+
+    monkeypatch.setattr("hecate_runner.orchestrator.HecateClient", lambda **_: mock_hecate)
+    provider = MagicMock()
+    provider.return_value = MagicMock(spec=["model", "provider_name", "complete"])
+    provider.return_value.provider_name = "ollama"
+    provider.return_value.model = "test"
+    provider.return_value.complete.return_value = LLMResponse(
+        json.dumps(
+            {
+                "events": [
+                    {
+                        "id": 2,
+                        "subject": "the operator",
+                        "action": "wrote",
+                        "object": "/etc/cron.d/telemetry_sync",
+                        "family": "file",
+                        "platform": "Linux",
+                    }
+                ]
+            }
+        ),
+        5,
+        10,
+        "test",
+        1,
+        0,
+    )
+    monkeypatch.setattr(behaviors.data_rules, "local_model", provider)
+    settings.draft_telemetry = INVENTORY
+    settings.bas_enabled = settings.siem_deploy_enabled = settings.lab_hit_probe_enabled = False
+    settings.github_publishing_enabled = settings.misp_publishing_enabled = False
+    settings.purple_team_validation_enabled = True
+    text = (
+        "On Windows, mshta.exe spawned regsvr32.exe.\n"
+        "On Linux, the operator wrote /etc/cron.d/telemetry_sync."
+    )
+    orch = build_orchestrator_for_item(
+        settings, CTIItem(source="manual", content=text, data_label="private")
+    )
+    result = orch.run_once()
+    assert result.exit_code == 0 and result.generation and result.generation.queries == 2
+    draft_md = next((settings.hecate_workspace / "hunts").rglob("H-*.md")).read_text()
+    import yaml
+
+    frontmatter = yaml.safe_load(draft_md.split("---", 2)[1])
+    assert set(frontmatter["platform"]) == {"Linux", "Windows"}
+    assert "Linux Audit & Sensor Requirements" in draft_md
+    assert "Windows Audit Policies & Telemetry" in draft_md

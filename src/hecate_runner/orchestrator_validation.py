@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import re
+import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -12,8 +14,73 @@ import yaml
 from hecate_agent.core.data_rules import client_system
 
 from hecate_runner.cti.base import CTIItem
+from hecate_runner.private_data import prepare_directory
+from hecate_runner.workspace_paths import (
+    read_artifact,
+    workspace_path,
+    write_artifact,
+    write_unique_artifact,
+)
 
 log = logging.getLogger("hecate_runner.orchestrator")
+
+
+def _persist_replay_attempt(
+    workspace: Path,
+    hunt_dir_name: str,
+    rule_path: Path,
+    hunt_id: str,
+    outcome: Any,
+) -> None:
+    """Persist repair/tuning and failure records privately without overwriting prior history."""
+    base_dir = workspace_path(workspace, ".hecate")
+    attempts_dir = workspace_path(workspace, ".hecate", "replay_attempts")
+    hunt_dir = workspace_path(workspace, ".hecate", "replay_attempts", hunt_dir_name)
+    for directory in (base_dir, attempts_dir, hunt_dir):
+        prepare_directory(directory)
+    latest_path = workspace_path(
+        workspace, ".hecate", "replay_attempts", hunt_dir_name, f"{rule_path.stem}.json"
+    )
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    history_name = f"{rule_path.stem}.{stamp}-{uuid.uuid4().hex[:8]}.json"
+    history_path = workspace_path(
+        workspace, ".hecate", "replay_attempts", hunt_dir_name, history_name
+    )
+    prior_runs: list[dict[str, Any]] = []
+    if latest_path.exists():
+        try:
+            existing = json.loads(read_artifact(latest_path, workspace=workspace))
+            if isinstance(existing, dict):
+                prev = existing.get("prior_runs")
+                if isinstance(prev, list):
+                    prior_runs = [item for item in prev if isinstance(item, dict)]
+                prior_runs.append(
+                    {
+                        "recorded_at": existing.get("recorded_at"),
+                        "history_file": existing.get("history_file"),
+                        "status": existing.get("status"),
+                        "tuning_rejected": existing.get("tuning_rejected"),
+                        "attempts": existing.get("attempts", []),
+                    }
+                )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            log.warning("Could not read prior replay attempt %s: %s", latest_path.name, exc)
+    record: dict[str, Any] = {
+        "recorded_at": stamp,
+        "history_file": history_name,
+        "hunt_id": hunt_id,
+        "rule": rule_path.name,
+        "status": outcome.status,
+        "tuning_rejected": outcome.tuning_rejected,
+        "holdout": outcome.holdout,
+        "attempts": list(outcome.attempts),
+        "notes": list(outcome.notes),
+    }
+    if prior_runs:
+        record["prior_runs"] = prior_runs
+    serialized = json.dumps(record, indent=2, sort_keys=True) + "\n"
+    write_unique_artifact(history_path, serialized, workspace=workspace, mode=0o600)
+    write_artifact(latest_path, serialized, workspace=workspace, mode=0o600)
 
 
 def run_purple_team_validation(
@@ -90,6 +157,7 @@ def run_purple_team_validation(
     req.purple_team_atomic_techniques = techniques if enable_atomic else []
     atomic_test_details: list[dict[str, str]] = []
     if enable_atomic and techniques:
+        tid = ""
         try:
             from hecate_agent.api import get_atomic_tests
 
@@ -117,9 +185,14 @@ def run_purple_team_validation(
             if isinstance(sigma_doc, dict) and sigma_doc.get("id"):
                 composed_by_id[str(sigma_doc["id"])] = cand
 
-    replayed = matched = tuned = baseline_matches = 0
+    replayed = matched = tuned = baseline_matches = eval_errors = holdout_failed_status = 0
     holdout_passed = holdout_failed = holdout_unavailable = 0
-    composed_event_total = 0
+    composed_event_total = composed_replayed = 0
+    used_atomic = False
+    raw_workspace = getattr(getattr(orch, "settings", None), "hecate_workspace", None)
+    ws_path = Path(raw_workspace) if raw_workspace else None
+    from hecate_runner.native_queries import remove_rule_artifacts, transpile_and_write_native
+
     for rule in rules:
         rule_yaml = str(rule.get("rule_yaml", "")).strip()
         if not rule_yaml:
@@ -151,6 +224,7 @@ def run_purple_team_validation(
                 else:
                     neg_events.append(row)
             composed_event_total += len(pos_events) + len(neg_events)
+            composed_replayed += 1
             outcome = replay_rule(rule_yaml, pos_events, neg_events, tuner=None)
             outcome.evaluation_scope = "composed_synthetic_controls"
             outcome.notes.append(
@@ -176,6 +250,8 @@ def run_purple_team_validation(
             else:
                 rule_events = events.get(category, [])
                 rule_techniques = techniques if enable_atomic else None
+                if rule_techniques:
+                    used_atomic = True
                 rule_atomic_tests = (
                     [t["test_id"] for t in atomic_test_details] if enable_atomic else None
                 )
@@ -198,27 +274,31 @@ def run_purple_team_validation(
                 )
         rule["purple_team"] = outcome.to_dict()
         path = Path(str(rule.get("path") or ""))
-        if outcome.attempts and path.name:
+        should_record = bool(
+            outcome.attempts
+            or outcome.tuning_rejected
+            or outcome.status in {"holdout_failed", "error"}
+            or outcome.holdout.get("status") in {"failed", "error"}
+        )
+        if should_record and path.name:
             # Persist repair/tuning history under private workspace state, never
             # inside queries/<hunt_id>/.
-            workspace = getattr(getattr(orch, "settings", None), "hecate_workspace", None)
-            base_dir = Path(workspace) if workspace else out_dir
-            attempt_root = base_dir / ".hecate" / "replay_attempts" / out_dir.name
-            attempt_root.mkdir(parents=True, exist_ok=True)
-            (attempt_root / f"{path.stem}.json").write_text(
-                json.dumps(
-                    {
-                        "hunt_id": getattr(req, "hunt_id", ""),
-                        "rule": path.name,
-                        "status": outcome.status,
-                        "tuning_rejected": outcome.tuning_rejected,
-                        "attempts": outcome.attempts,
-                    },
-                    indent=2,
-                    sort_keys=True,
-                ),
-                encoding="utf-8",
-            )
+            if ws_path is None:
+                log.warning(
+                    "Skipping replay attempt persistence for %s: hecate_workspace is unset",
+                    path.name,
+                )
+            else:
+                try:
+                    _persist_replay_attempt(
+                        ws_path,
+                        out_dir.name,
+                        path,
+                        str(getattr(req, "hunt_id", "")),
+                        outcome,
+                    )
+                except (OSError, ValueError) as exc:
+                    log.warning("Could not persist replay attempt for %s: %s", path.name, exc)
         if outcome.holdout.get("status") == "passed":
             holdout_passed += 1
         elif outcome.holdout.get("status") in {"failed", "error"}:
@@ -228,14 +308,11 @@ def run_purple_team_validation(
         if outcome.status == "no_replay_events":
             continue
         replayed += 1
-        matched += outcome.matched
-        baseline_matches += outcome.status == "baseline_match"
         if outcome.status == "error":
-            # Keep the evaluation error visible without recompiling a broken rule.
+            eval_errors += 1
+            if path.name:
+                remove_rule_artifacts(path, workspace=ws_path)
             continue
-        if outcome.tuned:
-            tuned += 1
-            rule["rule_yaml"] = outcome.final_rule
         if path.is_file():
             text = (
                 re.sub(
@@ -257,27 +334,59 @@ def run_purple_team_validation(
                 + str(outcome.holdout.get("status", "unavailable"))
                 + "\n"
             )
-            from hecate_runner.native_queries import transpile_and_write_native
-
-            # Recheck and refresh the exact revision before validation consumes it.
-            # Never continue with a stale sibling after a failed conversion.
-            transpile_and_write_native(path, text)
+            try:
+                # Recheck and refresh the exact revision before validation consumes it.
+                # Never continue with a stale sibling after a failed conversion.
+                transpile_and_write_native(path, text, workspace=ws_path)
+            except (OSError, ValueError, RuntimeError) as exc:
+                log.error("Cannot refresh native queries for %s: %s", path.name, exc)
+                remove_rule_artifacts(path, workspace=ws_path)
+                outcome.status = "error"
+                outcome.tuned = False
+                outcome.notes.append(f"native query refresh failed: {exc}")
+                rule["purple_team"] = outcome.to_dict()
+                req.generation_issue = "native query refresh failed"
+                eval_errors += 1
+                continue
             rule["rule_yaml"] = text
+        if outcome.tuned:
+            tuned += 1
+            rule["rule_yaml"] = rule.get("rule_yaml") or outcome.final_rule
+        matched += outcome.matched
+        baseline_matches += outcome.status == "baseline_match"
+        holdout_failed_status += outcome.status == "holdout_failed"
 
     req.purple_team_rules_evaluated = replayed
     req.purple_team_rules_replay_matched = matched
     req.purple_team_rules_tuned = tuned
     req.purple_team_telemetry_count = sum(len(v) for v in events.values()) + composed_event_total
+    req.purple_team_atomic_techniques = techniques if used_atomic else []
+    req.purple_team_atomic_tests = atomic_test_details if used_atomic else []
 
-    emulation_desc = (
-        f" synthesised (source artifacts and {len(techniques)} Atomic Red Team technique definition(s))"
-        if (enable_atomic and techniques)
-        else " synthesised source-artifact"
-    )
+    if replayed and composed_replayed == replayed:
+        emulation_desc = " composed synthetic control"
+        summary_source = "composed synthetic controls (in-process Sigma only)"
+    elif used_atomic and composed_replayed:
+        emulation_desc = f" synthesised (source artifacts, composed controls, and {len(techniques)} Atomic Red Team technique definition(s))"
+        summary_source = "events synthesised from the report, composed controls, and Atomic Red Team test definitions"
+    elif used_atomic:
+        emulation_desc = f" synthesised (source artifacts and {len(techniques)} Atomic Red Team technique definition(s))"
+        summary_source = "events synthesised from the report and Atomic Red Team test definitions"
+    elif composed_replayed:
+        emulation_desc = " synthesised source-artifact and composed control"
+        summary_source = "events synthesised from the report and composed synthetic controls"
+    else:
+        emulation_desc = " synthesised source-artifact"
+        summary_source = "events synthesised from the report"
+    extra_status = ""
+    if holdout_failed_status:
+        extra_status += f", {holdout_failed_status} failed holdout"
+    if eval_errors:
+        extra_status += f", {eval_errors} errored"
     orch.trail.step(
         "purple_team",
         f"replayed %d of %d rule(s) against %d{emulation_desc} event(s) in %.0fs: "
-        "%d matched, %d matched the benign sample, %d tuned, %d with nothing to replay",
+        "%d matched, %d matched the benign sample, %d tuned, %d with nothing to replay%s",
         replayed,
         len(rules),
         req.purple_team_telemetry_count,
@@ -286,6 +395,7 @@ def run_purple_team_validation(
         baseline_matches,
         tuned,
         len(rules) - replayed,
+        extra_status,
     )
 
     orch.trail.step(
@@ -310,9 +420,8 @@ def run_purple_team_validation(
         )
         summary_msg = (
             f"{matched} of {replayed} replayed rules matched "
-            f"({baseline_matches} baseline matches, {tuned} tuned) "
-            f"{req.purple_team_telemetry_count} events synthesised from the report"
-            f"{' and Atomic Red Team test definitions' if enable_atomic and techniques else ''}. "
+            f"({baseline_matches} baseline matches, {tuned} tuned{extra_status}) "
+            f"{req.purple_team_telemetry_count} {summary_source}. "
             f"Withheld synthetic samples: {holdout_passed} passed, {holdout_failed} failed, "
             f"{holdout_unavailable} unavailable. Nothing was executed, so no rule is validated by this replay."
         )
@@ -435,6 +544,7 @@ def run_bas_validation(
                 sensor_events = result.get("events") or []
                 validated_count = 1
                 verified_titles: list[str] = [result.get("rule_title") or "Selected Rule"]
+                sibling_triggered_unbaselined: list[str] = []
 
                 if sensor_events:
                     from hecate_agent.core.sigma_evaluator import SigmaEvaluator
@@ -453,8 +563,8 @@ def run_bas_validation(
                                         "; ".join(str(e) for e in eval_res.errors),
                                     )
                                 elif eval_res.true_positives > 0:
-                                    validated_count += 1
-                                    verified_titles.append(
+                                    # No benign baseline check exists for sibling rules here.
+                                    sibling_triggered_unbaselined.append(
                                         other_rule.get("title") or "Unnamed Rule"
                                     )
                             except Exception:
@@ -466,6 +576,8 @@ def run_bas_validation(
                 req.bas_rules_validated = validated_count
                 req.bas_matched_events = result.get("matched_events_count", 1)
                 result["verified_rules"] = verified_titles
+                result["sibling_rules_triggered_unbaselined"] = sibling_triggered_unbaselined
+                result["sibling_baseline_checked"] = False
                 result["validated_rules_count"] = validated_count
                 result["evaluated_rules_count"] = evaluated_count
             orch.trail.step(
@@ -610,6 +722,8 @@ def run_bas_validation(
             or bool((det_result.raw_details or {}).get("mock_execution"))
         )
         if is_simulation:
+            for r_entry in rules:
+                r_entry["bas_validated"] = False
             ver_dict["provider"] = "mock"
             ver_dict["backend"] = "mock"
             ver_dict["mock_fallback"] = bool(
@@ -657,12 +771,18 @@ def run_bas_validation(
             target.environment,
             target.host or target.cloud_account or "local",
             orch.trail.elapsed - started,
-            ver_result.status.value,
-            "yes" if ver_result.telemetry_arrived else "no",
-            "yes" if ver_result.rule_triggered else "no",
-            ver_result.matched_events_count,
+            ver_dict["status"],
+            "yes" if ver_dict.get("telemetry_arrived") else "no",
+            "yes" if ver_dict.get("rule_triggered") else "no",
+            int(ver_dict.get("matched_events_count") or 0),
         )
-        log.info("BAS validation completed for %s: %s", req.hunt_id, ver_result.summary())
+        log.info(
+            "BAS validation completed for %s: status=%s, triggered=%s, hits=%d",
+            req.hunt_id,
+            ver_dict["status"],
+            bool(ver_dict.get("rule_triggered")),
+            int(ver_dict.get("matched_events_count") or 0),
+        )
     except Exception as exc:
         log.warning("BAS validation failed for %s (%s)", req.hunt_id, exc)
         orch.trail.step("bas", "failed for %s: %s", technique, exc)

@@ -2,12 +2,13 @@
 
 The [product roadmap](HECATE-ROADMAP.md) starts with understanding an unfamiliar report. This command can extract activity without an existing hunt, technique ID or matching rule. It creates a private JSON file for analyst review and subsequent detection engineering. It creates no queries, rules or customer connections.
 
-## Run locally
+## Run
 
-Use the paired Core and Runner builds. Have Ollama running on 127.0.0.1 port 11434 with the local model qwen2.5:7b-instruct-q4_K_M. Confirm availability with `ollama list`. This stage uses local inference and no cloud model fallback. The model is separate from the Python packages.
+Use the paired Core and Runner builds. Input is private unless you add `--public-by NAME`, and private input runs only on the local model set in `HECATE_LOCAL_LLM_MODEL`. Public input uses the configured workspace model, or the one you name with `--provider` and `--model`. Naming a cloud model for private input is an error. `--local` keeps public input on the local model too.
 
 ```bash
 .venv/bin/hecate-runner extract-behaviors examples/intelligence behavior-review.json
+.venv/bin/hecate-runner extract-behaviors examples/intelligence behavior-review.json --local
 ```
 
 Replace the example directory with an approved report file or directory. Use UTF-8 .txt files or Hecate .json feed items containing a string `content`. It reads top-level files up to 1 MiB each and skips byte-identical duplicates. Choose a new output filename outside the input directory. The file contains original passages and is created with mode 0600. Keep it private.

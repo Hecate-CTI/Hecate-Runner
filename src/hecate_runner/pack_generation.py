@@ -8,6 +8,7 @@ import json
 import os
 import uuid
 import zipfile
+from contextlib import suppress
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -190,6 +191,8 @@ def _guide(rule: EnterpriseRule, reference: str) -> bytes:
 
 
 def build(briefs: Path, *, lab: bool = False, reports: bool = False) -> bytes:
+    if briefs.is_symlink() or not briefs.is_dir():
+        raise ValueError("Supply a regular directory of briefs or reports")
     rows = json.loads(_resource("linux-controls.json"))
     files = {name: _resource(name) for name in RUNTIME}
     selected: dict[str, tuple[LinuxEvent, str]] = {}
@@ -382,7 +385,9 @@ def review_archive(files: dict[str, bytes], *, root: str = "") -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         for name, payload in sorted({**files, "manifest.json": _json(manifest)}.items()):
-            z.writestr(zipfile.ZipInfo(prefix + name), payload)
+            info = zipfile.ZipInfo(prefix + name)
+            info.external_attr = 0o600 << 16
+            z.writestr(info, payload)
     return buf.getvalue()
 
 
@@ -391,8 +396,9 @@ def save_review(output: Path, data: bytes) -> None:
         try:
             stream.write(data)
             stream.flush()
-        except OSError:
-            output.unlink(missing_ok=True)
+        except BaseException:
+            with suppress(OSError):
+                output.unlink(missing_ok=True)
             raise
 
 
@@ -402,7 +408,7 @@ def generate_pack(
     telemetry: Annotated[
         Path | None,
         typer.Option(
-            help="Use declared telemetry for private report review with local extraction."
+            help="Use declared telemetry for report review. Private input uses the local model only."
         ),
     ] = None,
     behaviors: Annotated[
@@ -418,18 +424,55 @@ def generate_pack(
         "--lab",
         help="Check exact event IDs in a disposable, network-isolated Elastic container.",
     ),
+    provider: Annotated[
+        str | None,
+        typer.Option(
+            help="Override LLM provider (e.g. litellm, bedrock, ollama, openai; use anthropic/<model> via litellm)."
+        ),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option(help="Override LLM model (e.g. anthropic/claude-sonnet-5-5)."),
+    ] = None,
+    local: Annotated[
+        bool,
+        typer.Option("--local", help="Force local Ollama loopback with no cloud credentials."),
+    ] = False,
+    public_by: Annotated[
+        str,
+        typer.Option("--public-by", metavar="NAME", help="Your name, to label the source public."),
+    ] = "",
 ) -> None:
-    """Build a review ZIP. Only --telemetry without saved evidence uses local inference."""
+    """Build a review ZIP. Only --telemetry without saved evidence calls a model: the local one unless the source is public."""
     if telemetry is not None:
+        if reports:
+            raise typer.BadParameter("--reports cannot be combined with --telemetry")
         from hecate_runner.commands.composition import compile_command
 
-        compile_command(briefs, output, telemetry, behaviors, 16, 128000, lab=lab)
+        compile_command(
+            briefs,
+            output,
+            telemetry,
+            behaviors,
+            16,
+            128000,
+            lab=lab,
+            provider=provider,
+            model=model,
+            local=local,
+            public_by=public_by,
+        )
         return
     if behaviors is not None:
         raise typer.BadParameter("Supply --telemetry to replay saved evidence")
     try:
-        if output.suffix != ".zip" or output.exists():
-            raise ValueError("Choose a new .zip output path")
+        if (
+            output.suffix != ".zip"
+            or output.exists()
+            or output.is_symlink()
+            or not output.parent.is_dir()
+        ):
+            raise ValueError("Choose a new .zip file in an existing directory")
         data = build(briefs, lab=lab, reports=reports)
         if reports:
             with zipfile.ZipFile(io.BytesIO(data)) as package:

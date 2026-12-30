@@ -91,3 +91,57 @@ def test_invalid_feed_is_rejected_before_inference(tmp_path, provider):
     assert CliRunner().invoke(app, ["extract-behaviors", str(src), str(output)]).exit_code == 1
     assert not output.exists()
     provider.return_value.complete.assert_not_called()
+
+
+def test_configured_provider_is_used_and_local_flag_overrides(tmp_path, provider, monkeypatch):
+    cloud = MagicMock(
+        spec=["complete", "model", "provider_name"],
+        model="anthropic/claude-sonnet-5-5",
+        provider_name="litellm",
+    )
+    cloud.complete.return_value = LLMResponse(
+        json.dumps(
+            {
+                "events": [
+                    {
+                        "id": 1,
+                        "subject": "The app",
+                        "action": "exported",
+                        "object": "the directory",
+                        "platform": "",
+                        "family": "cloud",
+                    }
+                ]
+            }
+        ),
+        10,
+        20,
+        "anthropic/claude-sonnet-5-5",
+        1,
+        0.001,
+    )
+    create = MagicMock(return_value=cloud)
+    monkeypatch.setattr(
+        behaviors, "create_router", lambda: MagicMock(provider_for=lambda **_: create())
+    )
+    monkeypatch.setenv("HECATE_LLM_PROVIDER", "litellm")
+    monkeypatch.setenv("HECATE_LLM_MODEL", "anthropic/claude-sonnet-5-5")
+
+    src = tmp_path / "report.txt"
+    src.write_text("The app exported the directory.")
+    out_cloud = tmp_path / "cloud.json"
+    res = CliRunner().invoke(
+        app, ["extract-behaviors", str(src), str(out_cloud), "--public-by", "Reviewer"]
+    )
+    assert res.exit_code == 0, res.output
+    assert "litellm:anthropic/claude-sonnet-5-5" in res.output
+    create.assert_called_once()
+    provider.assert_not_called()
+
+    out_local = tmp_path / "local.json"
+    res_local = CliRunner().invoke(
+        app, ["extract-behaviors", "--local", str(src), str(out_local), "--public-by", "Reviewer"]
+    )
+    assert res_local.exit_code == 0, res_local.output
+    assert "local calls" in res_local.output
+    provider.assert_called_once()

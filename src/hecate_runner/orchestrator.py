@@ -220,7 +220,7 @@ class Orchestrator(
         notify: Callable[[RunResult], None] | None = None,
     ):
         if settings.draft_telemetry:
-            # Review only. The local extractor owns the call budget and provider.
+            # Review only. The behavior extractor owns the call budget and provider.
             settings = settings.model_copy(
                 update={
                     "research_enabled": False,
@@ -1038,14 +1038,17 @@ class Orchestrator(
                         inventory_path,
                         self.settings.source_evidence_max_calls,
                         self.settings.source_evidence_max_tokens,
+                        provider_name=self.settings.hecate_llm_provider,
+                        model=self.settings.hecate_llm_model,
+                        local_only=bool(getattr(self.settings, "draft_local", False)),
                     )
                     measured.set_usage(LLMUsage.from_metadata(usage))
                     self._behavior_review = review
-            except (ValueError, OSError, RecursionError):
+            except (ValueError, OSError, RuntimeError, RecursionError):
                 failure = self._handle_item_failure(
                     item,
                     "generation_error",
-                    "Check the telemetry inventory and local extraction with extract-behaviors. No query written.",
+                    "Check the telemetry inventory and behavior extraction with extract-behaviors. No query written.",
                     parked_count,
                     state,
                 )
@@ -1358,19 +1361,26 @@ class Orchestrator(
             if source not in hypothesis.data_sources:
                 hypothesis.data_sources.append(source)
 
+        from hecate_runner.orchestrator_grounding import behavior_review_platforms
+
+        scope_parts = [hypothesis.hypothesis, hypothesis.behavior, hypothesis.location]
+        if self._behavior_review:
+            scope_parts.extend(behavior_review_platforms(self._behavior_review))
         technique_facts: dict[str, TechniqueFact] = {}
         with self.metrics.measure("attack_lookup"):
             tactics, platforms = self._resolve_ttps(
                 hypothesis.techniques,
-                scope_text=" ".join(
-                    [hypothesis.hypothesis, hypothesis.behavior, hypothesis.location]
-                ),
+                scope_text=" ".join(scope_parts),
                 facts=technique_facts,
                 protected=[*cti_techniques, *(tid for tid, _ in candidates), *observed_ids],
                 asserted=cti_techniques,
                 intel_text=self._primary_evidence_text(item),
                 specimen=["Linux"] if profile else self._specimen_platforms(item),
             )
+        if self._behavior_review:
+            for p in behavior_review_platforms(self._behavior_review):
+                if p not in platforms:
+                    platforms.append(p)
 
         if (
             sweep_inventory
@@ -1728,6 +1738,11 @@ class Orchestrator(
         held = [r.get("holdout", {}).get("status") for r in tested]
         failed = sum(status in {"failed", "error"} for status in held)
         reason = req.generation_issue
+        sequences = (
+            req.behavior_review["summary"]["sequences"]
+            if req.behavior_review and not req.generation_issue
+            else 0
+        )
         if not rules:
             status = "no_queries"
             reason = reason or (
@@ -1740,6 +1755,9 @@ class Orchestrator(
             status = "replay_failed"
         elif len(tested) != len(rules):
             status = "untested" if not tested else "partially_tested"
+        elif sequences > 0:
+            status = "partially_tested"
+            reason = reason or "sequence candidates require isolated Elastic replay"
         elif held.count("passed") == len(rules):
             status = "synthetic_holdout_passed"
         else:
@@ -1753,9 +1771,7 @@ class Orchestrator(
             held.count("passed"),
             failed,
             reason,
-            sequences=req.behavior_review["summary"]["sequences"]
-            if req.behavior_review and not req.generation_issue
-            else 0,
+            sequences=sequences,
             gaps=len(req.behavior_review["gaps"])
             if req.behavior_review
             else len(req.review_gaps or []),

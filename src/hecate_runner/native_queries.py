@@ -2,8 +2,34 @@
 
 from __future__ import annotations
 
+import logging
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
+
+log = logging.getLogger("hecate_runner.native_queries")
+
+
+def remove_rule_artifacts(rule_path: Path, *, workspace: Path | None = None) -> None:
+    """Remove a rule YAML and its known native query siblings using pinned I/O when available."""
+    from hecate_agent.core.sigma_transpiler import SigmaTranspiler
+
+    extensions = {rule_path.suffix} | {
+        str(meta["extension"]) for meta in SigmaTranspiler.TARGET_METADATA.values()
+    }
+    for ext in sorted(e for e in extensions if e):
+        sibling = rule_path.with_suffix(ext)
+        if workspace is not None:
+            try:
+                from hecate_runner.workspace_paths import remove_artifact
+
+                remove_artifact(sibling, workspace=workspace)
+            except (OSError, ValueError) as exc:
+                log.warning("Could not remove stale artifact %s: %s", sibling.name, exc)
+        else:
+            with suppress(OSError):
+                if sibling.is_file() or sibling.is_symlink():
+                    sibling.unlink()
 
 
 def write_query_if_changed(path: Path, query: str) -> bool:

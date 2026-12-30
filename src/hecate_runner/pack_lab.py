@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import signal
 import subprocess
+import threading
 import time
+import uuid
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -16,6 +20,8 @@ import yaml
 from hecate_agent.agents.llm.sigma.enterprise import EnterpriseRule
 
 from hecate_runner.enterprise_controls import check_sigma, compare, composed_controls, corpus_key
+
+log = logging.getLogger("hecate_runner.pack_lab")
 
 IMAGE = "docker.elastic.co/elasticsearch/elasticsearch@sha256:413d8df69823e9f41f6008f025fcbaf31a5849ab9c74894731d7ded65543cd56"
 
@@ -92,45 +98,76 @@ def _check(cid: str, queries: dict[str, str], rows: list[dict[str, Any]], host: 
 @contextmanager
 def _node() -> Iterator[str]:
     # No ports, external networking, host mounts, credentials or customer events.
-    cid = _docker(
-        "create",
-        "--pull=never",
-        "--network=none",
-        "--hostname=localhost",
-        "-e",
-        "network.host=127.0.0.1",
-        "--memory=1500m",
-        "--cpus=3",
-        "--pids-limit=350",
-        "--security-opt=no-new-privileges",
-        "--label=hecate.pack-replay=synthetic",
-        "-e",
-        "discovery.type=single-node",
-        "-e",
-        "ES_JAVA_OPTS=-Xms512m -Xmx512m",
-        "-e",
-        "ingest.geoip.downloader.enabled=false",
-        "-e",
-        "xpack.ml.enabled=false",
-        "-e",
-        "xpack.security.enabled=false",
-        IMAGE,
-    )
+    name = f"hecate-pack-lab-{uuid.uuid4().hex}"
+    target = name
+    install_handler = threading.current_thread() is threading.main_thread()
+    previous_sigterm: Any = None
+
+    def _on_sigterm(signum: int, _frame: Any) -> None:
+        raise SystemExit(128 + signum)
+
+    if install_handler:
+        previous_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
+    failed = False
     try:
-        _docker("start", cid)
+        cid = _docker(
+            "create",
+            "--name",
+            name,
+            "--pull=never",
+            "--network=none",
+            "--hostname=localhost",
+            "-e",
+            "network.host=127.0.0.1",
+            "--memory=1500m",
+            "--cpus=3",
+            "--pids-limit=350",
+            "--security-opt=no-new-privileges",
+            "--label=hecate.pack-replay=synthetic",
+            "-e",
+            "discovery.type=single-node",
+            "-e",
+            "ES_JAVA_OPTS=-Xms512m -Xmx512m",
+            "-e",
+            "ingest.geoip.downloader.enabled=false",
+            "-e",
+            "xpack.ml.enabled=false",
+            "-e",
+            "xpack.security.enabled=false",
+            IMAGE,
+        )
+        if cid:
+            target = cid
+        _docker("start", target)
         for _ in range(150):
             try:
-                if _request(cid, "").get("version", {}).get("number") == "8.17.4":
+                if _request(target, "").get("version", {}).get("number") == "8.17.4":
                     break
             except RuntimeError:
-                if _docker("inspect", "--format={{.State.Running}}", cid) != "true":
+                if _docker("inspect", "--format={{.State.Running}}", target) != "true":
                     raise RuntimeError("Disposable Elastic node stopped during startup") from None
             time.sleep(2)
         else:
             raise RuntimeError("Disposable Elastic node unavailable")
-        yield cid
+        yield target
+    except BaseException:
+        failed = True
+        raise
     finally:
-        _docker("rm", "-f", "-v", cid)
+        if install_handler:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            _docker("rm", "-f", "-v", target)
+        except (RuntimeError, OSError) as cleanup_exc:
+            if failed:
+                log.warning(
+                    "Could not remove disposable Elastic container %s: %s", target, cleanup_exc
+                )
+            else:
+                raise
+        finally:
+            if install_handler:
+                signal.signal(signal.SIGTERM, previous_sigterm)
 
 
 def _create_index(cid: str, name: str, fields: dict[str, Any]) -> None:

@@ -573,7 +573,7 @@ def replay_events(
         # Extract script endpoints (.php, .jsp, .action, .do, .aspx, .cgi, .phtml)
         web_endpoints.extend(
             re.findall(
-                r"/(?:[a-zA-Z0-9_\-./]+/)*[a-zA-Z0-9_\-]+\.(?:php|jsp|action|do|aspx|cgi|phtml|ashx)(?:\?[a-zA-Z0-9_\-./?=&#%]*)?",
+                r"/(?:[a-zA-Z0-9_\-.]+/)*[a-zA-Z0-9_\-]+\.(?:php|jsp|action|do|aspx|cgi|phtml|ashx)(?:\?[a-zA-Z0-9_\-./?=&#%]*)?",
                 combined_intel,
             )
         )
@@ -609,6 +609,7 @@ def replay_events(
 
     # Dynamic Adversary Emulation via Atomic Red Team
     if enable_atomic and techniques:
+        tid = ""
         try:
             from hecate_agent.api import synthesize_atomic_telemetry
 
@@ -751,20 +752,44 @@ def _serialize_tuning_attempts(
                 "outcome": "intermediate",
             }
         )
+    final_yaml = str(getattr(tuning, "final_rule", "") or "")
+    final_sha = hashlib.sha256(final_yaml.encode()).hexdigest() if final_yaml else ""
     if attempts:
-        attempts[-1]["outcome"] = final_outcome
-    else:
-        final_yaml = str(getattr(tuning, "final_rule", "") or "")
-        if final_yaml:
-            attempts.append(
-                {
-                    "iteration": 1,
-                    "rule_sha256": hashlib.sha256(final_yaml.encode()).hexdigest(),
-                    "rule_yaml": final_yaml,
-                    "actions_taken": [],
-                    "outcome": final_outcome,
-                }
+        if final_outcome in {"accepted", "rejected_holdout"} and final_sha:
+            matched_idx = next(
+                (
+                    i
+                    for i in range(len(attempts) - 1, -1, -1)
+                    if attempts[i]["rule_sha256"] == final_sha
+                ),
+                None,
             )
+            if matched_idx is not None:
+                attempts[matched_idx]["outcome"] = final_outcome
+                for trailing in attempts[matched_idx + 1 :]:
+                    trailing["outcome"] = "no_improvement"
+            else:
+                attempts.append(
+                    {
+                        "iteration": len(attempts) + 1,
+                        "rule_sha256": final_sha,
+                        "rule_yaml": final_yaml,
+                        "actions_taken": [],
+                        "outcome": final_outcome,
+                    }
+                )
+        else:
+            attempts[-1]["outcome"] = final_outcome
+    elif final_yaml:
+        attempts.append(
+            {
+                "iteration": 1,
+                "rule_sha256": final_sha,
+                "rule_yaml": final_yaml,
+                "actions_taken": [],
+                "outcome": final_outcome,
+            }
+        )
     return attempts
 
 
@@ -856,6 +881,17 @@ def replay_rule(
         except Exception as exc:
             if tuning is not None and not attempts:
                 attempts = _serialize_tuning_attempts(tuning, "rejected_error")
+            elif not attempts:
+                attempts = [
+                    {
+                        "iteration": 1,
+                        "rule_sha256": hashlib.sha256(rule_yaml.encode()).hexdigest(),
+                        "rule_yaml": rule_yaml,
+                        "actions_taken": [],
+                        "outcome": "rejected_error",
+                        "error": str(exc),
+                    }
+                ]
             notes.append(f"Training-only tuning failed; original rule retained: {exc}")
     training_metrics = metrics(result, len(split.positive), len(split.benign))
     tuning_rejected = False
@@ -881,15 +917,24 @@ def replay_rule(
                 tuning_rejected = True
                 final_rule, tuned = rule_yaml, False
                 if attempts:
-                    attempts[-1]["outcome"] = "rejected_holdout"
+                    selected_idx = next(
+                        (
+                            i
+                            for i in range(len(attempts) - 1, -1, -1)
+                            if attempts[i]["outcome"] == "accepted"
+                        ),
+                        len(attempts) - 1,
+                    )
+                    attempts[selected_idx]["outcome"] = "rejected_holdout"
                 notes.append(
                     "Frozen candidate failed the untouched holdout; no retry or automatic rule replacement."
                 )
+                full_result = SigmaEvaluator.evaluate_rule(final_rule, events, baseline)
                 return ReplayResult(
                     status="holdout_failed",
                     replay_events=len(events),
-                    true_positives=held.true_positives,
-                    false_positives=held.false_positives,
+                    true_positives=full_result.true_positives,
+                    false_positives=full_result.false_positives,
                     final_rule=final_rule,
                     training_metrics=training_metrics,
                     holdout=holdout,

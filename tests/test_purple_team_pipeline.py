@@ -182,9 +182,7 @@ def test_the_stage_replays_by_log_source_and_marks_only_validated_files(tmp_path
     matched_rule = (out_dir / "file_event__kw2s11.yml").read_text()
     assert "x_hecate_replay_matched: true" in matched_rule
     assert "x_hecate_purple_team_validated" not in matched_rule
-    assert (
-        "x_hecate_replay_matched" not in (out_dir / "network_connection__dual_use.yml").read_text()
-    )
+    assert not (out_dir / "network_connection__dual_use.yml").exists()
     assert yaml.safe_load((out_dir / "file_event__kw2s11.yml").read_text())["detection"]
 
 

@@ -31,7 +31,6 @@ from typing import Annotated
 
 import typer
 from hecate_agent.core.atomic_write import atomic_write_text
-from hecate_agent.core.data_rules import person_label
 from hecate_agent.core.grounding import TechniqueFact, render_grounding_section
 from rich.console import Console
 from rich.panel import Panel
@@ -47,7 +46,7 @@ from hecate_runner.commands.bas import (
     bas_synthesize_cmd,
     bas_verify_cmd,
 )
-from hecate_runner.commands.behaviors import extract_command
+from hecate_runner.commands.behaviors import extract_command, input_label
 from hecate_runner.commands.composition import compile_command
 from hecate_runner.commands.daemon import _print_result, daemon_cmd
 from hecate_runner.commands.deploy import (
@@ -378,14 +377,29 @@ def draft(
             "local model only, no outside services.",
         ),
     ] = "",
+    provider: Annotated[
+        str | None,
+        typer.Option(
+            help="Override LLM provider (e.g. litellm, bedrock, ollama, openai; use anthropic/<model> via litellm)."
+        ),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option(help="Override LLM model (e.g. anthropic/claude-sonnet-5-5)."),
+    ] = None,
+    local: Annotated[
+        bool,
+        typer.Option("--local", help="Force local Ollama loopback with no cloud credentials."),
+    ] = False,
 ) -> None:
     """Draft a hunt from intelligence you supply, through the same cycle a feed item takes.
 
     The feeds and their cursors are not touched and triage is skipped, since
     you chose the item. Everything after intake is the scheduled cycle: source
     evidence, research, the hypothesis, technique and platform checks, the
-    claim and grounding audits, and Sigma drafting. The draft counts against
-    the daily draft and research quotas unless --force is given.
+    claim and grounding audits, and Sigma drafting. With --telemetry, behavior
+    extraction uses the model the input's label allows. The draft
+    counts against the daily draft and research quotas unless --force is given.
     """
     if text is not None and file is not None:
         console.print("[red]Give the intelligence as an argument or with --file, not both.[/red]")
@@ -393,6 +407,17 @@ def draft(
     settings = Settings()
     if telemetry is not None:
         settings.draft_telemetry = telemetry.absolute()
+    label = input_label(public_by, provider, model, local)
+    if local:
+        settings.draft_local = True
+        settings.hecate_llm_model = model
+        if telemetry is None:
+            settings.hecate_llm_provider = "ollama"
+    else:
+        if provider:
+            settings.hecate_llm_provider = provider
+        if model:
+            settings.hecate_llm_model = model
     if file is not None and settings.draft_telemetry:
         from hecate_runner.report_input import read_report
 
@@ -427,7 +452,7 @@ def draft(
         identifier=str(file) if file is not None else "manual",
         title=title.strip(),
         source_url=url.strip(),
-        data_label=person_label(public_by),
+        data_label=label,
     )
     result = build_orchestrator_for_item(settings, item, ignore_quota=force).run_once(
         dry_run=dry_run

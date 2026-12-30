@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -14,7 +16,13 @@ from hecate_agent.core.behavior_composition import Inventory, Observation, compo
 from hecate_agent.core.behavior_extraction import verified_events
 from pydantic import ValidationError
 
-from hecate_runner.commands.behaviors import analyze_reports, model_session, reports
+from hecate_runner.commands.behaviors import (
+    analyze_reports,
+    extraction_session,
+    input_label,
+    reports,
+    session_call_summary,
+)
 from hecate_runner.draft_quality import rule_problem
 from hecate_runner.pack_generation import review_archive, save_review
 
@@ -27,9 +35,18 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _read(path: Path, limit: int) -> dict[str, Any]:
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > limit:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ValueError("Expected regular, size-limited JSON input") from exc
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("Expected regular, size-limited JSON input")
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
         raise ValueError("Expected regular, size-limited JSON input")
-    obj = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
+    obj = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
     if not isinstance(obj, dict):
         raise ValueError("Expected a JSON object")
     return obj
@@ -154,15 +171,28 @@ def load_inventory(path: Path) -> Inventory:
 
 
 def draft_review(
-    text: str, inventory_path: Path, max_calls: int, max_tokens: int
+    text: str,
+    inventory_path: Path,
+    max_calls: int,
+    max_tokens: int,
+    *,
+    provider_name: str | None = None,
+    model: str | None = None,
+    local_only: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Use the same extraction and verification as a local single-report pack."""
+    """Use the same extraction and verification as a single-report pack."""
     inventory = load_inventory(inventory_path)
     if len(text.encode()) > 1048576:
         raise ValueError("Report exceeds the input limit")
     sha = "sha256:" + _hash(text)
     texts = {sha: text}
-    doc = analyze_reports(texts, 0, model_session(max_calls, max_tokens))
+    doc = analyze_reports(
+        texts,
+        0,
+        extraction_session(
+            max_calls, max_tokens, provider_name=provider_name, model=model, local_only=local_only
+        ),
+    )
     return compile_review(texts, doc, inventory), doc["sources"][sha]["usage"]
 
 
@@ -177,6 +207,20 @@ def compile_command(
     max_tokens: int = typer.Option(128000, min=1),
     lab: Annotated[
         bool, typer.Option(help="Replay generated controls in isolated Elastic.")
+    ] = False,
+    provider: Annotated[
+        str | None,
+        typer.Option(
+            help="Override LLM provider (e.g. litellm, bedrock, ollama, openai; use anthropic/<model> via litellm)."
+        ),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option(help="Override LLM model (e.g. anthropic/claude-sonnet-5-5)."),
+    ] = None,
+    local: Annotated[
+        bool,
+        typer.Option("--local", help="Force local Ollama loopback with no cloud credentials."),
     ] = False,
     public_by: Annotated[
         str,
@@ -195,9 +239,12 @@ def compile_command(
         inventory = load_inventory(telemetry)
         texts, duplicates = reports(source)
         calls = 0
+        session = None
         if behaviors is None:
-            with data_rules.job(data_rules.person_label(public_by)):
-                session = model_session(max_calls, max_tokens)
+            with data_rules.job(input_label(public_by, provider, model, local)):
+                session = extraction_session(
+                    max_calls, max_tokens, provider_name=provider, model=model, local_only=local
+                )
                 doc = analyze_reports(texts, duplicates, session)
             calls = session.calls
         else:
@@ -206,7 +253,14 @@ def compile_command(
         if lab and review["candidates"]:
             from hecate_runner.pack_lab import replay_composed
 
-            review["lab"] = replay_composed(review["candidates"])
+            try:
+                review["lab"] = replay_composed(review["candidates"])
+            except RuntimeError as exc:
+                typer.echo(
+                    "HOLD Local validation failed. Check Docker and the pinned Elastic image.",
+                    err=True,
+                )
+                raise typer.Exit(code=1) from exc
             typer.echo(
                 "Synthetic Elastic controls passed. Independent validation and release pending."
             )
@@ -218,9 +272,7 @@ def compile_command(
         )
         raise typer.Exit(code=1) from exc
     except RuntimeError as exc:
-        typer.echo(
-            "HOLD Local validation failed. Check Docker and the pinned Elastic image.", err=True
-        )
+        typer.echo(f"HOLD {exc}", err=True)
         raise typer.Exit(code=1) from exc
     except (OSError, UnicodeError, RecursionError) as exc:
         typer.echo("HOLD Check input format and file access", err=True)
@@ -230,7 +282,7 @@ def compile_command(
         raise typer.Exit(code=1) from exc
     counts = review["summary"]
     typer.echo(
-        f"{review['status']} | {counts['single_events']} single events | {counts['sequences']} sequences | {counts['composition_gaps']} gaps | {counts['exclusions']} exclusions | {calls} local calls"
+        f"{review['status']} | {counts['single_events']} single events | {counts['sequences']} sequences | {counts['composition_gaps']} gaps | {counts['exclusions']} exclusions | {session_call_summary(calls, session)}"
     )
     if not review["candidates"]:
         raise typer.Exit(code=2)
