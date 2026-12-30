@@ -19,5 +19,15 @@ Do not edit a hunt. Reject it, or use `rewrite-hunt` with a note: the new versio
 and the old one is kept as rejected.
 
 A hunt cannot be approved or deployed if its query changed after it was checked. If no EQL parser
-is installed, or the parser cannot read the query, it also needs a passed lab run. No command records
-one yet, so for now those hunts can be read and rejected but not approved.
+is installed, or the parser cannot read the query, it also needs a passed lab run:
+
+```bash
+hecate-runner lab-check            # every report hunt without a lab result
+hecate-runner lab-check H-0001
+```
+
+This runs the exact saved query on a throwaway Elasticsearch 8.17.4 container with no network, and
+removes it afterwards. It needs Docker and the image named in `docs/GENERATE_PACK.md`. It costs
+nothing and uses no model. A pass shows that Elastic accepts and runs the query. It does not show
+that the hunt finds the activity. A query that Elastic refuses is recorded as failed and cannot be
+approved. If the lab itself breaks, nothing is recorded.

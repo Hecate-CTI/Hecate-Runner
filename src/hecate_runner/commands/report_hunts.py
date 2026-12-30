@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import typer
 from hecate_agent.core import data_rules
@@ -15,7 +15,14 @@ from hecate_runner.commands.behaviors import input_label, reports
 from hecate_runner.config import Settings
 from hecate_runner.generated_queries import RECORD
 from hecate_runner.lifecycle import find_hunt_path, parse_hunt_frontmatter
-from hecate_runner.report_drafts import QUERY_FILE, earlier_runs, save_hunts
+from hecate_runner.report_drafts import (
+    QUERY_FILE,
+    awaiting_lab,
+    earlier_runs,
+    save_hunts,
+    save_lab_result,
+)
+from hecate_runner.report_lab import run_queries
 from hecate_runner.slack_bot import review_hunt
 from hecate_runner.workspace_paths import normalize_hunt_id, query_directory, read_artifact
 
@@ -129,3 +136,54 @@ def rewrite_hunt_command(
     if not done["ok"]:
         raise _stop(f"{ids[0]} was written, but {hunt_id} could not be closed: {done['error']}", 1)
     typer.echo(f"{ids[0]} replaces {hunt_id}, which is kept as rejected.")
+
+
+def lab_check_command(
+    hunt_ids: Annotated[
+        list[str] | None,
+        typer.Argument(
+            help="Hunts to run. Without any, every report hunt that has no lab result yet."
+        ),
+    ] = None,
+) -> None:
+    """Run the exact saved queries in a throwaway Elastic node with no network. Free, no model."""
+    workspace = Path(Settings().hecate_workspace)
+    queries: dict[str, str] = {}
+    skipped = 0
+    if hunt_ids:
+        for name in hunt_ids:
+            try:
+                hunt_id = normalize_hunt_id(name)
+                queries[hunt_id] = awaiting_lab(workspace, hunt_id)
+            except ValueError as exc:
+                raise _stop(f"{name} cannot be run: {exc}") from exc
+    else:
+        for path in sorted((workspace / "queries").glob(f"H-*/{RECORD}")):
+            try:
+                entry = json.loads(read_artifact(path, workspace))["queries"][QUERY_FILE]
+                if entry["lab"] is None:
+                    queries[path.parent.name] = awaiting_lab(workspace, path.parent.name)
+            except (OSError, ValueError, KeyError, TypeError):
+                skipped += 1
+    left_out = f" {_count(skipped, 'hunt')} not awaiting review left out." if skipped else ""
+    if not queries:
+        typer.echo("No hunt is waiting for a lab run." + left_out)
+        return
+    try:
+        results = run_queries(queries)
+    except (RuntimeError, ValueError) as exc:
+        raise _stop(f"Nothing was recorded, because the lab failed: {exc}", 1) from exc
+    failed = 0
+    for hunt_id, error in results.items():
+        try:
+            save_lab_result(workspace, hunt_id, queries[hunt_id], error)
+        except ValueError as exc:
+            error = f"not recorded, because {exc}"
+        failed += bool(error)
+        typer.echo(f"{hunt_id}: {error or 'runs'}")
+    typer.echo(
+        f"{len(results) - failed} of {_count(len(results), 'hunt')} "
+        f"ran in the lab. This shows that Elastic accepts them, not that they find the activity.{left_out}"
+    )
+    if failed:
+        raise typer.Exit(1)

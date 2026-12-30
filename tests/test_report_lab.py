@@ -1,0 +1,187 @@
+"""Lab runs of report hunts. Docker is replaced here; the last test uses the real lab if asked."""
+
+from __future__ import annotations
+
+import json
+import os
+from contextlib import nullcontext
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from hecate_runner import report_lab
+from hecate_runner.cli import app
+from hecate_runner.commands import report_hunts as command
+from hecate_runner.generated_queries import RECORD, generated_query_blockers
+from hecate_runner.report_drafts import save_hunts
+from hecate_runner.slack_bot import review_hunt
+
+
+@pytest.fixture
+def saved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Two saved hunts, as in production where no parser is installed."""
+    for name in ("hunts", "queries", "research"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setenv("HECATE_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    checks = {"parses": None, "parse_error": None, "unknown_fields": [], "quote_in_report": True}
+    hunts = [
+        {"title": name, "quote": "It ran.", "query": f'process where process.name : "{name}"'}
+        | checks
+        for name in ("one.exe", "two.exe")
+    ]
+    found = {
+        "hunts": hunts,
+        "rejected": [],
+        "not_covered": [],
+        "context": [],
+        "report_sha256": "0" * 64,
+        "prompt_sha256": "1" * 64,
+        "model": "made-up",
+    }
+    job = {"label": "public", "generated": "cloud", "models": {"made-up": "cloud"}, "cost_usd": 0}
+    save_hunts(tmp_path, found, job)
+    return tmp_path
+
+
+def lab(monkeypatch: pytest.MonkeyPatch, answer: Any) -> list[dict[str, str]]:
+    seen: list[dict[str, str]] = []
+
+    def fake(queries: dict[str, str]) -> dict[str, str]:
+        seen.append(dict(queries))
+        return answer(queries)
+
+    monkeypatch.setattr(command, "run_queries", fake)
+    return seen
+
+
+def check(*ids: str) -> Any:
+    return CliRunner().invoke(app, ["lab-check", *ids])
+
+
+def hunt_file(workspace: Path, hunt_id: str) -> str:
+    return next((workspace / "hunts").rglob(f"{hunt_id}.md")).read_text()
+
+
+def test_a_pass_unblocks_the_hunt_and_shows_in_the_draft(
+    saved: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert generated_query_blockers(saved, "H-0001")
+    seen = lab(monkeypatch, lambda queries: dict.fromkeys(queries, ""))
+    result = check()
+    assert result.exit_code == 0, result.output
+    assert set(seen[0]) == {"H-0001", "H-0002"}
+    assert seen[0]["H-0001"] == (saved / "queries/H-0001/hunt.eql").read_text()
+    assert generated_query_blockers(saved, "H-0001") == []
+    assert "runs it in the lab" in hunt_file(saved, "H-0001")
+    assert "needs a lab run" not in hunt_file(saved, "H-0001")
+    assert review_hunt(saved, "H-0001", approve=True, reviewer="ana")["ok"]
+    assert "No hunt is waiting" in check().output
+
+
+def test_a_refused_query_is_recorded_and_cannot_be_approved(
+    saved: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lab(monkeypatch, lambda queries: dict.fromkeys(queries, "Unknown function [x]"))
+    result = check("H-0001")
+    assert result.exit_code == 1
+    assert "Unknown function" in result.output
+    assert "did not pass its lab run" in " ".join(generated_query_blockers(saved, "H-0001"))
+    assert "failed its lab run" in hunt_file(saved, "H-0001")
+    assert not review_hunt(saved, "H-0001", approve=True, reviewer="ana")["ok"]
+
+
+def test_a_broken_lab_records_nothing(saved: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(queries: dict[str, str]) -> dict[str, str]:
+        raise RuntimeError("Docker start failed")
+
+    before = (saved / "queries/H-0001" / RECORD).read_bytes()
+    lab(monkeypatch, broken)
+    assert check("H-0001").exit_code == 1
+    assert (saved / "queries/H-0001" / RECORD).read_bytes() == before
+
+
+def test_a_query_that_changed_is_never_passed(saved: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    query = saved / "queries/H-0001/hunt.eql"
+    lab(monkeypatch, lambda queries: (query.write_text("any where true\n"), {"H-0001": ""})[1])
+    result = check("H-0001")  # changed while the lab ran
+    assert result.exit_code == 1
+    assert "not recorded" in result.output
+    assert generated_query_blockers(saved, "H-0001")
+    assert check("H-0001").exit_code == 2  # changed before it
+
+
+def test_only_hunts_awaiting_review_run(saved: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = lab(monkeypatch, lambda queries: dict.fromkeys(queries, ""))
+    assert review_hunt(saved, "H-0001", approve=False, reviewer="ana", reason="no")["ok"]
+    assert check("H-0001").exit_code == 2
+    assert check("H-9999").exit_code == 2
+    assert check().exit_code == 0
+    assert [set(queries) for queries in seen] == [{"H-0002"}]
+
+
+@pytest.mark.parametrize(
+    ("name", "kind"),
+    [
+        ("@timestamp", "date"),
+        ("destination.ip", "ip"),
+        ("destination.port", "long"),
+        ("http.response.status_code", "long"),
+        ("process.parent.pid", "long"),
+        ("file.code_signature.signed", "boolean"),
+        ("winlog.event_data.IpAddress", "keyword"),
+        ("process.name", "keyword"),
+    ],
+)
+def test_field_types_follow_the_common_schema(name: str, kind: str) -> None:
+    assert report_lab.field_type(name) == kind
+
+
+@pytest.mark.parametrize(
+    ("body", "status", "expected"),
+    [
+        ({"is_partial": False, "is_running": False, "timed_out": False}, 200, ""),
+        (
+            {"error": {"root_cause": [{"reason": "line 1:5: bad\nquery"}]}},
+            400,
+            "line 1:5: bad query",
+        ),
+        ({"is_partial": True, "is_running": False}, 200, None),
+        ({"error": {"reason": "busy"}}, 503, None),
+    ],
+)
+def test_only_a_refusal_counts_as_a_failed_query(
+    monkeypatch: pytest.MonkeyPatch, body: dict[str, Any], status: int, expected: str | None
+) -> None:
+    monkeypatch.setattr(report_lab, "_docker", lambda *a, **k: f"{json.dumps(body)}\n{status}")
+    if expected is None:
+        with pytest.raises(RuntimeError):
+            report_lab._search("lab", "any where true")
+    else:
+        assert report_lab._search("lab", "any where true") == expected
+
+
+def test_a_lab_that_cannot_load_its_event_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(report_lab, "_node", lambda: nullcontext("lab"))
+    monkeypatch.setattr(report_lab, "_create_index", lambda *a: None)
+    monkeypatch.setattr(report_lab, "_request", lambda *a: {"errors": True})
+    with pytest.raises(RuntimeError):
+        report_lab.run_queries({"H-0001": "any where true"})
+
+
+@pytest.mark.skipif(
+    not os.environ.get("HECATE_TEST_LAB"), reason="needs Docker; set HECATE_TEST_LAB=1"
+)
+def test_the_real_lab_tells_good_queries_from_bad_ones() -> None:
+    queries = {
+        "plain": 'file where event.type == "creation" and file.path : "/etc/cron.d/*"',
+        "runs": 'sequence by source.ip with maxspan=5m [any where event.action == "x"] with runs=10',
+        "range": 'network where not cidrMatch(destination.ip, "10.0.0.0/8") and destination.port >= 1000',
+        "syntax": "process where and or",
+        "field": 'any where acme.thing == "x"',
+        "type": 'any where destination.port : "x*"',
+    }
+    results = report_lab.run_queries(queries)
+    assert {name for name, error in results.items() if not error} == {"plain", "runs", "range"}
