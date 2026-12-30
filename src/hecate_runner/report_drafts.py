@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from hecate_agent.core.field_inventory import FieldInventory
 from hecate_agent.core.hunt_ids import hunt_id_lock, next_hunt_id
 from hecate_agent.core.report_hunts import record
 
@@ -45,7 +46,13 @@ def checks_line(entry: dict[str, Any]) -> str:
         checked = "parses"
     else:
         checked = "**not checked by a parser; it needs a lab run before approval**"
-    return f"Checks: {checked}; known Elastic fields only; quote found in the report."
+    if entry.get("inventory_status"):
+        field_scope = f"fields from {entry['inventory_status']} inventory" + (
+            " (draft)" if entry.get("inventory_draft") else ""
+        )
+    else:
+        field_scope = "known Elastic fields only"
+    return f"Checks: {checked}; {field_scope}; quote found in the report."
 
 
 def _hunt_text(
@@ -80,17 +87,26 @@ def _hunt_text(
     header = "\n".join(
         f"{key}: {json.dumps(value, ensure_ascii=False)}" for key, value in fields.items()
     )
+    inventory_line = ""
+    if found.get("inventory_status"):
+        inv_draft = " (draft)" if found.get("inventory_draft") else ""
+        inv_digest = found.get("inventory_source_sha256") or "none"
+        inventory_line = (
+            f"\n- Field inventory: {found['inventory_status']}{inv_draft} (digest: {inv_digest})"
+        )
     lines = [
         f"---\n{header}\n---",
         f"# {hunt_id}: DRAFT - {_line(title)}",
         "Written from a report by a model. Nothing has checked that it finds the activity, or that you have the data it needs.",
         "## Query",
         _fenced(hunt["query"]),
-        checks_line(hunt),
+        checks_line(
+            hunt | {k: found[k] for k in ("inventory_status", "inventory_draft") if k in found}
+        ),
         "## What it rests on",
         "\n".join(f"> {_line(line)}" for line in hunt["quote"].splitlines() if line.strip()),
         "## Source",
-        f"- Data: {describe(job)}\n- Report digest: {found['report_sha256']}",
+        f"- Data: {describe(job)}\n- Report digest: {found['report_sha256']}{inventory_line}",
     ]
     if summary:
         lines.append(f"Gaps and rejected hunts from the same report: `research/{summary}`")
@@ -118,10 +134,17 @@ def _summary_text(ids: list[str], found: dict[str, Any], job: dict[str, Any]) ->
         + ("" if hunt["parses"] else " (not checked by a parser)")
         for hunt_id, hunt in zip(ids, found["hunts"], strict=True)
     ]
+    inv_meta = ""
+    if found.get("inventory_status"):
+        inv_draft = " (draft)" if found.get("inventory_draft") else ""
+        inv_digest = found.get("inventory_source_sha256") or "none"
+        inv_meta = (
+            f"\n- Field inventory: {found['inventory_status']}{inv_draft} (digest: {inv_digest})"
+        )
     return "\n\n".join(
         [
             "# Hunts from one report",
-            f"- Data: {describe(job)}\n- Report digest: {found['report_sha256']}\n- Cost: ${job.get('cost_usd') or 0:.2f}",
+            f"- Data: {describe(job)}\n- Report digest: {found['report_sha256']}{inv_meta}\n- Cost: ${job.get('cost_usd') or 0:.2f}",
             "## Hunts to review",
             listing(kept),
             "## Not covered",
@@ -188,7 +211,12 @@ def earlier_runs(workspace: Path, report_sha256: str) -> list[Path]:
 
 
 def save_hunts(
-    workspace: Path, found: dict[str, Any], job: dict[str, Any], *, summarize: bool = True
+    workspace: Path,
+    found: dict[str, Any],
+    job: dict[str, Any],
+    *,
+    summarize: bool = True,
+    inventory: FieldInventory | None = None,
 ) -> tuple[list[str], str]:
     """Save every kept hunt. Returns the hunt IDs and the name of the report's summary."""
     now = datetime.now(UTC)
@@ -201,10 +229,23 @@ def save_hunts(
         query = hunt["query"] + "\n"
         kept = {
             key: found[key]
-            for key in ("report_sha256", "prompt_sha256", "model", "rewrites", "note")
+            for key in (
+                "report_sha256",
+                "prompt_sha256",
+                "model",
+                "rewrites",
+                "note",
+                "inventory_status",
+                "inventory_draft",
+                "inventory_source_sha256",
+            )
             if key in found
         }
-        entry = {"schema": SCHEMA, **kept, "queries": {QUERY_FILE: record(hunt, query)}}
+        entry = {
+            "schema": SCHEMA,
+            **kept,
+            "queries": {QUERY_FILE: record(hunt, query, inventory=inventory)},
+        }
         with hunt_id_lock(root):
             hunt_id = next_hunt_id(root)
             folder = workspace / "queries" / hunt_id

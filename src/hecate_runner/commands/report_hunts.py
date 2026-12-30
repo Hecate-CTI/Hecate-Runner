@@ -9,6 +9,7 @@ from typing import Annotated, Any
 
 import typer
 from hecate_agent.core import data_rules
+from hecate_agent.core.field_inventory import FieldInventory, load_field_inventory
 from hecate_agent.core.report_hunts import rewrite_hunt, write_hunts
 
 from hecate_runner.commands.behaviors import input_label, reports
@@ -27,7 +28,16 @@ from hecate_runner.slack_bot import review_hunt
 from hecate_runner.workspace_paths import normalize_hunt_id, query_directory, read_artifact
 
 _PUBLIC_BY = typer.Option(
-    "", "--public-by", metavar="NAME", help="Your name, to confirm that this input is public."
+    "",
+    "--public-by",
+    metavar="NAME",
+    help="Your name, to confirm that this input (and any note or inventory field names) is public.",
+)
+_INVENTORY = typer.Option(
+    None,
+    "--inventory",
+    metavar="PATH",
+    help="Optional hecate.field_inventory.v1 JSON. Only queryable field names are sent to the model.",
 )
 
 
@@ -66,6 +76,20 @@ def _report(path: Path) -> tuple[str, str]:
     return text, hashlib.sha256(text.encode()).hexdigest()
 
 
+def _load_inventory(path: Path | None) -> FieldInventory | None:
+    if path is None:
+        return None
+    if path.is_symlink() or not path.is_file():
+        raise _stop(f"Could not read the inventory: expected a regular file at {path}")
+    try:
+        inv = load_field_inventory(path)
+    except (OSError, ValueError) as exc:
+        raise _stop(f"Could not read the inventory: {exc}") from exc
+    if not inv.queryable_fields():
+        raise _stop("The inventory has no queryable fields")
+    return inv
+
+
 def _count(number: int, noun: str) -> str:
     return f"{number} {noun}" + ("" if number == 1 else "s")
 
@@ -73,21 +97,23 @@ def _count(number: int, noun: str) -> str:
 def report_hunts_command(
     report: Path,
     public_by: str = _PUBLIC_BY,
+    inventory: Path | None = _INVENTORY,
     again: bool = typer.Option(False, "--again", help="Run a report that was already run."),
 ) -> None:
     """Write Elastic hunts from one public report, each saved as a draft to review."""
     workspace = _ready(public_by)
     text, digest = _report(report)
+    loaded_inventory = _load_inventory(inventory)
     if (earlier := earlier_runs(workspace, digest)) and not again:
         raise _stop(
             f"This report was already run: research/{earlier[-1].name}. Add --again to pay for another run."
         )
     try:
         with data_rules.job(data_rules.PUBLIC) as job:
-            found = write_hunts(text, _provider())
+            found = write_hunts(text, _provider(), inventory=loaded_inventory)
     except Exception as exc:
         raise _stop(f"No hunts were written: {type(exc).__name__}: {exc}", 1) from exc
-    ids, summary = save_hunts(workspace, found, job.summary())
+    ids, summary = save_hunts(workspace, found, job.summary(), inventory=loaded_inventory)
     unchecked = sum(hunt["parses"] is None for hunt in found["hunts"])
     typer.echo(
         f"{_count(len(ids), 'hunt')} to review ({unchecked} not checked by a parser), "
@@ -101,10 +127,12 @@ def rewrite_hunt_command(
     report: Path,
     note: str = typer.Option(..., "--note", help="What to change. It is sent to the model."),
     public_by: str = _PUBLIC_BY,
+    inventory: Path | None = _INVENTORY,
 ) -> None:
     """Write a new version of one hunt from your note. The old one is kept and marked rejected."""
     workspace = _ready(public_by)
     text, digest = _report(report)
+    loaded_inventory = _load_inventory(inventory)
     try:
         hunt_id = normalize_hunt_id(hunt_id)
         folder = query_directory(workspace, hunt_id)
@@ -122,14 +150,18 @@ def rewrite_hunt_command(
         raise _stop(f"{hunt_id} is {status or 'missing'}, not awaiting review")
     try:
         with data_rules.job(data_rules.PUBLIC) as job:
-            found = rewrite_hunt(text, old, note, _provider())
+            found = rewrite_hunt(text, old, note, _provider(), inventory=loaded_inventory)
     except Exception as exc:
         raise _stop(f"Nothing was changed: {type(exc).__name__}: {exc}", 1) from exc
     if len(found["hunts"]) != 1:
         why = "; ".join(problem for hunt in found["rejected"] for problem in hunt["problems"])
         raise _stop(f"Nothing was changed. No single new version passed its checks: {why}", 1)
     ids, _ = save_hunts(
-        workspace, found | {"rewrites": hunt_id, "note": note}, job.summary(), summarize=False
+        workspace,
+        found | {"rewrites": hunt_id, "note": note},
+        job.summary(),
+        summarize=False,
+        inventory=loaded_inventory,
     )
     reason = f"Rewritten as {ids[0]}: {note}"
     done = review_hunt(workspace, hunt_id, approve=False, reviewer=public_by, reason=reason)
