@@ -22,6 +22,7 @@ from hecate_runner.pack_lab import IMAGE
 from hecate_runner.workspace_paths import query_directory, read_artifact, write_artifact
 
 QUERY_FILE = "hunt.eql"
+EVENTS_FILE = "test-events.json"
 
 
 def _line(value: Any) -> str:
@@ -38,10 +39,17 @@ def _fenced(text: str) -> str:
 def checks_line(entry: dict[str, Any]) -> str:
     """What has been checked, in the one line of a draft that a lab run replaces."""
     lab = entry.get("lab")
-    if lab == "passed":
+    run = entry.get("lab_run") or {}
+    if lab == "passed" and run.get("events") == "tested":
+        checked = "finds its test events in the lab"
+        if run["also_matches"]:
+            checked += f", but **also matches {_line('; '.join(run['also_matches']))}**"
+    elif lab == "passed":
         checked = "Elasticsearch runs it in the lab, where no event was meant to match"
+        if run.get("events"):
+            checked += f" ({_line(run['events'])})"
     elif lab:
-        checked = f"**failed its lab run: {_line(entry['lab_run']['error'])}**"
+        checked = f"**failed its lab run: {_line(run['error'])}**"
     elif entry["parses"]:
         checked = "parses"
     else:
@@ -167,6 +175,14 @@ def _saved(workspace: Path, hunt_id: str) -> tuple[dict[str, Any], str]:
     return dict(saved), query
 
 
+def saved_hunt(workspace: Path, hunt_id: str) -> tuple[dict[str, Any], dict[str, str]]:
+    """A hunt awaiting review: its record, and its title, quote and query."""
+    query = awaiting_lab(workspace, hunt_id)
+    saved, _ = _saved(workspace, hunt_id)
+    entry = saved["queries"][QUERY_FILE]
+    return saved, {"title": entry["title"], "quote": entry["quote"], "query": query.strip()}
+
+
 def awaiting_lab(workspace: Path, hunt_id: str) -> str:
     """The exact query to run. Raises ValueError with a reason if this hunt is not up for review."""
     try:
@@ -180,8 +196,20 @@ def awaiting_lab(workspace: Path, hunt_id: str) -> str:
     return query
 
 
-def save_lab_result(workspace: Path, hunt_id: str, query: str, error: str) -> None:
-    """Record a lab run of exactly this query, in its record and in the draft."""
+def save_lab_result(
+    workspace: Path,
+    hunt_id: str,
+    query: str,
+    error: str,
+    *,
+    events: str = "",
+    also_matches: tuple[str, ...] = (),
+    scenario: dict[str, Any] | None = None,
+) -> None:
+    """Record a lab run of exactly this query, in its record and in the draft.
+
+    ``events`` is "tested", or why no test events were run. The events are kept beside the query.
+    """
     root = workspace / "hunts"
     with hunt_id_lock(root):
         if awaiting_lab(workspace, hunt_id) != query:
@@ -194,6 +222,8 @@ def save_lab_result(workspace: Path, hunt_id: str, query: str, error: str) -> No
             "image": IMAGE,
             "date": f"{datetime.now(UTC):%Y-%m-%d}",
             "error": error,
+            "events": events,
+            "also_matches": list(also_matches),
         }
         path = find_hunt_path(workspace, hunt_id)
         assert path is not None
@@ -203,6 +233,12 @@ def save_lab_result(workspace: Path, hunt_id: str, query: str, error: str) -> No
             json.dumps(saved, indent=2, ensure_ascii=False) + "\n",
             workspace,
         )
+        if scenario:
+            write_artifact(
+                query_directory(workspace, hunt_id) / EVENTS_FILE,
+                json.dumps(scenario, indent=2, ensure_ascii=False) + "\n",
+                workspace,
+            )
         write_artifact(path, text, workspace)
 
 

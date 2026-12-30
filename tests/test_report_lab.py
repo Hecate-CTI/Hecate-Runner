@@ -200,14 +200,13 @@ def scenario(match: str, near: str, other: str) -> dict[str, Any]:
     }
 
 
-def test_the_verdict_names_what_was_missed_and_what_wrongly_matched() -> None:
+def test_the_result_names_what_was_missed_and_what_wrongly_matched() -> None:
     hits = {"match": 0, "near miss 1": 2, "lookalike": 0}
     names = {"near miss 1": "not a document", "lookalike": "autosave"}
-    assert report_lab.verdict(hits, names) == [
-        "missed the activity",
-        "also matches near miss 1: not a document",
-    ]
-    assert report_lab.verdict({"match": 1, "near miss 1": 0, "lookalike": 0}, names) == []
+    result = report_lab.judge(hits, names)
+    assert (result.missed, result.also_matches) == (True, ("near miss 1: not a document",))
+    clean = report_lab.judge({"match": 1, "near miss 1": 0, "lookalike": 0}, names)
+    assert clean == report_lab.LabResult()
 
 
 @pytest.mark.skipif(
@@ -219,13 +218,14 @@ def test_the_real_lab_finds_the_activity_and_keeps_scenarios_apart() -> None:
         'sequence by host.id with maxspan=1m [process where process.name == "bad.exe"] '
         '[process where process.name == "good.exe"]'
     )
-    cases = {
-        "right": (query, scenario("bad.exe", "good.exe", "other.exe")),
-        "blind": (query, scenario("good.exe", "bad.exe", "other.exe")),
+    with report_lab.lab() as running:
+        right = running.test(query, scenario("bad.exe", "good.exe", "other.exe"))
+        blind = running.test(query, scenario("good.exe", "bad.exe", "other.exe"))
         # Its two halves exist only in different scenarios, so nothing may match.
-        "apart": (pair, scenario("bad.exe", "good.exe", "other.exe")),
-    }
-    found = report_lab.run_scenarios(cases)
-    assert found["right"] == []
-    assert found["blind"] == ["missed the activity", "also matches near miss 1: near"]
-    assert found["apart"] == ["missed the activity"]
+        apart = running.test(pair, scenario("bad.exe", "good.exe", "other.exe"))
+        address = 'network where source.ip in ("10.0.0.1")'
+        refused = running.test(address, scenario("bad.exe", "good.exe", "other.exe"))
+    assert right == report_lab.LabResult()
+    assert (blind.missed, blind.also_matches) == (True, ("near miss 1: near",))
+    assert (apart.missed, apart.also_matches) == (True, ())
+    assert "must be [ip]" in refused.error

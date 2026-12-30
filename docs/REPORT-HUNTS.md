@@ -37,3 +37,24 @@ removes it afterwards. It needs Docker and the image named in `docs/GENERATE_PAC
 nothing and uses no model. A pass shows that Elastic accepts and runs the query. It does not show
 that the hunt finds the activity. A query that Elastic refuses is recorded as failed and cannot be
 approved. If the lab itself breaks, nothing is recorded.
+
+## Test hunts on made-up events
+
+```bash
+hecate-runner test-hunts report.txt --public-by NAME            # every hunt from this report awaiting review
+hecate-runner test-hunts report.txt H-0001 --public-by NAME
+```
+
+This uses a paid model call for each eight hunts, plus one if any hunt needs a repair. The model
+writes test events from the report without seeing the queries: the real activity, two near misses
+and a harmless lookalike. The lab starts first, so nothing is paid for if it cannot start.
+
+| Result | What happens |
+|---|---|
+| Finds its events | It can be approved. The draft says so. |
+| Also matches a near miss or the lookalike | It can be approved. The draft names each wrong match. |
+| Refused by Elastic, or misses its events | It goes back to the model once. A version that passes gets its own ID and the old one is kept as rejected. If it still fails, it is blocked. |
+| No usable test events | It is only run, and the draft says why. |
+
+The events are kept in `queries/H-XXXX/test-events.json`. The same model writes the hunts and the
+events, so it can be wrong the same way twice. A pass does not replace a run on real data.

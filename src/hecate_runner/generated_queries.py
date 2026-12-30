@@ -35,8 +35,6 @@ def _problem(entry: Any, text: str) -> str:
         return "has no Sigma rule and no record of its checks"
     if entry.get("sha256") != hashlib.sha256(text.encode()).hexdigest():
         return "changed after it was checked"
-    if entry.get("parses") is False:
-        return "does not parse"
     unknown = entry.get("unknown_fields")
     if not isinstance(unknown, list):
         return "has no record of its fields being checked"
@@ -47,6 +45,9 @@ def _problem(entry: Any, text: str) -> str:
     lab = entry.get("lab")
     if lab not in (None, "passed"):
         return "did not pass its lab run"
+    # Elasticsearch decides. The parser refuses some queries that it runs, and passes some it refuses.
+    if entry.get("parses") is False and lab != "passed":
+        return "does not parse"
     if entry.get("parses") is not True and lab != "passed":
         return "could not be checked by the parser and needs a lab run"
     return ""
