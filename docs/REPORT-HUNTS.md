@@ -29,7 +29,11 @@ is installed, or the parser cannot read the query, it also needs a passed lab ru
 ```bash
 hecate-runner lab-check            # every report hunt without a lab result
 hecate-runner lab-check H-0001
+hecate-runner lab-check --inventory inventory.json
 ```
+
+Pass `--inventory` to map the exact queryable fields and types from a `hecate.field_inventory.v1`
+file (for example, `winlog.event_id` or `o365.audit.*`) instead of Hecate's built-in ECS list.
 
 This runs the exact saved query on a throwaway Elasticsearch 8.17.4 container with no network, and
 removes it afterwards. It needs Docker and the image named in `docs/GENERATE_PACK.md`. It costs
