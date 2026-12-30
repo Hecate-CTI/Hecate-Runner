@@ -20,7 +20,7 @@ from hecate_runner.commands.report_hunts import (
     _stop,
 )
 from hecate_runner.generated_queries import RECORD
-from hecate_runner.report_drafts import save_hunts, save_lab_result, saved_hunt
+from hecate_runner.report_drafts import format_cost, save_hunts, save_lab_result, saved_hunt
 from hecate_runner.report_lab import Lab, LabResult, lab
 from hecate_runner.slack_bot import review_hunt
 from hecate_runner.workspace_paths import normalize_hunt_id
@@ -183,7 +183,7 @@ def test_hunts_command(
     untested = sum(bool(scenario["problems"]) for scenario in scenarios.values())
     typer.echo(
         f"{_count(len(ids), 'hunt')} tested, {failed} failed, {untested} without test events, "
-        f"${job.summary()['cost_usd']:.2f}. The events are made up, so also try each hunt on real data."
+        f"{format_cost(job.summary()['cost_usd'])}. The events are made up, so also try each hunt on real data."
     )
     if failed:
         raise typer.Exit(1)

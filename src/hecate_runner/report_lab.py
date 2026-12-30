@@ -7,12 +7,14 @@ every field Hecate knows. ``test`` also shows whether it finds the test events w
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hecate_agent.core.field_inventory import FieldEntry, FieldInventory
 from hecate_agent.core.report_hunts import elastic_fields
 
 from hecate_runner.pack_lab import _create_index, _docker, _node, _request
@@ -21,9 +23,15 @@ INDEX = "report-hunts"
 SCENARIO = "lab.scenario"
 START = datetime(2026, 1, 1, tzinfo=UTC)
 _BOOLEAN = {"file.code_signature.signed", "container.security_context.privileged"}
+_INT_TYPES = frozenset({"long", "integer", "short", "byte", "unsigned_long"})
+_FLOAT_TYPES = frozenset({"float", "double", "half_float", "scaled_float"})
+_TEXT_TYPES = frozenset({"keyword", "constant_keyword", "wildcard", "text", "match_only_text"})
+_DATE_TYPES = frozenset({"date", "date_nanos"})
+_ALIAS_TARGET_RE = re.compile(r"(?:^|;\s*)alias for ([^\s;]+)")
 _NEUTRAL: dict[str, Any] = {
     "ip": "10.0.0.1",
     "long": 0,
+    "double": 0.0,
     "boolean": False,
     "date": "2026-01-01T00:00:00Z",
     "keyword": "hecate-lab",
@@ -43,6 +51,70 @@ def field_type(name: str) -> str:
     if name.endswith((".port", ".pid", ".status_code")):
         return "long"
     return "keyword"
+
+
+def _es_field_spec(entry: FieldEntry) -> tuple[dict[str, Any], Any]:
+    """Return ``(elastic_mapping_definition, neutral_event_value)`` for one field entry."""
+    ftype = entry.type
+    if ftype in _DATE_TYPES:
+        return {"type": ftype}, _NEUTRAL["date"]
+    if ftype == "ip":
+        return {"type": "ip"}, _NEUTRAL["ip"]
+    if ftype == "boolean":
+        return {"type": "boolean"}, _NEUTRAL["boolean"]
+    if ftype in _INT_TYPES:
+        return {"type": ftype}, _NEUTRAL["long"]
+    if ftype == "scaled_float":
+        return {"type": "scaled_float", "scaling_factor": 100}, _NEUTRAL["double"]
+    if ftype in _FLOAT_TYPES:
+        return {"type": ftype}, _NEUTRAL["double"]
+    if ftype == "constant_keyword":
+        return {"type": "constant_keyword", "value": "hecate-lab"}, _NEUTRAL["keyword"]
+    if ftype in _TEXT_TYPES:
+        return {"type": ftype}, _NEUTRAL["keyword"]
+    return {"type": "keyword"}, _NEUTRAL["keyword"]
+
+
+def _inventory_mapping_and_event(
+    inventory: FieldInventory,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build Elasticsearch ``properties`` and one neutral document from queryable fields."""
+    queryable = sorted(inventory.queryable_fields())
+    properties: dict[str, Any] = {}
+    event: dict[str, Any] = {}
+    multi_fields: list[tuple[str, FieldEntry]] = []
+    aliases: list[tuple[str, FieldEntry]] = []
+
+    for name in queryable:
+        entry = inventory.fields[name]
+        if entry.multi_field_of is not None:
+            multi_fields.append((name, entry))
+            continue
+        if entry.type == "alias":
+            aliases.append((name, entry))
+            continue
+        spec, neutral = _es_field_spec(entry)
+        properties[name] = spec
+        event[name] = neutral
+
+    for name, entry in multi_fields:
+        parent = entry.multi_field_of
+        if parent is None or parent not in properties:
+            continue
+        prefix = f"{parent}."
+        sub = name.removeprefix(prefix) if name.startswith(prefix) else name.rsplit(".", 1)[-1]
+        spec, _ = _es_field_spec(entry)
+        properties[parent].setdefault("fields", {})[sub] = spec
+
+    for name, entry in aliases:
+        match = _ALIAS_TARGET_RE.search(entry.notes)
+        if not match:
+            continue
+        target = match.group(1)
+        if target in properties:
+            properties[name] = {"type": "alias", "path": target}
+
+    return properties, event
 
 
 def _search(cid: str, query: str, scenario: str = "") -> tuple[str, int]:
@@ -163,7 +235,17 @@ def lab() -> Iterator[Lab]:
         yield Lab(cid)
 
 
-def run_queries(queries: dict[str, str]) -> dict[str, str]:
+def run_queries(
+    queries: dict[str, str], *, inventory: FieldInventory | None = None
+) -> dict[str, str]:
     """Why Elasticsearch refused each query, or an empty string for each that ran."""
+    if inventory is not None:
+        if not inventory.queryable_fields():
+            raise ValueError("Field inventory has no queryable fields")
+        properties, event = _inventory_mapping_and_event(inventory)
+        with _node() as cid:
+            _create_index(cid, INDEX, properties | {SCENARIO: {"type": "keyword"}})
+            _load(cid, {"neutral": event})
+            return {name: _search(cid, query)[0] for name, query in queries.items()}
     with lab() as running:
         return {name: running.run(query).error for name, query in queries.items()}

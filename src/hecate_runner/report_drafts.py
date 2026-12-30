@@ -25,6 +25,12 @@ QUERY_FILE = "hunt.eql"
 EVENTS_FILE = "test-events.json"
 
 
+def format_cost(cost_usd: float | None) -> str:
+    """Format model cost so sub-cent Haiku runs do not display as $0.00."""
+    amount = float(cost_usd or 0.0)
+    return f"${amount:.4f}" if 0 < amount < 0.01 else f"${amount:.2f}"
+
+
 def _line(value: Any) -> str:
     """Text that came from a report or a model, as one harmless line."""
     text = html.escape(" ".join(str(value).split()), quote=False)
@@ -152,7 +158,7 @@ def _summary_text(ids: list[str], found: dict[str, Any], job: dict[str, Any]) ->
     return "\n\n".join(
         [
             "# Hunts from one report",
-            f"- Data: {describe(job)}\n- Report digest: {found['report_sha256']}{inv_meta}\n- Cost: ${job.get('cost_usd') or 0:.2f}",
+            f"- Data: {describe(job)}\n- Report digest: {found['report_sha256']}{inv_meta}\n- Cost: {format_cost(job.get('cost_usd'))}",
             "## Hunts to review",
             listing(kept),
             "## Not covered",
@@ -205,6 +211,7 @@ def save_lab_result(
     events: str = "",
     also_matches: tuple[str, ...] = (),
     scenario: dict[str, Any] | None = None,
+    inventory: FieldInventory | None = None,
 ) -> None:
     """Record a lab run of exactly this query, in its record and in the draft.
 
@@ -218,13 +225,17 @@ def save_lab_result(
         entry = saved["queries"][QUERY_FILE]
         old_line = checks_line(entry)
         entry["lab"] = "failed" if error else "passed"
-        entry["lab_run"] = {
+        lab_run: dict[str, Any] = {
             "image": IMAGE,
             "date": f"{datetime.now(UTC):%Y-%m-%d}",
             "error": error,
             "events": events,
             "also_matches": list(also_matches),
         }
+        if inventory is not None:
+            lab_run["inventory_status"] = inventory.status
+            lab_run["inventory_source_sha256"] = inventory.source_sha256
+        entry["lab_run"] = lab_run
         path = find_hunt_path(workspace, hunt_id)
         assert path is not None
         text = read_artifact(path, workspace).replace(old_line, checks_line(entry), 1)
