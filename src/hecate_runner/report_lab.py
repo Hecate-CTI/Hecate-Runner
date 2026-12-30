@@ -108,6 +108,19 @@ def judge(hits: dict[str, int], names: dict[str, str]) -> LabResult:
     return LabResult(missed=not hits["match"], also_matches=wrong)
 
 
+def rows(tag: str, events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """One scenario's events as documents, with a repeated event written out each time."""
+    found = {}
+    for n, event in enumerate(events):
+        for again in range(event.get("repeat", 1)):
+            after = event["after_seconds"] + again * event.get("every_seconds", 1)
+            found[f"{tag}/{n}/{again}"] = event["fields"] | {
+                "@timestamp": (START + timedelta(seconds=after)).isoformat(),
+                SCENARIO: tag,
+            }
+    return found
+
+
 class Lab:
     """A running lab. Every query sees only the events of its own scenario."""
 
@@ -136,19 +149,7 @@ class Lab:
         hits = {}
         for group, events in groups.items():
             tag = f"{self._runs}/{group}"
-            _load(
-                self._cid,
-                {
-                    f"{tag}/{n}": event["fields"]
-                    | {
-                        "@timestamp": (
-                            START + timedelta(seconds=event["after_seconds"])
-                        ).isoformat(),
-                        SCENARIO: tag,
-                    }
-                    for n, event in enumerate(events)
-                },
-            )
+            _load(self._cid, rows(tag, events))
             error, hits[group] = _search(self._cid, query, tag)
             if error:
                 return LabResult(error=error)

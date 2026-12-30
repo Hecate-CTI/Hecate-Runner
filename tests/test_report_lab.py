@@ -200,6 +200,15 @@ def scenario(match: str, near: str, other: str) -> dict[str, Any]:
     }
 
 
+def test_repeated_events_are_written_out_at_their_own_times() -> None:
+    often = {"after_seconds": 10, "fields": {"host.id": "a"}, "repeat": 3, "every_seconds": 0.5}
+    rows = report_lab.rows("1/match", [often, {"after_seconds": 0, "fields": {"host.id": "b"}}])
+    assert len(rows) == 4
+    times = [row["@timestamp"][17:21] for row in rows.values() if row["host.id"] == "a"]
+    assert times == ["10+0", "10.5", "11+0"]
+    assert {row[report_lab.SCENARIO] for row in rows.values()} == {"1/match"}
+
+
 def test_the_result_names_what_was_missed_and_what_wrongly_matched() -> None:
     hits = {"match": 0, "near miss 1": 2, "lookalike": 0}
     names = {"near miss 1": "not a document", "lookalike": "autosave"}
@@ -223,9 +232,17 @@ def test_the_real_lab_finds_the_activity_and_keeps_scenarios_apart() -> None:
         blind = running.test(query, scenario("good.exe", "bad.exe", "other.exe"))
         # Its two halves exist only in different scenarios, so nothing may match.
         apart = running.test(pair, scenario("bad.exe", "good.exe", "other.exe"))
+        counted = (
+            "sequence by host.id with maxspan=5s "
+            + '[process where process.name == "bad.exe"] with runs=100'
+        )
+        burst = scenario("bad.exe", "good.exe", "other.exe")
+        burst["match"][0] |= {"repeat": 300, "every_seconds": 0.01}
+        many = running.test(counted, burst)
         address = 'network where source.ip in ("10.0.0.1")'
         refused = running.test(address, scenario("bad.exe", "good.exe", "other.exe"))
     assert right == report_lab.LabResult()
     assert (blind.missed, blind.also_matches) == (True, ("near miss 1: near",))
     assert (apart.missed, apart.also_matches) == (True, ())
+    assert many == report_lab.LabResult()
     assert "must be [ip]" in refused.error
