@@ -1,0 +1,163 @@
+"""Save hunts written straight from a public report, one hunt file per query, for a person to review."""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from hecate_agent.core.hunt_ids import hunt_id_lock, next_hunt_id
+from hecate_agent.core.report_hunts import record
+
+from hecate_runner.data_labels import describe
+from hecate_runner.generated_queries import RECORD, SCHEMA
+from hecate_runner.hunt_writer import draft_hunt_path
+from hecate_runner.workspace_paths import write_artifact
+
+QUERY_FILE = "hunt.eql"
+
+
+def _line(value: Any) -> str:
+    """Text that came from a report or a model, as one harmless line."""
+    text = html.escape(" ".join(str(value).split()), quote=False)
+    return re.sub(r"([\\`*_\[\]|])", r"\\\1", text)
+
+
+def _fenced(text: str) -> str:
+    fence = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", text)), default=0))
+    return f"{fence}\n{text}\n{fence}"
+
+
+def _hunt_text(
+    hunt_id: str, hunt: dict[str, Any], found: dict[str, Any], job: dict[str, Any], summary: str
+) -> str:
+    title = " ".join(hunt["title"].split()) or "Untitled hunt"
+    checked = (
+        "parses"
+        if hunt["parses"]
+        else "**not checked by a parser; it needs a lab run before approval**"
+    )
+    fields = {
+        "hunt_id": hunt_id,
+        "title": f"DRAFT - {title}",
+        "status": "planning",
+        "data_label": job["label"],
+        "generated_with": job["generated"],
+        "generation_models": list(job["models"]),
+        "source_claims_reviewed": False,
+        "readiness": "unvalidated",
+        "date": f"{datetime.now(UTC):%Y-%m-%d}",
+        "hunter": "hecate-runner report-hunts (draft)",
+        "platform": [],
+        "tactics": [],
+        "techniques": [],
+        "data_sources": [],
+        "related_hunts": [],
+        "findings_count": 0,
+        "true_positives": 0,
+        "false_positives": 0,
+        "customer_deliverables": [],
+        "tags": ["draft", "auto-generated", "requires-human-review"],
+    }
+    if "rewrites" in found:
+        fields["rewrites"] = found["rewrites"]
+    # JSON is valid YAML and keeps a title from adding fields of its own.
+    header = "\n".join(
+        f"{key}: {json.dumps(value, ensure_ascii=False)}" for key, value in fields.items()
+    )
+    lines = [
+        f"---\n{header}\n---",
+        f"# {hunt_id}: DRAFT - {_line(title)}",
+        "Written from a report by a model. It has not run anywhere, and nothing has checked that you have the data it needs.",
+        "## Query",
+        _fenced(hunt["query"]),
+        f"Checks: {checked}; known Elastic fields only; quote found in the report.",
+        "## What it rests on",
+        "\n".join(f"> {_line(line)}" for line in hunt["quote"].splitlines() if line.strip()),
+        "## Source",
+        f"- Data: {describe(job)}\n- Report digest: {found['report_sha256']}",
+    ]
+    if summary:
+        lines.append(f"Gaps and rejected hunts from the same report: `research/{summary}`")
+    if "note" in found:
+        lines.append(f"Rewritten from {found['rewrites']} after this note: {_line(found['note'])}")
+    return "\n\n".join(lines) + "\n"
+
+
+def _summary_text(ids: list[str], found: dict[str, Any], job: dict[str, Any]) -> str:
+    def listing(entries: list[str]) -> str:
+        return "\n".join(f"- {entry}" for entry in entries) or "None."
+
+    def gap(entry: Any) -> str:
+        if not isinstance(entry, dict):
+            return _line(entry)
+        reason = _line(entry.get("reason") or "no reason given")
+        return f"{_line(entry.get('behaviour') or 'unnamed')}: {reason}"
+
+    rejected = [
+        f"{_line(hunt['title'])}: {_line('; '.join(hunt['problems']))}\n\n{_fenced(hunt['query'])}\n"
+        for hunt in found["rejected"]
+    ]
+    kept = [
+        f"{hunt_id}: {_line(hunt['title'])}"
+        + ("" if hunt["parses"] else " (not checked by a parser)")
+        for hunt_id, hunt in zip(ids, found["hunts"], strict=True)
+    ]
+    return "\n\n".join(
+        [
+            "# Hunts from one report",
+            f"- Data: {describe(job)}\n- Report digest: {found['report_sha256']}\n- Cost: ${job.get('cost_usd') or 0:.2f}",
+            "## Hunts to review",
+            listing(kept),
+            "## Not covered",
+            listing([gap(entry) for entry in found["not_covered"]]),
+            "## Rejected",
+            listing(rejected),
+            "## Context, not hunted",
+            listing([_line(entry) for entry in found["context"]]),
+        ]
+    ) + "\n"  # fmt: skip
+
+
+def earlier_runs(workspace: Path, report_sha256: str) -> list[Path]:
+    return sorted((workspace / "research").glob(f"report-{report_sha256[:12]}*.md"))
+
+
+def save_hunts(
+    workspace: Path, found: dict[str, Any], job: dict[str, Any], *, summarize: bool = True
+) -> tuple[list[str], str]:
+    """Save every kept hunt. Returns the hunt IDs and the name of the report's summary."""
+    now = datetime.now(UTC)
+    earlier = len(earlier_runs(workspace, found["report_sha256"]))
+    suffix = f"-{earlier + 1}" if earlier else ""
+    summary = f"report-{found['report_sha256'][:12]}{suffix}.md" if summarize else ""
+    root = workspace / "hunts"
+    ids = []
+    for hunt in found["hunts"]:
+        query = hunt["query"] + "\n"
+        kept = {
+            key: found[key]
+            for key in ("report_sha256", "prompt_sha256", "model", "rewrites", "note")
+            if key in found
+        }
+        entry = {"schema": SCHEMA, **kept, "queries": {QUERY_FILE: record(hunt, query)}}
+        with hunt_id_lock(root):
+            hunt_id = next_hunt_id(root)
+            folder = workspace / "queries" / hunt_id
+            folder.mkdir(parents=True)
+            path = draft_hunt_path(root, hunt_id, now)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # The record goes first: a query without one is blocked, never the other way round.
+            write_artifact(
+                folder / RECORD, json.dumps(entry, indent=2, ensure_ascii=False) + "\n", workspace
+            )
+            write_artifact(folder / QUERY_FILE, query, workspace)
+            write_artifact(path, _hunt_text(hunt_id, hunt, found, job, summary), workspace)
+        ids.append(hunt_id)
+    if summary:
+        (workspace / "research").mkdir(exist_ok=True)
+        write_artifact(workspace / "research" / summary, _summary_text(ids, found, job), workspace)
+    return ids, summary
