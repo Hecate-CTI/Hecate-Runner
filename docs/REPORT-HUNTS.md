@@ -81,6 +81,11 @@ Select one or more active, analyst-approved report hunts. Every query must still
 checked digest and have a passed lab run. The command checks the whole selection before creating
 a new local JSON file. It refuses to overwrite a file.
 
+`reports` says what the pack does not cover, for each run of a report behind its hunts: the
+behaviours no hunt covers (`not_covered`), the hunts from that run that are not in the pack and
+their status (`hunts_not_in_pack`), and the full `summary`. If `research/report-DIGEST.md` is
+missing or damaged, no pack is written.
+
 Each entry includes the exact EQL, evidence quote, report digest, approval details, generation
 metadata, lab result and warnings. A lab run without test events has a warning and null
 `test_events`. A run marked tested requires the saved events. Review any near misses and benign
