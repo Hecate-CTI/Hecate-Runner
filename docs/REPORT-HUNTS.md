@@ -8,12 +8,13 @@ hecate-runner report-hunts report.txt --public-by NAME --inventory inventory.jso
 hecate-runner rewrite-hunt H-0001 report.txt --public-by NAME --note "Name the parent process."
 ```
 
-`--public-by` is your confirmation that the report, any note, and any inventory's queryable field
-names may go to a cloud model. Without it nothing is sent. `HECATE_RUN_COST_CAP_USD` limits the
-cost of each run. When `--inventory` is given (`hecate.field_inventory.v1`), only its queryable
-fields are sent and accepted; metadata (`source`, `indices`, `notes`) and non-searchable fields
-are withheld, and the inventory status/draft/digest are recorded in `generated.json`, the draft,
-and the summary.
+`--public-by` is your confirmation that the report, and any note, may go to a cloud model.
+Without it nothing is sent. `HECATE_RUN_COST_CAP_USD` limits the cost of each run.
+
+`--inventory` names the fields your data has (`hecate.field_inventory.v1`). It describes your
+systems, so it stays on this machine: the model always gets the public Elastic field list. Hecate
+then compares each hunt with the inventory and lists any hunt that needs a missing field as a gap.
+The inventory's status, draft flag and digest are recorded with each hunt.
 
 Each hunt is saved as its own draft, `hunts/YYYY/Qn/H-XXXX.md`, with its query in
 `queries/H-XXXX/hunt.eql` and its checks in `generated.json` beside it. Start with
