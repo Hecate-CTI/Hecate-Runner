@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from hecate_runner.pack_lab import _create_index, _docker, _node, _request
 
 INDEX = "report-hunts"
 SCENARIO = "lab.scenario"
+RETRY_AFTER = 2
 START = datetime(2026, 1, 1, tzinfo=UTC)
 _BOOLEAN = {"file.code_signature.signed", "container.security_context.privileged"}
 _INT_TYPES = frozenset({"long", "integer", "short", "byte", "unsigned_long"})
@@ -117,8 +119,11 @@ def _inventory_mapping_and_event(
     return properties, event
 
 
-def _search(cid: str, query: str, scenario: str = "") -> tuple[str, int]:
-    """Why Elasticsearch refused the query, if it did, and how many times the query matched."""
+def _search(cid: str, query: str, scenario: str = "", tries: int = 2) -> tuple[str, int]:
+    """Why Elasticsearch refused the query, if it did, and how many times the query matched.
+
+    A query that did not finish is tried once more, so one hiccup does not discard a paid run.
+    """
     body: dict[str, Any] = {"query": query, "size": 10}
     if scenario:  # applied before the query, so a sequence cannot join two scenarios
         body["filter"] = {"term": {SCENARIO: scenario}}
@@ -144,7 +149,11 @@ def _search(cid: str, query: str, scenario: str = "") -> tuple[str, int]:
         or answer.get("timed_out")
         or answer.get("shard_failures")
     ):
-        raise RuntimeError(f"The lab did not finish a query (HTTP {status})")
+        if tries > 1:
+            time.sleep(RETRY_AFTER)
+            return _search(cid, query, scenario, tries - 1)
+        reason = " ".join(str(answer.get("error") or "no reason given").split())[:300]
+        raise RuntimeError(f"The lab did not finish a query (HTTP {status}): {reason}")
     hits = answer.get("hits") or {}
     return "", len(hits.get("events") or hits.get("sequences") or [])
 

@@ -156,11 +156,26 @@ def test_only_a_refusal_counts_as_a_failed_query(
     monkeypatch: pytest.MonkeyPatch, body: dict[str, Any], status: int, expected: str | None
 ) -> None:
     monkeypatch.setattr(report_lab, "_docker", lambda *a, **k: f"{json.dumps(body)}\n{status}")
+    monkeypatch.setattr(report_lab, "RETRY_AFTER", 0)
     if expected is None:
         with pytest.raises(RuntimeError):
             report_lab._search("lab", "any where true")
     else:
         assert report_lab._search("lab", "any where true") == (expected, 0)
+
+
+def test_one_hiccup_is_tried_again_and_two_are_an_error_that_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fine = json.dumps({"is_partial": False, "is_running": False, "timed_out": False}) + "\n200"
+    broken = json.dumps({"error": {"reason": "too busy"}}) + "\n500"
+    replies = [broken, fine, broken, broken]
+    monkeypatch.setattr(report_lab, "_docker", lambda *a, **k: replies.pop(0))
+    monkeypatch.setattr(report_lab, "RETRY_AFTER", 0)
+    assert report_lab._search("lab", "any where true") == ("", 0)
+    with pytest.raises(RuntimeError, match="too busy"):
+        report_lab._search("lab", "any where true")
+    assert replies == []
 
 
 def test_a_lab_that_cannot_load_its_event_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
