@@ -1,15 +1,27 @@
 # Write Elastic hunts straight from a public report
 
-Off by default. Set `HECATE_RUNNER_REPORT_HUNTS_ENABLED=true` to try it.
+Use this opt-in workflow when an analyst can confirm the report and any
+reviewer notes are public. For private input use [local extraction](BEHAVIOR-EXTRACTION.md).
+For a credential-free exercise use the [offline tutorial](first-hunt/README.md).
+
+## Prepare a public report
+
+1. Follow [onboarding](ONBOARDING.md) and select a private workspace. Keep
+   credentials out of source control. See [provider settings](../.env.example).
+2. Configure the source extraction model, provider credentials and a suitable
+   `HECATE_RUN_COST_CAP_USD`. Generation, rewrites, event generation, repair
+   and Sigma conversion can incur model charges.
+3. Save the report as UTF-8 text. Use the original file throughout the review.
+   Substitute your own name for `NAME` only after checking public status.
 
 ```bash
+export HECATE_RUNNER_REPORT_HUNTS_ENABLED=true
 hecate-runner report-hunts report.txt --public-by NAME
-hecate-runner report-hunts report.txt --public-by NAME --inventory inventory.json
-hecate-runner rewrite-hunt H-0001 report.txt --public-by NAME --note "Name the parent process."
 ```
 
-`--public-by` is your confirmation that the report, and any note, may go to a cloud model.
-Without it nothing is sent. `HECATE_RUN_COST_CAP_USD` limits the cost of each run.
+For an inventory-aware run, append `--inventory inventory.json` to that
+command. Running it again starts another generation attempt. The input can
+go to a cloud model. Leave confidential reports and internal context out.
 
 `--inventory` names the fields your data has (`hecate.field_inventory.v1`). It describes your
 systems, so it stays on this machine: the model always gets the public Elastic field list. Hecate
@@ -21,9 +33,22 @@ Each hunt is saved as its own draft, `hunts/YYYY/Qn/H-XXXX.md`, with its query i
 `research/report-DIGEST.md`: it lists the hunts, what the report describes that no hunt covers,
 and the hunts that failed their checks.
 
-Do not edit a hunt. Reject it, or use `rewrite-hunt` with a note: the new version gets its own ID
+## Inspect and refine a draft
+
+Use the IDs in your summary in place of all sample IDs. Check the original
+passage, its connection to the query, assumptions and gaps. Only include
+public information in a note. Supply the same inventory if you used one.
+
+```bash
+hecate-agent context --hunt H-0001 --format json
+hecate-runner rewrite-hunt H-0001 report.txt --public-by NAME --note "Name the parent process."
+```
+
+Keep the saved files intact. When a rewrite succeeds, the new version gets its own ID
 and the old one is kept as rejected. If the rewrite does not end in one sound hunt, nothing changes
 and the command says why.
+
+## Check whether Elastic accepts the query
 
 A hunt cannot be approved or deployed if its query changed after it was checked. If no EQL parser
 is installed, or the parser cannot read the query, it also needs a passed lab run:
@@ -50,7 +75,7 @@ hecate-runner test-hunts report.txt --public-by NAME            # every hunt fro
 hecate-runner test-hunts report.txt H-0001 --public-by NAME
 ```
 
-This uses a paid model call for each eight hunts, plus one if any hunt needs a repair. The model
+Budget for a model call per batch of up to eight hunts, plus repair and optional Sigma calls. The model
 writes test events from the report without seeing the queries: the real activity, two near misses
 and a harmless lookalike. The lab starts first, so nothing is paid for if it cannot start.
 
@@ -61,15 +86,32 @@ and a harmless lookalike. The lab starts first, so nothing is paid for if it can
 | Refused by Elastic, or misses its events | It goes back to the model once. A version that passes gets its own ID and the old one is kept as rejected. If it still fails, it is blocked. |
 | No usable test events | It is only run, and the draft says why. |
 
-The events are kept in `queries/H-XXXX/test-events.json`. The same model writes the hunts and the
+When usable, the controls are saved in `queries/H-XXXX/test-events.json`.
+Check the match, near misses and lookalike. A near miss can carry a `repair`
+record. Inspect `dropped_near_misses` for edits the generator could not fix.
+A contradictory match or lookalike can leave only an execution check. The same model writes the hunts and the
 events, so it can be wrong the same way twice. A pass does not replace a run on real data.
 
-Each hunt that finds its events is also translated to Sigma, for about half a cent. The rule's
+Each hunt that finds its events is considered for a separate Sigma translation call. The rule's
 Elastic form runs beside the hunt on the same events. If the results are the same, the rule and its
 queries for the other targets are saved in `queries/H-XXXX/sigma.md`. If not, the draft says why.
 Sequences and counts have no Sigma version. **Nobody has run the queries for other targets.** They
 are kept in a document so that approving the Elastic hunt never deploys them. Add `--no-sigma` to
 skip this.
+
+## Record the analyst decision
+
+Use the configured [Slack review workflow](HOW_TO.md#slack-and-publication).
+An authorized reviewer can open `/hecate pending` to inspect planning hunts.
+Check the saved query, evidence, target inventory and false positives before
+deciding. Check publication settings before confirming an approval. Approval
+activates the hunt and records the reviewer. Rejection suppresses it.
+
+If you have no review integration, stop at the draft and lab evidence.
+Changing status by hand does not record the required review.
+**Do not use `hecate-runner approve` to approve a draft.** It executes a
+previously proposed query. A sweep decision and a source review are separate
+operations too.
 
 ## Export an approved report pack
 

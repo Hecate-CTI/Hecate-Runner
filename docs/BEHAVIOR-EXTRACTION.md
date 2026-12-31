@@ -8,7 +8,7 @@ Use the paired Core and Runner builds. Input is private unless you add `--public
 
 ```bash
 .venv/bin/hecate-runner extract-behaviors examples/intelligence behavior-review.json
-.venv/bin/hecate-runner extract-behaviors examples/intelligence behavior-review.json --local
+.venv/bin/hecate-runner extract-behaviors examples/intelligence local-review.json --local
 ```
 
 Replace the example directory with an approved report file or directory. Use UTF-8 .txt files or Hecate .json feed items containing a string `content`. It reads top-level files up to 1 MiB each and skips byte-identical duplicates. Choose a new output filename outside the input directory. The file contains original passages and is created with mode 0600. Keep it private.
@@ -35,4 +35,6 @@ The script uses 18 fixed Enterprise ATT&CK relationship IDs, removes citation ma
 
 The first run on this second sample recovered 9 of 18 target pairs. Bounded retries recovered 11. With constrained decoding the rerun recovered 14. None of the six controls produced an event. These are development results on a small, reused sample. They do not score every event, attribution or telemetry choice. Mixed statements and generic tool-use verbs remain weak points. Keep separate unseen reports for Phase 4.
 
-Phase 2 will consume the reviewed behaviors to compose detection logic. The existing generate-pack command retains its separate deterministic behavior.
+Use [query composition](COMPILE-HUNTS.md) to compile the saved evidence
+with your telemetry description. For a complete example without model
+access see the [offline walkthrough](first-hunt/README.md).

@@ -1,0 +1,33 @@
+{
+  "schema_version": "hecate.telemetry.v1",
+  "environment": "synthetic",
+  "streams": [
+    {
+      "dataset": "endpoint.process",
+      "families": [
+        "process"
+      ],
+      "fields": {
+        "@timestamp": "date",
+        "host.id": "keyword",
+        "event.dataset": "keyword",
+        "event.type": "keyword",
+        "process.name": "keyword",
+        "host.os.type": "keyword"
+      },
+      "scope": "host.id",
+      "operation_field": "event.type",
+      "operations": {
+        "start": [
+          "launched",
+          "started",
+          "spawned"
+        ]
+      },
+      "literals": {
+        "child_name": "process.name",
+        "parent_name": "process.parent.name"
+      }
+    }
+  ]
+}

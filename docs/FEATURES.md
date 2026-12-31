@@ -2,6 +2,8 @@
 
 | Capability | Implementation | Boundary |
 | --- | --- | --- |
+| [Evidence and telemetry](COMPILE-HUNTS.md) | Extract actions, match declared fields and compile review ZIPs | A missing field can become a coverage gap. A ZIP alone carries no deployment approval |
+| [Public report drafts](REPORT-HUNTS.md) | Generate, rewrite, test and export analyst-approved Elastic hunts | Cloud input must be public. Execution-only results and benign matches need review |
 | Multi-source CTI intake | `src/hecate_runner/cti/` | Enable supported sources and supply required credentials; reference catalogs are not intrusion evidence |
 | Intake deduplication and quotas | `orchestrator_intake.py`, workspace state | Reduces redundant work; reference/source revisions still require evidence checks |
 | Existing-hunt sweeps | `commands/sweep.py`, execution scheduler | Uses active workspace hunts, backend mappings, count-first gates and approval policy; independent of generation |
@@ -30,13 +32,13 @@ Rapid7/SentinelOne query execution or QRadar support from a conversion example.
 
 ## Defaults and opt-ins
 
-The example configuration uses mock query execution, analyst sweep approval,
-disabled automatic hunt execution, disabled deployment and deployment dry-run.
-Generation, sweeps, deployment, publication and live BAS have separate settings.
-The code default enables BAS in mock mode, with unattended live execution off;
-set `HECATE_BAS_ENABLED=false` to disable that offline BAS step too. The Public
-starter explicitly disables BAS. Installed operator settings may differ from examples. Changing one does not
-silently enable the others.
+Runner's [settings](../src/hecate_runner/config.py) default to Splunk for
+queries and CALDERA for breach and attack simulation (BAS). BAS is enabled
+in code. Unattended live BAS, automatic sweeps and automatic deployment have
+separate switches. Inspect settings before using an operational command.
+For an isolated onboarding session use `hecate-runner demo`, which supplies
+its own mock clients and disables BAS. Selecting `mock` for queries or BAS
+outside it requires `HECATE_RUNNER_ALLOW_MOCK=true` for testing only.
 
 For operational setup see [onboarding](ONBOARDING.md) and [recipes](HOW_TO.md).
 For actual evidence and platform limits see [BAS automation](BAS_AUTOMATION.md).

@@ -5,52 +5,86 @@ supplies knowledge and stores results.
 
 ## Choose your path
 
-| If you want to… | Start here | Credentials needed? |
-| --- | --- | --- |
-| Explore Hecate offline in 5 minutes | [Install once into a shared environment](#install-once-into-a-shared-environment) -> `hecate-runner demo` | None |
-| Run catalog hunts or test `draft` from the CLI | [Workspace and secrets](#workspace-and-secrets) + [Existing-hunt execution](#existing-hunt-execution) | Optional LLM / SIEM |
-| Run 24/7 isolated background workers on a host | [Setting up background services](#setting-up-background-services-autonomous-node) | Role envs in `/etc/hecate/` |
-| Onboard or roll out to a customer | [Multi-customer rollout](MULTI_CUSTOMER_ROLLOUT.md) | Customer-isolated host + workspace |
-
-For a concise inventory of the platform, see [Features and limits](FEATURES.md).
+| Start with | Requirements |
+| --- | --- |
+| [Offline tutorial](first-hunt/README.md) | Core and Runner installed below |
+| [Private report](COMPILE-HUNTS.md) | Local model for fresh evidence, plus a telemetry description |
+| [Public report](REPORT-HUNTS.md) | Public input confirmation, model configuration and analyst review |
+| [Existing hunts](#existing-hunt-execution) | Reviewed active content and a query provider |
+| [Background services](#setting-up-background-services-autonomous-node) | Linux service installation and role-specific configuration |
+| [Customer rollout](MULTI_CUSTOMER_ROLLOUT.md) | Private workspaces and operational approvals |
 
 ## Install once into a shared environment
 
-Use Python 3.11.5+, Git, uv and Bash on Linux/macOS or WSL:
+Use Git, [uv](https://docs.astral.sh/uv/getting-started/installation/) and
+Bash on Linux, macOS or WSL. Python 3.11.5 is the minimum. The example uses
+3.13, which uv can install. Start in a directory where you can create
+`hecate-dev`. The initial install downloads dependencies.
 
 ```bash
 mkdir hecate-dev
 cd hecate-dev
+export HECATE_DEV_ROOT="$PWD"
 git clone https://github.com/Hecate-CTI/Hecate-Core.git
 git clone https://github.com/Hecate-CTI/Hecate-Runner.git
-git clone https://github.com/Hecate-CTI/Hecate-Public.git
-uv venv .venv
+cd Hecate-Runner
+uv sync --locked --no-dev --python 3.13
 source .venv/bin/activate
-uv pip install -e './Hecate-Core[all,dev]' -e './Hecate-Runner[dev]'
-export HECATE_WORKSPACE="$PWD/Hecate-Public"
-export HECATE_BIN="$PWD/.venv/bin/hecate-agent"
-cd Hecate-Public
+export HECATE_BIN="$VIRTUAL_ENV/bin/hecate-agent"
+export HECATE_WORKSPACE="$HECATE_DEV_ROOT/workspace"
+mkdir -p "$HECATE_WORKSPACE"
+hecate-agent --version
 hecate-runner demo
+```
+
+Look for a planning draft and a research ID. The temporary demo uses mock
+clients and leaves no hunt behind. Use [the offline exercise](first-hunt/README.md)
+to inspect generated files. Stay in `Hecate-Runner` for the examples.
+
+### Return to the workspace
+
+In a new Bash shell, start inside the existing `hecate-dev` directory.
+
+```bash
+export HECATE_DEV_ROOT="$PWD"
+cd Hecate-Runner
+source .venv/bin/activate
+export HECATE_BIN="$VIRTUAL_ENV/bin/hecate-agent"
+export HECATE_WORKSPACE="$HECATE_DEV_ROOT/workspace"
+command -v hecate-agent hecate-runner
 hecate-agent hunt list
 ```
 
-The demo uses temporary fixtures and needs no model, SIEM, Slack or BAS connection.
-The organization `.github` repository is optional to clone. For a locked Runner
-installation, see [dependency security](DEPENDENCY_SECURITY.md).
+Both commands should resolve under `Hecate-Runner/.venv/bin`. The first hunt
+list can be empty. Use a private directory for each organization. Changing
+directories does not change an explicit workspace selection.
 
-For subsequent Bash shells, save this as `hecate-dev/env.sh`:
+### Browse optional reference material
+
+From `Hecate-Runner`, clone Public once for the example library or the
+starter knowledge used in the service instructions below.
 
 ```bash
-# Source this file; executing it cannot update the parent shell.
-HECATE_DEV_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-source "$HECATE_DEV_ROOT/.venv/bin/activate"
-export HECATE_WORKSPACE="$HECATE_DEV_ROOT/Hecate-Public"
-export HECATE_BIN="$HECATE_DEV_ROOT/.venv/bin/hecate-agent"
+git clone https://github.com/Hecate-CTI/Hecate-Public.git "$HECATE_DEV_ROOT/Hecate-Public"
+ref="$HECATE_DEV_ROOT/Hecate-Public/reference-manual"
+HECATE_WORKSPACE="$ref" hecate-agent hunt list
+HECATE_WORKSPACE="$ref" hecate-agent context --hunt H-0097 --format json
 ```
 
-Run `source /absolute/path/to/hecate-dev/env.sh` in a new shell. For enterprise
-use, change the workspace export to your private workspace. Keep the same package
-interpreter; `uv run --directory` may select a different project's environment.
+The override lasts one command. These examples are manually curated. The
+top-level Public hunt directory is intentionally empty. Keep credentials
+and new drafts in your private workspace.
+
+### First-run troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| uv cannot find hecate-agent | Runner resolves `../Hecate-Core`. Check spelling, capitalization and sibling placement |
+| A command is missing | Reactivate Runner's environment and run `uv sync --locked --no-dev` from Runner |
+| `No hunts found` | Inspect `echo "$HECATE_WORKSPACE"` and check for `hunts/` inside that directory |
+| Report commands are disabled | Read [report hunts](REPORT-HUNTS.md) before enabling cloud processing |
+| Private extraction stops | Verify `HECATE_LOCAL_LLM_MODEL` and the local endpoint. For a model-free exercise use the [offline tutorial](first-hunt/README.md) |
+| A ZIP already exists | Give each build a new path. Keep outputs outside the report directory |
 
 ## Workspace and secrets
 
@@ -87,17 +121,24 @@ can report missing optional capabilities; it is not a live execution test.
 
 ### Existing-hunt execution
 
-Keep `HECATE_RUNNER_QUERY_PROVIDER=mock` for practice. For live queries, configure
-a supported backend's endpoint and credentials. Keep
-`HECATE_AUTO_HUNT_APPROVAL_REQUIRED=true` and use actual hunt and sweep IDs:
+In an isolated test workspace, select a reviewed active hunt. Substitute its ID
+below. These settings are for a local rehearsal only. For a first run, use the
+standalone demo above. It needs no settings or credentials.
 
 ```bash
+export HECATE_BAS_ENABLED=false
+export HECATE_RUNNER_ALLOW_MOCK=true
+export HECATE_RUNNER_QUERY_PROVIDER=mock
+export HECATE_AUTO_HUNT_APPROVAL_REQUIRED=true
 hecate-agent context --hunt H-0001 --format json
-hecate-agent hunt update H-0001 --status active
 hecate-runner sweep stage --hunt-id H-0001 --days 1
 hecate-runner sweep pending
-hecate-runner sweep approve "<SWEEP-ID>"
 ```
+
+In an authorized session, `hecate-runner sweep approve "SWEEP-ID"` executes
+the staged sweep with the configured backend. Substitute the actual pending ID.
+Use `sweep reject` to discard it. Close the test shell before configuring live
+credentials. Review access, fields and scope separately for a live backend.
 
 Approval uses the count-first gate and configured fetch limits. Continuous
 scheduling uses `sweep daemon` and `HECATE_AUTO_HUNT_*`. It does not need CTI polling
@@ -120,6 +161,11 @@ supported feeds; `daemon` processes configured intake continuously under quotas.
 
 ## Setting up background services (Autonomous Node)
 
+**Optional operator setup.** Stop here if you only want local drafting,
+the offline tutorial or a manual review. These instructions change a Linux
+host. Read [the service guide](SERVICES.md) first.
+
+
 For a full host deployment, Hecate runs as hardened Linux systemd services. This
 path requires systemd, sudo access, a working Docker socket (the restricted BAS
 broker is installed with the service set), and the shared Core/Runner runtime.
@@ -137,7 +183,7 @@ separate prerequisites; starting services does not configure those integrations.
 
 ### Step 1: Prepare the workspace and role credentials
 
-Create a separate private workspace from the Runner checkout:
+Clone Public as described above for its starter knowledge, then create a private workspace from the Runner checkout.
 
 ```bash
 cd "$HECATE_DEV_ROOT/Hecate-Runner"
@@ -295,11 +341,13 @@ running processes do not reload edited source automatically.
 
 ## Contribute and verify
 
-From each source repository with the shared venv active:
+Run from Runner with its environment active. Core has a separate
+[development setup](https://github.com/Hecate-CTI/Hecate-Core/blob/main/docs/INSTALL.md).
 
 ```bash
+uv sync --locked --dev
 python -m pytest tests/ -q
-ruff check .
+ruff check src tests
 ```
 
 Default tests isolate operator dotenv files and reject unmocked external calls.

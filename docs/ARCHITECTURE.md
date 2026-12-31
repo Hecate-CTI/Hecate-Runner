@@ -18,6 +18,18 @@ flowchart LR
     Workspace --> Monitor[Core monitor and Runner Slack]
 ```
 
+## How a report becomes a hunt
+
+For [telemetry-based composition](COMPILE-HUNTS.md), Core checks evidence
+against the source, matches actions to declared streams, then emits candidate
+queries and explicit gaps. Runner packages these in a local review ZIP.
+[Try the offline example](first-hunt/README.md).
+
+The separate [public report workflow](REPORT-HUNTS.md) writes individual
+planning hunts. The lab can check execution or run synthetic controls.
+An analyst reviews the evidence before an approved pack can be exported.
+Neither pack command schedules a sweep or deploys an alert.
+
 ## Code and state boundaries
 
 | Component | Owns |

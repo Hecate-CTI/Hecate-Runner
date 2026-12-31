@@ -1,30 +1,27 @@
 # Hecate-Runner
 
-Hecate-Runner coordinates threat intelligence intake, hunt generation, scheduled
-hunt execution, lab validation, publication and Slack operations. It imports
-[Hecate-Core](https://github.com/Hecate-CTI/Hecate-Core) in-process.
+Hecate helps an analyst turn a threat report into questions they can test
+against the logs they have. Runner calls [Hecate-Core](https://github.com/Hecate-CTI/Hecate-Core)
+to build queries, records evidence and gaps, and coordinates review and optional execution.
 
-## Extract behaviors from unfamiliar intelligence
+**New here?** [Install and run the demo](#source-installation-and-offline-first-run),
+then [build a hunt offline](docs/first-hunt/README.md). Both work without a
+model, API keys, Docker or access to a security platform after installation.
 
-Start with the [product roadmap](docs/HECATE-ROADMAP.md). The first stage
-uses the workspace-configured LLM (or `--local` Ollama loopback) to extract
-activities, source quotes and candidate telemetry from reports outside the
-existing profiles. See the [behavior extraction guide](docs/BEHAVIOR-EXTRACTION.md)
-for setup and limits.
+## Choose a workflow
 
-```bash
-.venv/bin/hecate-runner extract-behaviors examples/intelligence behavior-review.json
-```
+| Goal | Start here | What you get |
+| --- | --- | --- |
+| See the workflow | `hecate-runner demo` | A temporary planning draft using mock providers |
+| Understand how fields affect a hunt | [First hunt](docs/first-hunt/README.md) | Two local ZIPs from one synthetic report and saved evidence |
+| Work from a private report | [Extract behaviors](docs/BEHAVIOR-EXTRACTION.md), then [compose queries](docs/COMPILE-HUNTS.md) | Reviewable evidence and a ZIP using your telemetry description. Fresh private extraction requires a local model |
+| Turn a public report into individual Elastic drafts | [Report hunts](docs/REPORT-HUNTS.md) | Queries, source quotes, optional synthetic tests, analyst decisions and a JSON export. Cloud calls may cost money |
+| Try predefined profiles | [Profile packs](docs/GENERATE_PACK.md) | Selected reference content with predefined assumptions |
+| Operate an existing hunt | [Sweeps](docs/ONBOARDING.md#existing-hunt-execution) | A staged query for a reviewed, active hunt |
 
-## Generate and test a hunt pack
-
-Use the [composition guide](docs/COMPILE-HUNTS.md) to generate a private review ZIP from a report and a telemetry inventory. The optional lab runs generated synthetic controls on a disposable Elastic node. It needs Docker and the cached image.
-
-```bash
-.venv/bin/hecate-runner generate-pack examples/composition/report.txt review.zip --telemetry examples/composition/telemetry.json --lab
-```
-
-For a workspace draft, use `draft --file REPORT --telemetry INVENTORY`. For the existing [profile packs and pilot](docs/GENERATE_PACK.md) use `generate-pack examples/reports profiles.zip --reports`. The profile library has its own predefined field assumptions and controls.
+A **hunt** asks whether a behavior occurred. A query match needs investigation.
+A draft, a successful lab test, an approved hunt and a deployed alert are
+different outcomes. See [the workflow and its limits](docs/FEATURES.md).
 
 ## Standalone Elastic pilot
 
@@ -45,7 +42,7 @@ python3 -IB scripts/build-elastic-pilot.py dist/elastic-pilot
 | --- | --- |
 | Hecate-Core | Agents, research, Sigma generation/transpilation, query tooling, CLI and monitor |
 | Hecate-Runner | Scheduling, intake, execution approvals, BAS providers, integrations and publishers |
-| [Hecate-Public](https://github.com/Hecate-CTI/Hecate-Public) | Shared hunt catalog, queries, research and starter knowledge |
+| [Hecate-Public](https://github.com/Hecate-CTI/Hecate-Public) | Curated examples under `reference-manual/` and starter knowledge |
 | Your private workspace | Enterprise knowledge, ignored credentials, findings, execution records and runtime state |
 | [.github](https://github.com/Hecate-CTI/.github) | Organization documentation; optional to clone |
 
@@ -56,43 +53,41 @@ automatically. See [onboarding](docs/ONBOARDING.md).
 
 ## Source installation and offline first run
 
-Use Python 3.11.5+, Git, Bash on Linux/macOS or WSL, and uv. No credentials or live
-services are needed for the bundled demo or for listing existing hunts.
+Use Git, [uv](https://docs.astral.sh/uv/getting-started/installation/) and Bash
+on Linux, macOS or WSL. The projects require Python 3.11.5 or later. This example
+selects Python 3.13. Allow network access for cloning and dependency downloads.
 
 ```bash
 mkdir hecate-dev
 cd hecate-dev
+export HECATE_DEV_ROOT="$PWD"
 git clone https://github.com/Hecate-CTI/Hecate-Core.git
 git clone https://github.com/Hecate-CTI/Hecate-Runner.git
-git clone https://github.com/Hecate-CTI/Hecate-Public.git
-uv venv .venv
+cd Hecate-Runner
+uv sync --locked --no-dev --python 3.13
 source .venv/bin/activate
-uv pip install -e './Hecate-Core[all,dev]' -e './Hecate-Runner[dev]'
-export HECATE_WORKSPACE="$PWD/Hecate-Public"
-export HECATE_BIN="$PWD/.venv/bin/hecate-agent"
-cd Hecate-Public
+export HECATE_BIN="$VIRTUAL_ENV/bin/hecate-agent"
+export HECATE_WORKSPACE="$HECATE_DEV_ROOT/workspace"
+mkdir -p "$HECATE_WORKSPACE"
+hecate-agent --version
 hecate-runner demo
-hecate-agent hunt list
 ```
 
-The demo uses an ephemeral fixture workspace and mock clients. It does not create
-a new production hunt or prove live detection coverage. An LLM provider is needed
-for model-assisted generation, not for installing the packages or browsing hunts.
+The demo should show a planning hunt, research and a Sigma rule. It uses
+temporary files, so the private `workspace` you just created remains empty.
+Leave the shell in `Hecate-Runner` for the [offline tutorial](docs/first-hunt/README.md).
+For returning to a session, adding optional reference content or troubleshooting,
+see [onboarding](docs/ONBOARDING.md).
 
-For a fresh shell, reactivate `hecate-dev/.venv` and export the same absolute
-workspace and binary paths. Use the installed commands from that environment;
-`uv run --directory` can select a different project's environment.
-
-For installations using the reviewed dependency lock, run `uv sync --locked --dev`
-from the Runner checkout with Core as a sibling. See the
-[dependency security notes](docs/DEPENDENCY_SECURITY.md) for the remaining upstream
-advisory and installed-runtime update requirements.
+Runner's lock expects Core at `../Hecate-Core`. The one Runner environment
+installs both CLIs. You can skip cloning Public unless you want reference
+material. See [dependency security](docs/DEPENDENCY_SECURITY.md).
 
 ## Configure only the features you need
 
-From the selected workspace, copy `.env.example` to `.env` if it does not already
-exist. Fill in the stubs for the features you enable. Keep credentials and
-enterprise details out of public Git history.
+Use [the settings template](.env.example) as a reference. Put only the
+settings you need in `$HECATE_WORKSPACE/.env`. Keep it outside version control
+and restrict access to its owner.
 
 - Export `HECATE_WORKSPACE` before running either CLI. Both read that workspace's
   `.env`; an existing process environment wins, and a cwd `.env` is a local override.
@@ -105,25 +100,17 @@ enterprise details out of public Git history.
   `HECATE_LLM_BASE_URL`. See [the complete stub file](.env.example).
 - Feed selection uses `HECATE_RUNNER_CTI_PROVIDER` (`file`, `multi`, or a supported
   provider) and `HECATE_RUNNER_CTI_MULTI_PROVIDERS`. Inspect `hecate-runner sources list`.
-- Query execution defaults to `HECATE_RUNNER_QUERY_PROVIDER=mock`. Live queries,
-  live deployment and live BAS are separate configurations.
+- The default query provider is Splunk. The standalone demo selects its own
+  mock clients. For tests outside the demo see [mock settings](docs/FEATURES.md#defaults-and-opt-ins).
 - Publication is opt-in. Set an explicit `owner/repository`, App credentials and
   destination policy before enabling GitHub publishing. There is no default repo.
 
 ## Run existing hunts without generating new ones
 
-Use a private workspace seeded with the catalog for live enterprise use. Complete
-its `knowledge/environment.md` with verified telemetry and field mappings. Replace
-`H-0001` below with an ID returned by `hunt list`.
-
-```bash
-hecate-agent hunt list
-hecate-agent context --hunt H-0001 --format json
-hecate-agent hunt update H-0001 --status active
-hecate-runner sweep stage --hunt-id H-0001 --days 1
-hecate-runner sweep pending
-hecate-runner sweep approve <SWEEP-ID>
-```
+Use a private workspace with a reviewed active hunt and verified telemetry.
+Start with `hecate-agent hunt list`. The [sweep guide](docs/ONBOARDING.md#existing-hunt-execution)
+separates staging from approval, which can execute a query. For browsing, see
+[the curated examples](https://github.com/Hecate-CTI/Hecate-Public/tree/main/reference-manual).
 
 Keep `HECATE_AUTO_HUNT_APPROVAL_REQUIRED=true` for analyst approval. The mock query
 provider does not query your SIEM. Choose and configure a supported live backend
@@ -183,9 +170,10 @@ roles. Automated setup is provided via `./scripts/setup-services.sh`. See
 
 ## Tests
 
-Run from this repository in the development environment:
+Run from the Runner checkout with the environment active. Add the development tools first.
 
 ```bash
+uv sync --locked --dev
 python -m pytest tests/ -q --no-cov
 ruff check src tests
 ```
@@ -195,6 +183,10 @@ require an explicit `-m network` selection and their documented test configurati
 Test fixture IDs such as `H-9999` must never reach Slack or external webhooks.
 
 ## Documentation
+
+- [Build your first hunt with no model](docs/first-hunt/README.md)
+- [Public report to analyst-reviewed pack](docs/REPORT-HUNTS.md)
+- [Private evidence extraction](docs/BEHAVIOR-EXTRACTION.md) and [query composition](docs/COMPILE-HUNTS.md)
 
 - [Onboarding and quickstart](docs/ONBOARDING.md)
 - [Multi-customer rollout playbook](docs/MULTI_CUSTOMER_ROLLOUT.md)

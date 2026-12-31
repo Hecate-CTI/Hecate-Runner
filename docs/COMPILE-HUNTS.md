@@ -2,9 +2,14 @@
 
 Use `generate-pack --telemetry` with the paired Core and Runner builds. The existing `compile-hunts` command calls the same compiler and also accepts explicit model call and token budgets. It generates private, experimental hunt drafts for unfamiliar intelligence. It has no hunt catalog lookup, customer connection, alert or deployment step.
 
+For a first run without a model, try the [offline walkthrough](first-hunt/README.md).
+For new private input, set `HECATE_LOCAL_LLM_MODEL` to an installed local
+Ollama model tag. Set `HECATE_LOCAL_LLM_BASE_URL` if the server uses a
+different address. Private extraction uses the local provider.
+
 ## Run on a report
 
-With the workspace-configured LLM (or local Ollama via `--local`) available as described in [Phase 1](BEHAVIOR-EXTRACTION.md), run
+With a local model configured as described in [behavior extraction](BEHAVIOR-EXTRACTION.md), run
 
 ```bash
 .venv/bin/hecate-runner generate-pack examples/composition/report.txt review.zip \
@@ -20,6 +25,11 @@ For repeatable runs, extract once and reuse the private evidence file. Only the 
 ```
 
 Replace the input with an approved UTF-8 text report, Hecate feed item with a string `content`, or a directory containing only reports. Keep the mapping, extraction and output files outside any input directory. Supply new output paths. Input is private and stays on the local model unless you add `--public-by NAME`. Only public input can use a cloud model through `--provider` or `--model`. The same 16-call and 128,000-token budget defaults and overrides apply as in Phase 1. Replay verifies file and content hashes, passage exclusions, spans, claim labels and passage coverage against the original reports. It cannot prove that the model found every action or interpreted the text correctly. Use trusted local extraction files.
+
+A telemetry description here uses `hecate.telemetry.v1`. The optional
+field inventory in [report hunts](REPORT-HUNTS.md) uses a different schema.
+Open `composition.json` in the ZIP before reviewing the queries. Exit 2
+with `no_candidates` means you should inspect the gaps and exclusions.
 
 ## Test the generated pack
 

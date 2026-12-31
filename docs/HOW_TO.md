@@ -5,22 +5,23 @@ Use the installed CLIs in the same environment and export an absolute
 installation and private-workspace model. Never overwrite an existing `.env`
 when copying examples.
 
+## Choose a starting point
+
+- [Offline walkthrough](first-hunt/README.md) for a real query and a coverage gap.
+- [Behavior extraction](BEHAVIOR-EXTRACTION.md) and [composition](COMPILE-HUNTS.md) for a private review ZIP.
+- [Report hunts](REPORT-HUNTS.md) for the public-report workflow, lab tests, review and export.
+
 ## Existing-hunt execution
 
-Configure the backend endpoint, token and verified field mappings in the private
-workspace. Keep the query provider `mock` for practice and analyst approval on.
-Replace `H-0001` with an existing ID:
+Use the [staging walkthrough](ONBOARDING.md#existing-hunt-execution) in a
+test workspace first. Runner defaults to Splunk. In an operational workspace,
+verify the selected provider, approved active hunt, credentials, scope and
+field mappings. Check `hecate-runner sweep pending` before any decision.
+`hecate-runner sweep approve "SWEEP-ID"` can execute a staged query.
+Use `hecate-runner sweep reject "SWEEP-ID"` to discard it. Substitute the
+actual pending ID.
 
-```bash
-hecate-agent hunt list
-hecate-agent context --hunt H-0001 --format json
-hecate-agent hunt update H-0001 --status active
-hecate-runner sweep stage --hunt-id H-0001 --days 1
-hecate-runner sweep pending
-hecate-runner sweep approve <SWEEP-ID>
-```
-
-Use `sweep reject <SWEEP-ID>` to cancel. Continuous scheduling uses `sweep daemon`
+Continuous scheduling uses `sweep daemon`
 and the `HECATE_AUTO_HUNT_*` settings. Count-first gates and fetch ceilings apply.
 Consecutive zero-hit clean sweeps for the same hunt, target, and query file are
 recorded in the sweep store and watermark without repeatedly rewriting the hunt
@@ -51,9 +52,10 @@ against the exact hunt content:
 
 ```bash
 hecate-runner source-review H-0001
-hecate-runner source-review H-0001 --approve --digest <DIGEST> --reviewer <NAME>
+hecate-runner source-review H-0001 --approve --digest "DIGEST" --reviewer "NAME"
 ```
 
+Replace `DIGEST` and `NAME` with the reviewed digest and reviewer identity.
 The first command prints the digest without approving anything. Any subsequent
 change to the hunt invalidates the attestation and requires another review. A
 source review does not replace publication, telemetry, or deployment checks.
@@ -106,7 +108,7 @@ Elasticsearch, deploying EQL detection rules to Kibana, and forwarding lab
 telemetry to check whether a deployed rule fired. Configure the private workspace
 or the appropriate isolated service environment; never commit credentials:
 
-```bash
+```dotenv
 HECATE_RUNNER_QUERY_PROVIDER=elastic
 ELASTIC_URL=https://elasticsearch.example:9200
 KIBANA_URL=https://kibana.example:5601
@@ -195,7 +197,7 @@ MISP publication is independent, opt-in, organization-only and unpublished;
 
 ## SIEM queries, deployment and drift
 
-`HECATE_RUNNER_QUERY_PROVIDER=mock` means no live hunt query. Native execution
+The mock query provider requires `HECATE_RUNNER_ALLOW_MOCK=true` in a test environment. Native execution
 providers include Splunk, Sentinel, Elastic and CrowdStrike LogScale; use the
 backend's credential stubs. Conversion/deployment also cover targets that are
 not native execution providers.
@@ -221,7 +223,8 @@ Sigma targets belong in Core, with matching conversion and validation coverage;
 Runner's queries, deployment and publication must preserve target identity.
 
 ```bash
-# From each respective source repository, with the shared venv active
+# From Hecate-Runner with its environment active
+uv sync --locked --dev
 python -m pytest tests/ -q
 ```
 
