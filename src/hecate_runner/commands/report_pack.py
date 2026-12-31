@@ -13,7 +13,13 @@ import typer
 from hecate_runner.config import Settings
 from hecate_runner.generated_queries import RECORD, SCHEMA, generated_query_blockers
 from hecate_runner.lifecycle import find_hunt_path, parse_hunt_frontmatter
-from hecate_runner.report_drafts import EVENTS_FILE, QUERY_FILE, SIGMA_FILE
+from hecate_runner.report_drafts import (
+    EVENTS_FILE,
+    QUERY_FILE,
+    SIGMA_FILE,
+    earlier_runs,
+    read_summary,
+)
 from hecate_runner.workspace_paths import (
     normalize_hunt_id,
     query_directory,
@@ -113,6 +119,60 @@ def _hunt(workspace: Path, hunt_id: str) -> dict[str, Any]:
     return hunt
 
 
+def _versions(records: dict[str, dict[str, Any]], hunt_id: str) -> list[str]:
+    """A hunt and every hunt it was rewritten from, the first version last."""
+    found = [hunt_id]
+    while (older := records.get(found[-1], {}).get("rewrites")) and older not in found:
+        found.append(older)
+    return found
+
+
+def _reports(workspace: Path, hunts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """For each run of a report behind these hunts, what the hunts in the pack do not cover."""
+    records = {}
+    for path in sorted((workspace / "queries").glob(f"H-*/{RECORD}")):
+        saved = json.loads(read_artifact(path, workspace))
+        if isinstance(saved, dict):
+            records[path.parent.name] = saved
+    packed = {old for hunt in hunts for old in _versions(records, hunt["hunt_id"])}
+    found: dict[str, dict[str, Any]] = {}
+    for hunt in hunts:
+        digest, first = hunt["report_sha256"], _versions(records, hunt["hunt_id"])[-1]
+        for path in earlier_runs(workspace, digest):
+            text = read_artifact(path, workspace)
+            if f"\n- Report digest: {digest}\n" not in text:
+                continue
+            ids, gaps = read_summary(text)
+            if first in ids:
+                break
+        else:
+            raise ValueError(f"{hunt['hunt_id']}: the list of gaps from its report is missing")
+        if path.name in found:
+            continue
+        replaced = {saved.get("rewrites") for saved in records.values()}
+        others = []
+        for other, saved in records.items():
+            # The newest version of each hunt from this run that nothing in the pack replaces.
+            if other in packed | replaced or _versions(records, other)[-1] not in ids:
+                continue
+            file = find_hunt_path(workspace, other)
+            status = parse_hunt_frontmatter(read_artifact(file, workspace))[0] if file else {}
+            others.append(
+                {
+                    "hunt_id": other,
+                    "title": (saved.get("queries") or {}).get(QUERY_FILE, {}).get("title"),
+                    "status": status.get("status") or "missing",
+                }
+            )
+        found[path.name] = {
+            "report_sha256": digest,
+            "not_covered": gaps,
+            "hunts_not_in_pack": others,
+            "summary": text,
+        }
+    return list(found.values())
+
+
 def build_report_pack(workspace: Path, hunt_ids: list[str]) -> dict[str, Any]:
     """Validate the entire selection before writing anything."""
     hunts = []
@@ -123,7 +183,11 @@ def build_report_pack(workspace: Path, hunt_ids: list[str]) -> dict[str, Any]:
             raise ValueError(f"{hunt_id}: {exc}") from exc
     if not hunts:
         raise ValueError("select at least one report hunt")
-    return {"schema": "hecate-report-pack/1", "hunts": hunts}
+    try:
+        reports = _reports(workspace, hunts)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"No pack without its list of gaps: {exc}") from exc
+    return {"schema": "hecate-report-pack/1", "hunts": hunts, "reports": reports}
 
 
 def report_pack_command(
@@ -141,4 +205,9 @@ def report_pack_command(
     except (ValueError, OSError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(2) from exc
-    typer.echo(f"Saved {len(pack['hunts'])} hunt(s) to {output}")
+    gaps = sum(len(report["not_covered"]) for report in pack["reports"])
+    others = sum(len(report["hunts_not_in_pack"]) for report in pack["reports"])
+    typer.echo(
+        f"Saved {len(pack['hunts'])} hunt(s) to {output}. Not covered: {gaps} gap{'s' * (gaps != 1)} "
+        f"and {others} other hunt{'s' * (others != 1)} from the same report{'s' * (len(pack['reports']) != 1)}."
+    )

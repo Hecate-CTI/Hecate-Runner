@@ -200,6 +200,19 @@ def _summary_text(ids: list[str], found: dict[str, Any], job: dict[str, Any]) ->
     ) + "\n"  # fmt: skip
 
 
+def read_summary(text: str) -> tuple[list[str], list[str]]:
+    """The hunt IDs and the gaps in a summary. Every entry there is one line, so no entry can end a section."""
+
+    def entries(name: str) -> list[str]:
+        section = re.search(rf"^## {name}\n\n(.*?)(?=\n\n## |\Z)", text, re.M | re.S)
+        if section is None:
+            raise ValueError(f"it has no section {name!r}")
+        lines = [line[2:] for line in section[1].splitlines() if line.startswith("- ")]
+        return [html.unescape(re.sub(r"\\([\\`*_\[\]|])", r"\1", line)) for line in lines]
+
+    return [entry.split(":", 1)[0] for entry in entries("Hunts to review")], entries("Not covered")
+
+
 def _saved(workspace: Path, hunt_id: str) -> tuple[dict[str, Any], str]:
     """A hunt's record and its query, if the query is still the one that was checked."""
     folder = query_directory(workspace, hunt_id)
