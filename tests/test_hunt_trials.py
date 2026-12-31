@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hecate_agent.core import data_rules
 from hecate_agent.core.llm_provider import LLMProvider, LLMResponse
 from typer.testing import CliRunner
 
@@ -42,6 +43,10 @@ class Replies(LLMProvider):
     def complete(self, messages: Any, max_tokens: int = 4096, temperature: float = 0.7) -> Any:
         self.asked.append(messages[-1]["content"])
         reply = self.replies.pop(0)
+        if isinstance(reply, data_rules.CostCapError):
+            job = data_rules.current_job()
+            assert job is not None
+            job.fail(str(reply), "CostCapError")
         if isinstance(reply, Exception):
             raise reply
         return LLMResponse(json.dumps(reply), 1, 1, self.model, 1, 0.0)
@@ -328,3 +333,27 @@ def test_a_sigma_failure_never_costs_the_lab_results(
     assert result.exit_code == 0, result.output
     assert "No Sigma version: the lab did not finish it" in draft(ws, "H-0001")
     assert entry(ws, "H-0001")["lab"] == "passed"
+
+
+def test_reaching_the_cost_cap_keeps_what_the_lab_had_finished(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cap = data_rules.CostCapError("would pass the cap")
+    result, _ = run(
+        ws, monkeypatch, lambda text: LabResult(), scenarios(1, 2), cap, args=WITH_SIGMA
+    )
+    assert result.exit_code == 1
+    assert "would pass the cap" in result.output
+    assert "finds its test events in the lab" in draft(ws, "H-0001")
+    assert "No Sigma version: the call failed (CostCapError)" in draft(ws, "H-0001")
+
+
+def test_a_hunt_without_new_events_keeps_its_earlier_tested_result(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run(ws, monkeypatch, lambda text: LabResult(), scenarios(1, 2))
+    before = (ws / "queries/H-0001" / RECORD).read_bytes()
+    result, _ = run(ws, monkeypatch, lambda text: LabResult(), RuntimeError("busy"))
+    assert result.exit_code == 0, result.output
+    assert (ws / "queries/H-0001" / RECORD).read_bytes() == before
+    assert "H-0001: no new test events, so its earlier result stays" in result.output

@@ -22,6 +22,7 @@ from hecate_runner.commands.report_hunts import (
 )
 from hecate_runner.generated_queries import RECORD
 from hecate_runner.report_drafts import (
+    QUERY_FILE,
     SIGMA_FILE,
     format_cost,
     save_hunts,
@@ -171,6 +172,7 @@ def test_hunts_command(
     ids = list(chosen)
     hunts = [chosen[hunt_id]["hunt"] for hunt_id in ids]
     repaired: dict[str, tuple[dict[str, Any], LabResult]] = {}
+    finished, stopped = False, ""
     try:
         # The lab starts before any model call: if it cannot start, nothing has been paid for.
         with data_rules.job(data_rules.PUBLIC) as job, lab() as running:
@@ -197,11 +199,20 @@ def test_hunts_command(
                     if not _reason(result) and not scenarios[i]["problems"]:
                         tested[i] = (hunt, scenarios[i], result)
                 versions = _sigma(running, tested, provider)
+            finished = True
     except (RuntimeError, ValueError) as exc:
-        raise _stop(f"Nothing was recorded: {type(exc).__name__}: {exc}", 1) from exc
+        # Reaching the cost cap stops the job, but what the lab had finished is still true.
+        if finished and isinstance(exc, data_rules.CostCapError):
+            stopped = str(exc)
+        else:
+            raise _stop(f"Nothing was recorded: {type(exc).__name__}: {exc}", 1) from exc
 
     failed = 0
     for i in ids:
+        earlier = chosen[i]["saved"]["queries"][QUERY_FILE].get("lab_run") or {}
+        if scenarios[i]["problems"] and not results[i].error and earlier.get("events") == "tested":
+            typer.echo(f"{i}: no new test events, so its earlier result stays")
+            continue
         try:
             # A version made for the repaired query belongs to the new hunt, not to this one.
             version = None if _reason(results[i]) else versions.get(i)
@@ -248,5 +259,7 @@ def test_hunts_command(
             f"{saved_as} of {_count(len(ids), 'hunt')} also in Sigma. See {SIGMA_FILE} beside the "
             "query. Its queries for other targets have not been run."
         )
-    if failed:
+    if stopped:
+        typer.echo(f"Stopped early: {stopped}")
+    if failed or stopped:
         raise typer.Exit(1)
