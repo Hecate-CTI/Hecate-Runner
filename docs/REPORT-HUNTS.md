@@ -69,3 +69,19 @@ queries for the other targets are saved in `queries/H-XXXX/sigma.md`. If not, th
 Sequences and counts have no Sigma version. **Nobody has run the queries for other targets.** They
 are kept in a document so that approving the Elastic hunt never deploys them. Add `--no-sigma` to
 skip this.
+
+## Export an approved report pack
+
+```bash
+hecate-runner report-pack H-0001 H-0002 --output review.json
+```
+
+Select one or more active, analyst-approved report hunts. Every query must still match its
+checked digest and have a passed lab run. The command checks the whole selection before creating
+a new local JSON file. It refuses to overwrite a file.
+
+Each entry includes the exact EQL, evidence quote, report digest, approval details, generation
+metadata, lab result and warnings. A lab run without test events has a warning and null
+`test_events`. A run marked tested requires the saved events. Review any near misses and benign
+matches. Optional `sigma.md` stays a document inside the JSON. Its conversions have **not run on
+other platforms**. Export makes no model calls and grants no release or deployment approval.
