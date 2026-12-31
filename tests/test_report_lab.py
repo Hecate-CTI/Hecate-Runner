@@ -137,6 +137,9 @@ def test_only_hunts_awaiting_review_run(saved: Path, monkeypatch: pytest.MonkeyP
         ("azure.signinlogs.properties.is_interactive", "boolean"),
         ("azure.signinlogs.properties.device_detail.is_managed", "boolean"),
         ("azure.signinlogs.properties.status.error_code", "long"),
+        ("azure.signinlogs.caller_ip_address", "ip"),
+        ("azure.graphactivitylogs.properties.client_auth_method", "long"),
+        ("azure.graphactivitylogs.properties.token_issued_at", "date"),
     ],
 )
 def test_field_types_follow_the_common_schema(name: str, kind: str) -> None:

@@ -48,15 +48,15 @@ _NEUTRAL: dict[str, Any] = {
 
 def field_type(name: str) -> str:
     """The type the Elastic Common Schema gives a field. Event-log fields are all keywords."""
-    if name == "@timestamp":
+    if name in {"@timestamp", "azure.graphactivitylogs.properties.token_issued_at"}:
         return "date"
     if name in _BOOLEAN:
         return "boolean"
     if name.startswith("winlog."):
         return "keyword"
-    if name.endswith(".ip"):
+    if name.endswith((".ip", ".caller_ip_address")):
         return "ip"
-    if name.endswith((".port", ".pid", ".status_code", ".error_code")):
+    if name.endswith((".port", ".pid", ".status_code", ".error_code", ".client_auth_method")):
         return "long"
     return "keyword"
 
