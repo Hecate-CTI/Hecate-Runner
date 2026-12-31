@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hecate_agent.core import data_rules
 from hecate_agent.core.llm_provider import LLMProvider, LLMResponse
 from typer.testing import CliRunner
 
@@ -43,10 +42,6 @@ class Replies(LLMProvider):
     def complete(self, messages: Any, max_tokens: int = 4096, temperature: float = 0.7) -> Any:
         self.asked.append(messages[-1]["content"])
         reply = self.replies.pop(0)
-        if isinstance(reply, data_rules.CostCapError):
-            job = data_rules.current_job()
-            assert job is not None
-            job.fail(str(reply), "CostCapError")
         if isinstance(reply, Exception):
             raise reply
         return LLMResponse(json.dumps(reply), 1, 1, self.model, 1, 0.0)
@@ -338,12 +333,14 @@ def test_a_sigma_failure_never_costs_the_lab_results(
 def test_reaching_the_cost_cap_keeps_what_the_lab_had_finished(
     ws: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cap = data_rules.CostCapError("would pass the cap")
-    result, _ = run(
-        ws, monkeypatch, lambda text: LabResult(), scenarios(1, 2), cap, args=WITH_SIGMA
-    )
+    def judge(text: str) -> LabResult:
+        monkeypatch.setenv("HECATE_RUN_COST_CAP_USD", "0.0001")  # the next call is refused
+        return LabResult()
+
+    result, provider = run(ws, monkeypatch, judge, scenarios(1, 2), rules("x"), args=WITH_SIGMA)
     assert result.exit_code == 1
-    assert "would pass the cap" in result.output
+    assert len(provider.asked) == 1
+    assert "Stopped early" in result.output and "cap" in result.output
     assert "finds its test events in the lab" in draft(ws, "H-0001")
     assert "No Sigma version: the call failed (CostCapError)" in draft(ws, "H-0001")
 
