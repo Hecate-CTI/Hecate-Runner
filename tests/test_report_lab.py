@@ -137,6 +137,8 @@ def test_only_hunts_awaiting_review_run(saved: Path, monkeypatch: pytest.MonkeyP
         ("azure.signinlogs.properties.is_interactive", "boolean"),
         ("azure.signinlogs.properties.device_detail.is_managed", "boolean"),
         ("azure.signinlogs.properties.status.error_code", "long"),
+        ("o365.audit.ParticipantInfo.HasForeignTenantUsers", "boolean"),
+        ("azure.signinlogs.properties.device_detail.is_compliant", "boolean"),
         ("azure.signinlogs.caller_ip_address", "ip"),
         ("azure.graphactivitylogs.properties.client_auth_method", "long"),
         ("azure.graphactivitylogs.properties.token_issued_at", "date"),

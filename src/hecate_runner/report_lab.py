@@ -30,6 +30,10 @@ _BOOLEAN = {
     "o365.audit.ExternalAccess",
     "azure.signinlogs.properties.is_interactive",
     "azure.signinlogs.properties.device_detail.is_managed",
+    "azure.signinlogs.properties.device_detail.is_compliant",
+    "o365.audit.ParticipantInfo.HasForeignTenantUsers",
+    "o365.audit.ParticipantInfo.HasGuestUsers",
+    "o365.audit.ParticipantInfo.HasOtherGuestUsers",
 }
 _INT_TYPES = frozenset({"long", "integer", "short", "byte", "unsigned_long"})
 _FLOAT_TYPES = frozenset({"float", "double", "half_float", "scaled_float"})
