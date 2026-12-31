@@ -6,6 +6,7 @@ import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Barrier
 
 import httpx
 import pytest
@@ -510,16 +511,15 @@ def test_etag_caching_and_304_not_modified(tmp_path: Path) -> None:
 
 
 def test_concurrent_feed_fetching(tmp_path: Path) -> None:
-    """Multiple feeds are fetched concurrently."""
-    import time
-
+    """All four requests must be in flight before any response can return."""
     feed_urls = [f"https://feed-{i}.example.com/rss/" for i in range(4)]
-    fetch_times: list[float] = []
+    in_flight = Barrier(len(feed_urls), timeout=10)
+    requested: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
-        time.sleep(0.05)  # simulate brief network delay
-        fetch_times.append(time.time())
+        requested.append(url)
+        in_flight.wait()  # The timeout only prevents a deadlock if fetching becomes serial.
         idx = feed_urls.index(url)
         return httpx.Response(
             200,
@@ -529,22 +529,16 @@ def test_concurrent_feed_fetching(tmp_path: Path) -> None:
             headers={"content-type": "application/rss+xml"},
         )
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    provider = RssProvider(
-        feed_urls=feed_urls,
-        cursor_file=tmp_path / "cursor.json",
-        client=client,
-        max_workers=4,
-    )
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        provider = RssProvider(
+            feed_urls=feed_urls,
+            cursor_file=tmp_path / "cursor.json",
+            client=client,
+            max_workers=4,
+        )
+        assert provider.next_item() is not None
 
-    start = time.time()
-    item = provider.next_item()
-    elapsed = time.time() - start
-
-    assert item is not None
-    # 4 feeds with 0.05s delay each:
-    # Serially: >= 0.20s. Concurrently: < 0.15s
-    assert elapsed < 0.18
+    assert sorted(requested) == sorted(feed_urls)
 
 
 def test_consuming_buffered_items_does_not_refetch_feeds(tmp_path: Path) -> None:
