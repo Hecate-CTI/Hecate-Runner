@@ -24,7 +24,13 @@ INDEX = "report-hunts"
 SCENARIO = "lab.scenario"
 RETRY_AFTER = 2
 START = datetime(2026, 1, 1, tzinfo=UTC)
-_BOOLEAN = {"file.code_signature.signed", "container.security_context.privileged"}
+_BOOLEAN = {
+    "file.code_signature.signed",
+    "container.security_context.privileged",
+    "o365.audit.ExternalAccess",
+    "azure.signinlogs.properties.is_interactive",
+    "azure.signinlogs.properties.device_detail.is_managed",
+}
 _INT_TYPES = frozenset({"long", "integer", "short", "byte", "unsigned_long"})
 _FLOAT_TYPES = frozenset({"float", "double", "half_float", "scaled_float"})
 _TEXT_TYPES = frozenset({"keyword", "constant_keyword", "wildcard", "text", "match_only_text"})
@@ -50,7 +56,7 @@ def field_type(name: str) -> str:
         return "keyword"
     if name.endswith(".ip"):
         return "ip"
-    if name.endswith((".port", ".pid", ".status_code")):
+    if name.endswith((".port", ".pid", ".status_code", ".error_code")):
         return "long"
     return "keyword"
 
