@@ -16,6 +16,7 @@ from hecate_runner.commands import report_hunts as command
 from hecate_runner.deploy_safety import live_deploy_blockers
 from hecate_runner.generated_queries import RECORD, generated_query_blockers
 from hecate_runner.lifecycle import parse_hunt_frontmatter
+from hecate_runner.report_drafts import _hunt_text, _summary_text, read_summary, saved_hunt
 
 REPORT = "The loader ran schtasks /create every 15 minutes.\nIt then slept."
 GOOD = {
@@ -389,3 +390,66 @@ def test_an_inventory_is_matched_locally_never_sent_and_recorded(
     assert rewritten["inventory_draft"] is False
     assert rewritten["inventory_source_sha256"] == "b" * 64
     assert "fields from verified inventory;" in hunt(ws, "H-0002")
+
+
+def test_a_draft_keeps_the_report_apart_from_what_hecate_added() -> None:
+    checks = {"parses": True, "unknown_fields": [], "quote_in_report": True}
+    lines = [f"/tmp/one{n} was <written>." for n in range(12)]
+    shown = GOOD | checks | {"value_lines": lines, "added": "It *runs*.", "not_in_report": ["sh"]}
+    found = {"report_sha256": "0" * 64}
+    job = {"label": "public", "generated": "cloud", "models": {"m": "cloud"}, "cost_usd": 0.0}
+    text = _hunt_text("H-0001", shown, found, job, "")
+    basis = text.split("## What it rests on")[1].split("## Source")[0]
+    assert f"> {GOOD['quote']}" in basis and "> /tmp/one9 was &lt;written&gt;." in basis
+    assert "one10" not in basis and "2 more in `queries/H-0001/generated.json`" in basis
+    assert "Hecate's own reasoning, not in the report: It \\*runs\\*." in basis
+    assert "Not in the report: sh" in basis
+
+    plain = _hunt_text("H-0001", GOOD | checks, found, job, "").split("## What it rests on")[1]
+    assert "reasoning" not in plain and "Not in the report" not in plain
+
+
+def test_the_summary_lists_the_parts_that_were_set_aside() -> None:
+    found = {
+        "report_sha256": "0" * 64,
+        "hunts": [],
+        "rejected": [],
+        "not_covered": [],
+        "context": [],
+    }
+    job = {"label": "public", "generated": "cloud", "models": {"m": "cloud"}, "cost_usd": 0.0}
+    text = _summary_text([], found | {"nothing_to_hunt": ["About us. We sell things."]}, job)
+    assert "## Parts with nothing to hunt\n\n- About us. We sell things." in text
+    assert read_summary(text) == ([], [])
+    assert "Parts with nothing" not in _summary_text([], found, job)
+
+
+def test_a_rewrite_starts_from_every_quote(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write(ws, monkeypatch)
+    path = ws / "queries/H-0001" / RECORD
+    saved = json.loads(path.read_text())
+    entry = saved["queries"]["hunt.eql"]
+    entry |= {
+        "quotes": [GOOD["quote"], "It then slept."],
+        "quote": f"{GOOD['quote']}\nIt then slept.",
+    }
+    path.write_text(json.dumps(saved))
+    asked: list[Any] = []
+
+    def rewrite(text: str, old: dict[str, Any], *_: Any, **__: Any) -> None:
+        asked.append(old)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(command, "rewrite_hunt", rewrite)
+    args = [
+        "rewrite-hunt",
+        "H-0001",
+        str(ws.parent / "report.txt"),
+        "--note",
+        "x",
+        "--public-by",
+        "ana",
+    ]
+    run(monkeypatch, args)
+    assert asked[0]["quotes"] == [GOOD["quote"], "It then slept."]
+    assert saved_hunt(ws, "H-0001")[1]["quotes"] == asked[0]["quotes"]

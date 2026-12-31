@@ -18,6 +18,7 @@ from hecate_runner.generated_queries import RECORD
 from hecate_runner.lifecycle import find_hunt_path, parse_hunt_frontmatter
 from hecate_runner.report_drafts import (
     QUERY_FILE,
+    as_shown,
     awaiting_lab,
     earlier_runs,
     format_cost,
@@ -163,8 +164,7 @@ def rewrite_hunt_command(
         folder = query_directory(workspace, hunt_id)
         saved = json.loads(read_artifact(folder / RECORD, workspace))
         entry = saved["queries"][QUERY_FILE]
-        old = {"title": entry["title"], "quote": entry["quote"]}
-        old["query"] = read_artifact(folder / QUERY_FILE, workspace).strip()
+        old = as_shown(entry, read_artifact(folder / QUERY_FILE, workspace))
         path = find_hunt_path(workspace, hunt_id)
         status = parse_hunt_frontmatter(read_artifact(path, workspace))[0]["status"] if path else ""
     except (OSError, ValueError, KeyError, TypeError) as exc:
