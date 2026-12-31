@@ -10,6 +10,7 @@ import typer
 from hecate_agent.core import data_rules
 from hecate_agent.core.report_events import write_events
 from hecate_agent.core.report_hunts import repair_hunts
+from hecate_agent.core.report_sigma import write_sigma
 
 from hecate_runner.commands.report_hunts import (
     _PUBLIC_BY,
@@ -20,13 +21,20 @@ from hecate_runner.commands.report_hunts import (
     _stop,
 )
 from hecate_runner.generated_queries import RECORD
-from hecate_runner.report_drafts import format_cost, save_hunts, save_lab_result, saved_hunt
+from hecate_runner.report_drafts import (
+    SIGMA_FILE,
+    format_cost,
+    save_hunts,
+    save_lab_result,
+    saved_hunt,
+)
 from hecate_runner.report_lab import Lab, LabResult, lab
 from hecate_runner.slack_bot import review_hunt
 from hecate_runner.workspace_paths import normalize_hunt_id
 
 # Each hunt needs up to about 2,000 tokens of events, so a larger batch could be cut off.
 BATCH = 8
+SIGMA_BATCH = 16
 MISSED = "missed its test events"
 
 
@@ -91,8 +99,41 @@ def _for_repair(
     return hunt | {"problems": [problem]}
 
 
+def _sigma(
+    running: Lab, tested: dict[str, tuple[dict[str, str], dict[str, Any], LabResult]], provider: Any
+) -> dict[str, dict[str, Any]]:
+    """A Sigma version of each hunt, kept only if the lab gets the same results from both.
+
+    It is an extra: whatever goes wrong here is a reason, and never costs a hunt its lab result.
+    """
+    found: dict[str, dict[str, Any]] = {}
+    ids = list(tested)
+    for start in range(0, len(ids), SIGMA_BATCH):
+        batch = ids[start : start + SIGMA_BATCH]
+        try:
+            answers = write_sigma([tested[i][0] for i in batch], provider)
+        except Exception as exc:
+            answers = [{"problem": f"the call failed ({type(exc).__name__})"} for _ in batch]
+        found |= dict(zip(batch, answers, strict=True))
+    for i, sigma in found.items():
+        if sigma["problem"]:
+            continue
+        _, scenario, result = tested[i]
+        try:
+            if running.test(sigma["queries"]["elastic_eql"], scenario) != result:
+                sigma["problem"] = "in the lab it behaves differently from the hunt"
+        except RuntimeError:
+            sigma["problem"] = "the lab did not finish it"
+    return found
+
+
 def _keep(
-    workspace: Path, hunt_id: str, query: str, scenario: dict[str, Any], result: LabResult
+    workspace: Path,
+    hunt_id: str,
+    query: str,
+    scenario: dict[str, Any],
+    result: LabResult,
+    sigma: dict[str, Any] | None,
 ) -> None:
     untested = scenario["problems"]
     save_lab_result(
@@ -103,6 +144,7 @@ def _keep(
         events=f"no test events: {untested[0]}" if untested else "tested",
         also_matches=result.also_matches,
         scenario=None if untested else scenario,
+        sigma=sigma,
     )
 
 
@@ -115,6 +157,9 @@ def test_hunts_command(
         ),
     ] = None,
     public_by: str = _PUBLIC_BY,
+    sigma: Annotated[
+        bool, typer.Option(help="Also save a Sigma version of each hunt that finds its events.")
+    ] = True,
 ) -> None:
     """Test hunts on events a model writes from the report without seeing the queries.
 
@@ -144,13 +189,25 @@ def test_hunts_command(
                     changed = hunt["query"] != chosen[i]["hunt"]["query"]
                     if changed and not hunt["problems"]:
                         repaired[i] = (hunt, _try(running, hunt["query"], scenarios[i]))
+            versions: dict[str, dict[str, Any]] = {}
+            if sigma:
+                tested = {}
+                for i in ids:
+                    hunt, result = repaired.get(i, (chosen[i]["hunt"], results[i]))
+                    if not _reason(result) and not scenarios[i]["problems"]:
+                        tested[i] = (hunt, scenarios[i], result)
+                versions = _sigma(running, tested, provider)
     except (RuntimeError, ValueError) as exc:
         raise _stop(f"Nothing was recorded: {type(exc).__name__}: {exc}", 1) from exc
 
     failed = 0
     for i in ids:
         try:
-            _keep(workspace, i, chosen[i]["hunt"]["query"] + "\n", scenarios[i], results[i])
+            # A version made for the repaired query belongs to the new hunt, not to this one.
+            version = None if _reason(results[i]) else versions.get(i)
+            _keep(
+                workspace, i, chosen[i]["hunt"]["query"] + "\n", scenarios[i], results[i], version
+            )
         except ValueError as exc:
             failed += 1
             typer.echo(f"{i}: not recorded, because {exc}")
@@ -163,7 +220,7 @@ def test_hunts_command(
             kept = {key: saved[key] for key in ("report_sha256", "prompt_sha256", "model")}
             found = kept | {"hunts": [hunt], "rewrites": i, "note": note}
             (new,), _ = save_hunts(workspace, found, job.summary(), summarize=False)
-            _keep(workspace, new, hunt["query"] + "\n", scenarios[i], result)
+            _keep(workspace, new, hunt["query"] + "\n", scenarios[i], result, versions.get(i))
             done = review_hunt(
                 workspace,
                 i,
@@ -185,5 +242,11 @@ def test_hunts_command(
         f"{_count(len(ids), 'hunt')} tested, {failed} failed, {untested} without test events, "
         f"{format_cost(job.summary()['cost_usd'])}. The events are made up, so also try each hunt on real data."
     )
+    if sigma:
+        saved_as = sum(not version["problem"] for version in versions.values())
+        typer.echo(
+            f"{saved_as} of {_count(len(ids), 'hunt')} also in Sigma. See {SIGMA_FILE} beside the "
+            "query. Its queries for other targets have not been run."
+        )
     if failed:
         raise typer.Exit(1)

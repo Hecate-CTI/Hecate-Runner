@@ -62,3 +62,10 @@ and a harmless lookalike. The lab starts first, so nothing is paid for if it can
 
 The events are kept in `queries/H-XXXX/test-events.json`. The same model writes the hunts and the
 events, so it can be wrong the same way twice. A pass does not replace a run on real data.
+
+Each hunt that finds its events is also translated to Sigma, for about half a cent. The rule's
+Elastic form runs beside the hunt on the same events. If the results are the same, the rule and its
+queries for the other targets are saved in `queries/H-XXXX/sigma.md`. If not, the draft says why.
+Sequences and counts have no Sigma version. **Nobody has run the queries for other targets.** They
+are kept in a document so that approving the Elastic hunt never deploys them. Add `--no-sigma` to
+skip this.

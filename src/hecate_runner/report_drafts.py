@@ -13,6 +13,7 @@ from typing import Any
 from hecate_agent.core.field_inventory import FieldInventory
 from hecate_agent.core.hunt_ids import hunt_id_lock, next_hunt_id
 from hecate_agent.core.report_hunts import record
+from hecate_agent.core.sigma_transpiler import SigmaTranspiler
 
 from hecate_runner.data_labels import describe
 from hecate_runner.generated_queries import RECORD, SCHEMA
@@ -23,6 +24,8 @@ from hecate_runner.workspace_paths import query_directory, read_artifact, write_
 
 QUERY_FILE = "hunt.eql"
 EVENTS_FILE = "test-events.json"
+# A document on purpose: deploys and searches pick up .yml, .spl and the like, and nobody has run these.
+SIGMA_FILE = "sigma.md"
 
 
 def format_cost(cost_usd: float | None) -> str:
@@ -66,7 +69,33 @@ def checks_line(entry: dict[str, Any]) -> str:
         )
     else:
         field_scope = "known Elastic fields only"
-    return f"Checks: {checked}; {field_scope}; quote found in the report."
+    line = f"Checks: {checked}; {field_scope}; quote found in the report."
+    if "sigma" in entry:
+        none = entry["sigma"]
+        line += (
+            f" {_line(none[0].upper() + none[1:])}." if none else f" Sigma version: `{SIGMA_FILE}`."
+        )
+    return line
+
+
+def sigma_text(sigma: dict[str, Any]) -> str:
+    """The Sigma rule and its queries for other targets, for a person to copy."""
+    parts = [
+        "# Sigma version",
+        "A model translated the Elastic hunt. In the lab, this rule's Elastic form gave the same "
+        "results as the hunt on the same made-up events.",
+        _fenced(sigma["rule"].strip()),
+        "## Other targets",
+        "Converted from the rule. **Not run on any of these platforms.**",
+    ]
+    for target, state in sigma["conversions"].items():
+        name = SigmaTranspiler.TARGET_METADATA[target]["name"]
+        if target == "elastic_eql":
+            continue
+        parts.append(f"### {_line(name)}")
+        query = sigma["queries"].get(target)
+        parts.append(_fenced(query) if query else f"Not converted: {_line(state['error'])}")
+    return "\n\n".join(parts) + "\n"
 
 
 def _hunt_text(
@@ -212,10 +241,12 @@ def save_lab_result(
     also_matches: tuple[str, ...] = (),
     scenario: dict[str, Any] | None = None,
     inventory: FieldInventory | None = None,
+    sigma: dict[str, Any] | None = None,
 ) -> None:
     """Record a lab run of exactly this query, in its record and in the draft.
 
-    ``events`` is "tested", or why no test events were run. The events are kept beside the query.
+    ``events`` is "tested", or why no test events were run. The events are kept beside the query,
+    and so is a Sigma version, unless ``sigma`` has a ``problem``.
     """
     root = workspace / "hunts"
     with hunt_id_lock(root):
@@ -236,6 +267,8 @@ def save_lab_result(
             lab_run["inventory_status"] = inventory.status
             lab_run["inventory_source_sha256"] = inventory.source_sha256
         entry["lab_run"] = lab_run
+        if sigma is not None:
+            entry["sigma"] = f"No Sigma version: {sigma['problem']}" if sigma["problem"] else ""
         path = find_hunt_path(workspace, hunt_id)
         assert path is not None
         text = read_artifact(path, workspace).replace(old_line, checks_line(entry), 1)
@@ -250,6 +283,11 @@ def save_lab_result(
                 json.dumps(scenario, indent=2, ensure_ascii=False) + "\n",
                 workspace,
             )
+        sigma_path = query_directory(workspace, hunt_id) / SIGMA_FILE
+        if sigma is not None and sigma["problem"]:
+            sigma_path.unlink(missing_ok=True)
+        elif sigma is not None:
+            write_artifact(sigma_path, sigma_text(sigma), workspace)
         write_artifact(path, text, workspace)
 
 

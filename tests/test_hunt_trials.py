@@ -16,7 +16,7 @@ from typer.testing import CliRunner
 from hecate_runner.cli import app
 from hecate_runner.commands import hunt_trials as command
 from hecate_runner.generated_queries import RECORD, generated_query_blockers
-from hecate_runner.report_drafts import EVENTS_FILE, save_hunts
+from hecate_runner.report_drafts import EVENTS_FILE, SIGMA_FILE, save_hunts
 from hecate_runner.report_lab import LabResult
 
 REPORT = "one.exe ran.\nThen two.exe ran."
@@ -89,7 +89,7 @@ def run(
     monkeypatch: pytest.MonkeyPatch,
     judge: Callable[[str], LabResult],
     *replies: Any,
-    args: tuple[str, ...] = ("--public-by", "ana"),
+    args: tuple[str, ...] = ("--public-by", "ana", "--no-sigma"),
 ) -> tuple[Any, Replies]:
     class FakeLab:
         def run(self, text: str) -> LabResult:
@@ -228,3 +228,103 @@ def test_nothing_is_sent_for_a_private_report_or_another_reports_hunt(
     (ws.parent / "report.txt").write_text("Something else.")
     result, provider = run(ws, monkeypatch, lambda text: LabResult())
     assert result.exit_code == 2 and provider.asked == []
+
+
+WITH_SIGMA = ("--public-by", "ana")
+
+
+def rules(*names: str) -> dict[str, Any]:
+    logsource = {"category": "process_creation", "product": "windows"}
+    return {
+        "rules": [
+            {
+                "number": number,
+                "logsource": logsource,
+                "detection": {"s": {"Image|endswith": f"\\{name}"}, "condition": "s"},
+            }
+            for number, name in enumerate(names, 1)
+        ]
+    }
+
+
+def test_a_sigma_version_that_behaves_the_same_is_saved_as_a_document(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    different = LabResult(also_matches=("near miss 1: another",))
+    result, provider = run(
+        ws,
+        monkeypatch,
+        lambda text: different if "\\two.exe" in text else LabResult(),
+        scenarios(1, 2),
+        rules("one.exe", "two.exe"),
+        args=WITH_SIGMA,
+    )
+    assert result.exit_code == 0, result.output
+    assert len(provider.asked) == 2
+    text = (ws / "queries/H-0001" / SIGMA_FILE).read_text()
+    assert "Image|endswith" in text and "Splunk" in text and "Not run on" in text
+    assert SIGMA_FILE in draft(ws, "H-0001")
+    assert not (ws / "queries/H-0002" / SIGMA_FILE).exists()
+    assert "No Sigma version: in the lab it behaves differently" in draft(ws, "H-0002")
+    assert "1 of 2 hunts also in Sigma" in result.output
+    # Nothing that deploys or searches queries may pick up a conversion nobody has run.
+    names = {path.name for path in (ws / "queries/H-0001").iterdir()}
+    assert names == {RECORD, "hunt.eql", EVENTS_FILE, SIGMA_FILE}
+    assert generated_query_blockers(ws, "H-0001") == generated_query_blockers(ws, "H-0002") == []
+
+
+def test_only_hunts_that_found_their_events_get_a_sigma_version(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, provider = run(
+        ws, monkeypatch, lambda text: LabResult(), scenarios(1), rules("one.exe"), args=WITH_SIGMA
+    )
+    assert result.exit_code == 0, result.output
+    assert query("one.exe").replace('"', '\\"') in provider.asked[1]
+    assert "two.exe" not in provider.asked[1]
+    assert (ws / "queries/H-0001" / SIGMA_FILE).exists()
+
+
+def test_a_repaired_hunt_gets_the_sigma_version_of_its_new_query(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, provider = run(
+        ws,
+        monkeypatch,
+        lambda text: LabResult(missed=True) if "two.exe" in text else LabResult(),
+        scenarios(1, 2),
+        fixed("three.exe"),
+        rules("one.exe", "three.exe"),
+        args=WITH_SIGMA,
+    )
+    assert result.exit_code == 0, result.output
+    assert "three.exe" in provider.asked[2] and "two.exe" not in provider.asked[2]
+    assert "three.exe" in (ws / "queries/H-0003" / SIGMA_FILE).read_text()
+    assert not (ws / "queries/H-0002" / SIGMA_FILE).exists()
+
+
+def test_a_sigma_failure_never_costs_the_lab_results(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, _ = run(
+        ws,
+        monkeypatch,
+        lambda text: LabResult(),
+        scenarios(1, 2),
+        RuntimeError("x"),
+        args=WITH_SIGMA,
+    )
+    assert result.exit_code == 0, result.output
+    assert "No Sigma version: the call failed (RuntimeError)" in draft(ws, "H-0001")
+
+    def stuck(text: str) -> LabResult:
+        if "\\" in text:
+            raise RuntimeError("HTTP 500")
+        return LabResult()
+
+    result, _ = run(
+        ws, monkeypatch, stuck, scenarios(1, 2), rules("one.exe", "two.exe"), args=WITH_SIGMA
+    )
+    assert result.exit_code == 0, result.output
+    assert "No Sigma version: the lab did not finish it" in draft(ws, "H-0001")
+    assert entry(ws, "H-0001")["lab"] == "passed"
