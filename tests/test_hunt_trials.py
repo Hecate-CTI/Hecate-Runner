@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 from collections.abc import Callable
@@ -337,7 +338,10 @@ def test_reaching_the_cost_cap_keeps_what_the_lab_had_finished(
         monkeypatch.setenv("HECATE_RUN_COST_CAP_USD", "0.0001")  # the next call is refused
         return LabResult()
 
-    result, provider = run(ws, monkeypatch, judge, scenarios(1, 2), rules("x"), args=WITH_SIGMA)
+    # Outside the job that conftest puts around every test: only the outermost job stops at its end.
+    result, provider = contextvars.Context().run(
+        run, ws, monkeypatch, judge, scenarios(1, 2), rules("x"), args=WITH_SIGMA
+    )
     assert result.exit_code == 1
     assert len(provider.asked) == 1
     assert "Stopped early" in result.output and "cap" in result.output
