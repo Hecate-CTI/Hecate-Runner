@@ -73,7 +73,7 @@ Validate inputs without changing the host:
 
     python scripts/install-isolated-services.py --check \
       --runtime-stage /path/to/runtime-stage \
-      --workspace /path/to/Hecate-Public \
+      --workspace /path/to/private-workspace \
       --env-dir /path/to/private-role-env \
       --docker-socket /path/to/docker.sock
 
@@ -85,7 +85,7 @@ Alternatively, install the host's acl package if setfacl/getfacl are unavailable
 
     sudo scripts/install-systemd.sh \
       --runtime-stage /path/to/runtime-stage \
-      --workspace /path/to/Hecate-Public \
+      --workspace /path/to/private-workspace \
       --env-dir /path/to/private-role-env \
       --docker-socket /path/to/docker.sock \
       --operator YOUR_DESKTOP_ACCOUNT

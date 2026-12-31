@@ -1,0 +1,3 @@
+On a Windows workstation, winword.exe launched powershell.exe.
+Investigators found no evidence of data exfiltration.
+Administrators should review endpoint logs.

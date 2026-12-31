@@ -40,7 +40,7 @@ We provide a streamlined setup script that auto-detects your repository paths, b
 ```bash
 ./scripts/setup-services.sh \
   --core /path/to/Hecate-Core \
-  --workspace /path/to/Hecate-Public \
+  --workspace /path/to/private-workspace \
   --env-dir /etc/hecate \
   --docker-socket /var/run/docker.sock \
   --check    # Dry-run validation only
