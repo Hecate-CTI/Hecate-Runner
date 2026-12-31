@@ -66,8 +66,8 @@ def _hunt(workspace: Path, hunt_id: str) -> dict[str, Any]:
         events = json.loads(read_artifact(folder / EVENTS_FILE, workspace))
         if (
             not isinstance(events, dict)
-            or not isinstance(events.get("events"), list)
-            or not events["events"]
+            or not isinstance(events.get("match"), list)
+            or not events["match"]
         ):
             raise ValueError("missing test events")
     else:

@@ -4,12 +4,20 @@ import json
 from pathlib import Path
 
 import pytest
+from hecate_agent.core import data_rules
+from hecate_agent.core.report_events import write_events
 from typer.testing import CliRunner
 
 from hecate_runner.cli import app
-from hecate_runner.report_drafts import EVENTS_FILE, QUERY_FILE, SIGMA_FILE, save_lab_result
+from hecate_runner.report_drafts import (
+    EVENTS_FILE,
+    QUERY_FILE,
+    SIGMA_FILE,
+    save_lab_result,
+    saved_hunt,
+)
 from hecate_runner.slack_bot import review_hunt
-from tests.test_hunt_trials import REPORT, WANTED
+from tests.test_hunt_trials import REPORT, Replies, scenarios
 
 pytest_plugins = ("tests.test_hunt_trials",)
 
@@ -23,6 +31,12 @@ def approve(workspace: Path, hunt_id: str = "H-0001") -> None:
 
 def check(workspace: Path, *, tested: bool = True) -> None:
     query = (workspace / "queries/H-0001" / QUERY_FILE).read_text()
+    scenario = None
+    if tested:
+        _, hunt = saved_hunt(workspace, "H-0001")
+        with data_rules.job(data_rules.PUBLIC):
+            [scenario] = write_events(REPORT, [hunt], Replies(scenarios(1)))
+        assert not scenario["problems"]
     save_lab_result(
         workspace,
         "H-0001",
@@ -30,7 +44,7 @@ def check(workspace: Path, *, tested: bool = True) -> None:
         "",
         events="tested" if tested else "no test events: missing controls",
         also_matches=("lookalike: updater",) if tested else (),
-        scenario=WANTED if tested else None,
+        scenario=scenario,
         sigma={"problem": "", "rule": "title: Synthetic", "conversions": {}} if tested else None,
     )
 
@@ -55,6 +69,7 @@ def test_export_approved_report_hunt(ws: Path) -> None:
     assert hunt["lab"] == "passed"
     assert hunt["lab_run"]["events"] == "tested"
     assert hunt["test_events"] == json.loads((folder / EVENTS_FILE).read_text())
+    assert hunt["test_events"]["match"]
     assert hunt[SIGMA_FILE] == (folder / SIGMA_FILE).read_text()
     assert "lookalike: updater" in str(hunt["warnings"])
     assert "not run on other platforms" in str(hunt["warnings"])
@@ -128,4 +143,14 @@ def test_mixed_batch_writes_nothing(ws: Path) -> None:
     approve(ws)
     result = invoke(ws, "H-0001", "H-0002")
     assert result.exit_code == 2 and "H-0002" in result.output
+    assert not (ws / "pack.json").exists()
+
+
+@pytest.mark.parametrize("invalid", [{"events": [{}]}, {"match": []}, {"match": "invalid"}])
+def test_tested_hunt_requires_nonempty_match_list(ws: Path, invalid: dict) -> None:
+    check(ws)
+    approve(ws)
+    (ws / "queries/H-0001" / EVENTS_FILE).write_text(json.dumps(invalid))
+    result = invoke(ws, "H-0001")
+    assert result.exit_code == 2 and "missing test events" in result.output
     assert not (ws / "pack.json").exists()
