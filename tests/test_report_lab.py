@@ -131,6 +131,8 @@ def test_only_hunts_awaiting_review_run(saved: Path, monkeypatch: pytest.MonkeyP
         ("http.response.status_code", "long"),
         ("process.parent.pid", "long"),
         ("file.code_signature.signed", "boolean"),
+        ("process.code_signature.exists", "boolean"),
+        ("process.code_signature.trusted", "boolean"),
         ("winlog.event_data.IpAddress", "keyword"),
         ("process.name", "keyword"),
         ("o365.audit.ExternalAccess", "boolean"),

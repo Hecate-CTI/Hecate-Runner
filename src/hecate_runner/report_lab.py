@@ -26,6 +26,8 @@ RETRY_AFTER = 2
 START = datetime(2026, 1, 1, tzinfo=UTC)
 _BOOLEAN = {
     "file.code_signature.signed",
+    "process.code_signature.exists",
+    "process.code_signature.trusted",
     "container.security_context.privileged",
     "o365.audit.ExternalAccess",
     "azure.signinlogs.properties.is_interactive",
