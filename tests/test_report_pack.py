@@ -248,3 +248,21 @@ def test_a_pack_without_its_list_of_gaps_is_refused(ws: Path, damage: str) -> No
     result = invoke(ws, "H-0001")
     assert result.exit_code == 2 and "list of gaps" in result.output
     assert not (ws / "pack.json").exists()
+
+
+def test_a_pack_says_what_the_report_does_not_have(ws: Path) -> None:
+    check(ws)
+    path = ws / "queries/H-0001/generated.json"
+    data = json.loads(path.read_text())
+    evidence = {
+        "quotes": ["one.exe ran."],
+        "value_lines": ["Indicators: one.exe"],
+        "added": "It runs as a program.",
+        "not_in_report": ["two.exe"],
+    }
+    data["queries"][QUERY_FILE] |= evidence
+    path.write_text(json.dumps(data))
+    approve(ws)
+    assert invoke(ws, "H-0001").exit_code == 0
+    [hunt] = json.loads((ws / "pack.json").read_text())["hunts"]
+    assert {key: hunt[key] for key in evidence} == evidence

@@ -88,6 +88,11 @@ def _hunt(workspace: Path, hunt_id: str) -> dict[str, Any]:
         "reviewed_at": metadata.get("reviewed_at"),
         "query": query,
         "quote": quote,
+        **{
+            key: entry[key]
+            for key in ("quotes", "value_lines", "added", "not_in_report")
+            if key in entry
+        },
         "report_sha256": digest,
         "lab": entry["lab"],
         "lab_run": run,

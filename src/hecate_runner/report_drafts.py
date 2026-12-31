@@ -26,6 +26,7 @@ QUERY_FILE = "hunt.eql"
 EVENTS_FILE = "test-events.json"
 # A document on purpose: deploys and searches pick up .yml, .spl and the like, and nobody has run these.
 SIGMA_FILE = "sigma.md"
+LINES_SHOWN = 10  # some hunts look for ninety names
 
 
 def format_cost(cost_usd: float | None) -> str:
@@ -98,6 +99,24 @@ def sigma_text(sigma: dict[str, Any]) -> str:
     return "\n\n".join(parts) + "\n"
 
 
+def _quoted(lines: list[str]) -> str:
+    return "\n".join(f"> {_line(line)}" for line in lines if line.strip())
+
+
+def _basis(hunt_id: str, hunt: dict[str, Any]) -> list[str]:
+    """The report's own words first, then what is not from the report."""
+    found = [_quoted(hunt["quote"].splitlines())]
+    if lines := hunt.get("value_lines"):
+        found += ["Where the report gives the values in the query:", _quoted(lines[:LINES_SHOWN])]
+        if (more := len(lines) - LINES_SHOWN) > 0:
+            found.append(f"{more} more in `queries/{hunt_id}/{RECORD}`.")
+    if added := hunt.get("added"):
+        found.append(f"Hecate's own reasoning, not in the report: {_line(added)}")
+    if lacking := hunt.get("not_in_report"):
+        found.append(f"Not in the report: {_line(', '.join(lacking))}")
+    return found
+
+
 def _hunt_text(
     hunt_id: str, hunt: dict[str, Any], found: dict[str, Any], job: dict[str, Any], summary: str
 ) -> str:
@@ -147,7 +166,7 @@ def _hunt_text(
             hunt | {k: found[k] for k in ("inventory_status", "inventory_draft") if k in found}
         ),
         "## What it rests on",
-        "\n".join(f"> {_line(line)}" for line in hunt["quote"].splitlines() if line.strip()),
+        *_basis(hunt_id, hunt),
         "## Source",
         f"- Data: {describe(job)}\n- Report digest: {found['report_sha256']}{inventory_line}",
     ]
@@ -184,6 +203,7 @@ def _summary_text(ids: list[str], found: dict[str, Any], job: dict[str, Any]) ->
         inv_meta = (
             f"\n- Field inventory: {found['inventory_status']}{inv_draft} (digest: {inv_digest})"
         )
+    skipped = found.get("nothing_to_hunt")
     return "\n\n".join(
         [
             "# Hunts from one report",
@@ -194,6 +214,7 @@ def _summary_text(ids: list[str], found: dict[str, Any], job: dict[str, Any]) ->
             listing([gap(entry) for entry in found["not_covered"]]),
             "## Rejected",
             listing(rejected),
+            *(["## Parts with nothing to hunt", listing(list(map(_line, skipped)))] if skipped else []),
             "## Context, not hunted",
             listing([_line(entry) for entry in found["context"]]),
         ]
@@ -223,12 +244,23 @@ def _saved(workspace: Path, hunt_id: str) -> tuple[dict[str, Any], str]:
     return dict(saved), query
 
 
-def saved_hunt(workspace: Path, hunt_id: str) -> tuple[dict[str, Any], dict[str, str]]:
+def saved_hunt(workspace: Path, hunt_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
     """A hunt awaiting review: its record, and its title, quote and query."""
     query = awaiting_lab(workspace, hunt_id)
     saved, _ = _saved(workspace, hunt_id)
     entry = saved["queries"][QUERY_FILE]
-    return saved, {"title": entry["title"], "quote": entry["quote"], "query": query.strip()}
+    return saved, as_shown(entry, query)
+
+
+def as_shown(entry: dict[str, Any], query: str) -> dict[str, Any]:
+    """A saved hunt as a model is shown it. An older record has one quote."""
+    return {
+        "title": entry["title"],
+        "quote": entry["quote"],
+        "quotes": entry.get("quotes") or [entry["quote"]],
+        "added": entry.get("added") or "",
+        "query": query.strip(),
+    }
 
 
 def awaiting_lab(workspace: Path, hunt_id: str) -> str:
