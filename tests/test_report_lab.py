@@ -133,6 +133,13 @@ def test_only_hunts_awaiting_review_run(saved: Path, monkeypatch: pytest.MonkeyP
         ("file.code_signature.signed", "boolean"),
         ("winlog.event_data.IpAddress", "keyword"),
         ("process.name", "keyword"),
+        ("o365.audit.ExternalAccess", "boolean"),
+        ("azure.signinlogs.properties.is_interactive", "boolean"),
+        ("azure.signinlogs.properties.device_detail.is_managed", "boolean"),
+        ("azure.signinlogs.properties.status.error_code", "long"),
+        ("azure.signinlogs.caller_ip_address", "ip"),
+        ("azure.graphactivitylogs.properties.client_auth_method", "long"),
+        ("azure.graphactivitylogs.properties.token_issued_at", "date"),
     ],
 )
 def test_field_types_follow_the_common_schema(name: str, kind: str) -> None:
@@ -213,6 +220,37 @@ def scenario(match: str, near: str, other: str) -> dict[str, Any]:
         "lookalike": {"what": "other", "events": one(other)},
         "problems": [],
     }
+
+
+@pytest.mark.skipif(
+    not os.environ.get("HECATE_TEST_LAB"), reason="needs Docker; set HECATE_TEST_LAB=1"
+)
+def test_the_real_lab_runs_microsoft_cloud_hunts() -> None:
+    def one(**changed: Any) -> list[dict[str, Any]]:
+        fields = {
+            "event.category": "authentication",
+            "event.dataset": "azure.signinlogs",
+            "user.name": "ana@example.com",
+            "azure.signinlogs.properties.status.error_code": 0,
+            "azure.signinlogs.properties.is_interactive": True,
+        }
+        return [{"after_seconds": 0, "fields": fields | changed}]
+
+    failed = {"azure.signinlogs.properties.status.error_code": 50126}
+    background = {"azure.signinlogs.properties.is_interactive": False}
+    events = {
+        "match": one(),
+        "near_misses": [{"what": "wrong password", "events": one(**failed)}],
+        "lookalike": {"what": "background sign-in", "events": one(**background)},
+        "problems": [],
+    }
+    query = (
+        'any where event.dataset == "azure.signinlogs" '
+        "and azure.signinlogs.properties.status.error_code == 0 "
+        "and azure.signinlogs.properties.is_interactive == true"
+    )
+    with report_lab.lab() as running:
+        assert running.test(query, events) == report_lab.LabResult()
 
 
 def test_repeated_events_are_written_out_at_their_own_times() -> None:

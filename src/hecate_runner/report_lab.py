@@ -24,7 +24,13 @@ INDEX = "report-hunts"
 SCENARIO = "lab.scenario"
 RETRY_AFTER = 2
 START = datetime(2026, 1, 1, tzinfo=UTC)
-_BOOLEAN = {"file.code_signature.signed", "container.security_context.privileged"}
+_BOOLEAN = {
+    "file.code_signature.signed",
+    "container.security_context.privileged",
+    "o365.audit.ExternalAccess",
+    "azure.signinlogs.properties.is_interactive",
+    "azure.signinlogs.properties.device_detail.is_managed",
+}
 _INT_TYPES = frozenset({"long", "integer", "short", "byte", "unsigned_long"})
 _FLOAT_TYPES = frozenset({"float", "double", "half_float", "scaled_float"})
 _TEXT_TYPES = frozenset({"keyword", "constant_keyword", "wildcard", "text", "match_only_text"})
@@ -42,15 +48,15 @@ _NEUTRAL: dict[str, Any] = {
 
 def field_type(name: str) -> str:
     """The type the Elastic Common Schema gives a field. Event-log fields are all keywords."""
-    if name == "@timestamp":
+    if name in {"@timestamp", "azure.graphactivitylogs.properties.token_issued_at"}:
         return "date"
     if name in _BOOLEAN:
         return "boolean"
     if name.startswith("winlog."):
         return "keyword"
-    if name.endswith(".ip"):
+    if name.endswith((".ip", ".caller_ip_address")):
         return "ip"
-    if name.endswith((".port", ".pid", ".status_code")):
+    if name.endswith((".port", ".pid", ".status_code", ".error_code", ".client_auth_method")):
         return "long"
     return "keyword"
 
