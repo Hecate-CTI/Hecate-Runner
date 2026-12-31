@@ -1,7 +1,9 @@
 """Report packs use real draft, lab-record and approval writers with synthetic inputs."""
 
+import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from hecate_agent.core import data_rules
@@ -13,6 +15,7 @@ from hecate_runner.report_drafts import (
     EVENTS_FILE,
     QUERY_FILE,
     SIGMA_FILE,
+    save_hunts,
     save_lab_result,
     saved_hunt,
 )
@@ -54,8 +57,6 @@ def invoke(workspace: Path, *ids: str):
 
 
 def test_export_approved_report_hunt(ws: Path) -> None:
-    import hashlib
-
     check(ws)
     approve(ws)
     result = invoke(ws, "H-0001")
@@ -153,4 +154,97 @@ def test_tested_hunt_requires_nonempty_match_list(ws: Path, invalid: dict) -> No
     (ws / "queries/H-0001" / EVENTS_FILE).write_text(json.dumps(invalid))
     result = invoke(ws, "H-0001")
     assert result.exit_code == 2 and "missing test events" in result.output
+    assert not (ws / "pack.json").exists()
+
+
+DIGEST = hashlib.sha256(REPORT.encode()).hexdigest()
+GAPS = [
+    {"behaviour": "Pasted <a string> into 1ty[.]me", "reason": "no `clipboard`\n## Rejected"},
+    "Token theft",
+]
+
+
+def save(ws: Path, *titles: str, gaps: Any = (), rewrites: str = "") -> list[str]:
+    """Another run of the same report, or a rewrite of one of its hunts."""
+    checks = {"parses": None, "parse_error": None, "unknown_fields": [], "quote_in_report": True}
+    hunts = [
+        {
+            "title": title,
+            "quote": "one.exe ran.",
+            "query": f'process where process.name : "{title}"',
+        }
+        | checks
+        for title in titles
+    ]
+    found = {"hunts": hunts, "rejected": [], "not_covered": list(gaps), "context": []}
+    found |= {"report_sha256": DIGEST, "prompt_sha256": "1" * 64, "model": "made-up"}
+    if rewrites:
+        found |= {"rewrites": rewrites, "note": "Narrower."}
+    job = {"label": "public", "generated": "cloud", "models": {"made-up": "cloud"}, "cost_usd": 0}
+    return save_hunts(ws, found, job, summarize=not rewrites)[0]
+
+
+def passed(ws: Path, hunt_id: str) -> None:
+    text = (ws / "queries" / hunt_id / QUERY_FILE).read_text()
+    save_lab_result(ws, hunt_id, text, "", events="no test events: made up")
+    approve(ws, hunt_id)
+
+
+def reports(ws: Path) -> list[dict[str, Any]]:
+    return json.loads((ws / "pack.json").read_text())["reports"]
+
+
+def test_a_pack_lists_what_its_run_of_the_report_did_not_cover(ws: Path) -> None:
+    three, four = save(ws, "three.exe", "four.exe", gaps=GAPS)
+    passed(ws, three)
+    assert review_hunt(ws, four, approve=False, reviewer="Ana")["ok"]
+    result = invoke(ws, three)
+    assert result.exit_code == 0, result.output
+    assert "2 gaps" in result.output and "1 other hunt" in result.output
+    [report] = reports(ws)
+    assert report["report_sha256"] == DIGEST
+    assert report["not_covered"] == [
+        "Pasted <a string> into 1ty[.]me: no `clipboard` ## Rejected",
+        "Token theft",
+    ]
+    # A hunt that was written but is not in the pack is not covered by it either.
+    assert report["hunts_not_in_pack"] == [
+        {"hunt_id": four, "title": "four.exe", "status": "suppressed"}
+    ]
+
+
+def test_a_rewritten_hunt_keeps_the_gaps_of_its_first_version(ws: Path) -> None:
+    [three] = save(ws, "three.exe", gaps=GAPS)
+    [new] = save(ws, "five.exe", rewrites=three)
+    assert review_hunt(ws, three, approve=False, reviewer="Ana")["ok"]
+    [newer] = save(ws, "six.exe", rewrites=new)
+    assert review_hunt(ws, new, approve=False, reviewer="Ana")["ok"]
+    passed(ws, newer)
+    assert invoke(ws, newer).exit_code == 0
+    [report] = reports(ws)
+    assert len(report["not_covered"]) == 2
+    assert report["hunts_not_in_pack"] == []  # both were replaced by the one in the pack
+
+
+def test_two_runs_of_a_report_are_listed_apart_and_no_gaps_is_an_empty_list(ws: Path) -> None:
+    [three] = save(ws, "three.exe", gaps=GAPS)
+    passed(ws, "H-0001")
+    passed(ws, three)
+    assert invoke(ws, "H-0001", three).exit_code == 0
+    first, second = reports(ws)
+    assert first["not_covered"] == [] and len(second["not_covered"]) == 2
+    assert [hunt["hunt_id"] for hunt in first["hunts_not_in_pack"]] == ["H-0002"]
+
+
+@pytest.mark.parametrize("damage", ["missing", "no section", "another report"])
+def test_a_pack_without_its_list_of_gaps_is_refused(ws: Path, damage: str) -> None:
+    passed(ws, "H-0001")
+    [summary] = (ws / "research").glob("report-*.md")
+    if damage == "missing":
+        summary.unlink()
+    else:
+        old, new = ("## Not covered", "## Notes") if damage == "no section" else (DIGEST, "f" * 64)
+        summary.write_text(summary.read_text().replace(old, new))
+    result = invoke(ws, "H-0001")
+    assert result.exit_code == 2 and "list of gaps" in result.output
     assert not (ws / "pack.json").exists()
