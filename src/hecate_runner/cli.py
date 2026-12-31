@@ -73,6 +73,7 @@ from hecate_runner.commands.report_hunts import (
     report_hunts_command,
     rewrite_hunt_command,
 )
+from hecate_runner.commands.report_pack import report_pack_command
 from hecate_runner.commands.siem import (
     audit_siem_cmd,
     drift_history_cmd,
@@ -140,6 +141,7 @@ app.command("generate-pack")(generate_pack)
 app.command("extract-behaviors")(extract_command)
 app.command("compile-hunts")(compile_command)
 app.command("report-hunts")(report_hunts_command)
+app.command("report-pack")(report_pack_command)
 app.command("rewrite-hunt")(rewrite_hunt_command)
 app.command("lab-check")(lab_check_command)
 app.command("test-hunts")(test_hunts_command)
