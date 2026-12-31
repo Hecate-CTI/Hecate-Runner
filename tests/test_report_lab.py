@@ -156,11 +156,26 @@ def test_only_a_refusal_counts_as_a_failed_query(
     monkeypatch: pytest.MonkeyPatch, body: dict[str, Any], status: int, expected: str | None
 ) -> None:
     monkeypatch.setattr(report_lab, "_docker", lambda *a, **k: f"{json.dumps(body)}\n{status}")
+    monkeypatch.setattr(report_lab, "RETRY_AFTER", 0)
     if expected is None:
         with pytest.raises(RuntimeError):
             report_lab._search("lab", "any where true")
     else:
         assert report_lab._search("lab", "any where true") == (expected, 0)
+
+
+def test_one_hiccup_is_tried_again_and_two_are_an_error_that_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fine = json.dumps({"is_partial": False, "is_running": False, "timed_out": False}) + "\n200"
+    broken = json.dumps({"error": {"reason": "too busy"}}) + "\n500"
+    replies = [broken, fine, broken, broken]
+    monkeypatch.setattr(report_lab, "_docker", lambda *a, **k: replies.pop(0))
+    monkeypatch.setattr(report_lab, "RETRY_AFTER", 0)
+    assert report_lab._search("lab", "any where true") == ("", 0)
+    with pytest.raises(RuntimeError, match="too busy"):
+        report_lab._search("lab", "any where true")
+    assert replies == []
 
 
 def test_a_lab_that_cannot_load_its_event_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -200,14 +215,22 @@ def scenario(match: str, near: str, other: str) -> dict[str, Any]:
     }
 
 
-def test_the_verdict_names_what_was_missed_and_what_wrongly_matched() -> None:
+def test_repeated_events_are_written_out_at_their_own_times() -> None:
+    often = {"after_seconds": 10, "fields": {"host.id": "a"}, "repeat": 3, "every_seconds": 0.5}
+    rows = report_lab.rows("1/match", [often, {"after_seconds": 0, "fields": {"host.id": "b"}}])
+    assert len(rows) == 4
+    times = [row["@timestamp"][17:21] for row in rows.values() if row["host.id"] == "a"]
+    assert times == ["10+0", "10.5", "11+0"]
+    assert {row[report_lab.SCENARIO] for row in rows.values()} == {"1/match"}
+
+
+def test_the_result_names_what_was_missed_and_what_wrongly_matched() -> None:
     hits = {"match": 0, "near miss 1": 2, "lookalike": 0}
     names = {"near miss 1": "not a document", "lookalike": "autosave"}
-    assert report_lab.verdict(hits, names) == [
-        "missed the activity",
-        "also matches near miss 1: not a document",
-    ]
-    assert report_lab.verdict({"match": 1, "near miss 1": 0, "lookalike": 0}, names) == []
+    result = report_lab.judge(hits, names)
+    assert (result.missed, result.also_matches) == (True, ("near miss 1: not a document",))
+    clean = report_lab.judge({"match": 1, "near miss 1": 0, "lookalike": 0}, names)
+    assert clean == report_lab.LabResult()
 
 
 @pytest.mark.skipif(
@@ -219,16 +242,25 @@ def test_the_real_lab_finds_the_activity_and_keeps_scenarios_apart() -> None:
         'sequence by host.id with maxspan=1m [process where process.name == "bad.exe"] '
         '[process where process.name == "good.exe"]'
     )
-    cases = {
-        "right": (query, scenario("bad.exe", "good.exe", "other.exe")),
-        "blind": (query, scenario("good.exe", "bad.exe", "other.exe")),
+    with report_lab.lab() as running:
+        right = running.test(query, scenario("bad.exe", "good.exe", "other.exe"))
+        blind = running.test(query, scenario("good.exe", "bad.exe", "other.exe"))
         # Its two halves exist only in different scenarios, so nothing may match.
-        "apart": (pair, scenario("bad.exe", "good.exe", "other.exe")),
-    }
-    found = report_lab.run_scenarios(cases)
-    assert found["right"] == []
-    assert found["blind"] == ["missed the activity", "also matches near miss 1: near"]
-    assert found["apart"] == ["missed the activity"]
+        apart = running.test(pair, scenario("bad.exe", "good.exe", "other.exe"))
+        counted = (
+            "sequence by host.id with maxspan=5s "
+            + '[process where process.name == "bad.exe"] with runs=100'
+        )
+        burst = scenario("bad.exe", "good.exe", "other.exe")
+        burst["match"][0] |= {"repeat": 300, "every_seconds": 0.01}
+        many = running.test(counted, burst)
+        address = 'network where source.ip in ("10.0.0.1")'
+        refused = running.test(address, scenario("bad.exe", "good.exe", "other.exe"))
+    assert right == report_lab.LabResult()
+    assert (blind.missed, blind.also_matches) == (True, ("near miss 1: near",))
+    assert (apart.missed, apart.also_matches) == (True, ())
+    assert many == report_lab.LabResult()
+    assert "must be [ip]" in refused.error
 
 
 def test_inventory_mapping_handles_multifields_aliases_and_custom_types() -> None:

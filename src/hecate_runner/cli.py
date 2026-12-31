@@ -64,6 +64,7 @@ from hecate_runner.commands.doctor import (
     _tavily_key_available,  # noqa: F401
     doctor,
 )
+from hecate_runner.commands.hunt_trials import test_hunts_command
 from hecate_runner.commands.publication import publish_review, source_review
 from hecate_runner.commands.release import release_app
 from hecate_runner.commands.replay import purple_exercise_cmd, replay_challenge, replay_check
@@ -141,6 +142,7 @@ app.command("compile-hunts")(compile_command)
 app.command("report-hunts")(report_hunts_command)
 app.command("rewrite-hunt")(rewrite_hunt_command)
 app.command("lab-check")(lab_check_command)
+app.command("test-hunts")(test_hunts_command)
 app.command("publish-review")(publish_review)
 app.command("source-review")(source_review)
 app.add_typer(release_app, name="release")

@@ -1,14 +1,17 @@
 """Run saved report hunts on one disposable Elastic node that has no network.
 
-A pass means Elasticsearch accepted the exact saved query and ran it over an index holding
-every field Hecate knows. It does not mean the hunt finds the activity: no event here is
-meant to match.
+``run`` shows that Elasticsearch accepts the exact saved query and runs it over an index holding
+every field Hecate knows. ``test`` also shows whether it finds the test events written for it.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -19,6 +22,8 @@ from hecate_runner.pack_lab import _create_index, _docker, _node, _request
 
 INDEX = "report-hunts"
 SCENARIO = "lab.scenario"
+RETRY_AFTER = 2
+START = datetime(2026, 1, 1, tzinfo=UTC)
 _BOOLEAN = {"file.code_signature.signed", "container.security_context.privileged"}
 _INT_TYPES = frozenset({"long", "integer", "short", "byte", "unsigned_long"})
 _FLOAT_TYPES = frozenset({"float", "double", "half_float", "scaled_float"})
@@ -114,8 +119,11 @@ def _inventory_mapping_and_event(
     return properties, event
 
 
-def _search(cid: str, query: str, scenario: str = "") -> tuple[str, int]:
-    """Why Elasticsearch refused the query, if it did, and how many times the query matched."""
+def _search(cid: str, query: str, scenario: str = "", tries: int = 2) -> tuple[str, int]:
+    """Why Elasticsearch refused the query, if it did, and how many times the query matched.
+
+    A query that did not finish is tried once more, so one hiccup does not discard a paid run.
+    """
     body: dict[str, Any] = {"query": query, "size": 10}
     if scenario:  # applied before the query, so a sequence cannot join two scenarios
         body["filter"] = {"term": {SCENARIO: scenario}}
@@ -141,7 +149,11 @@ def _search(cid: str, query: str, scenario: str = "") -> tuple[str, int]:
         or answer.get("timed_out")
         or answer.get("shard_failures")
     ):
-        raise RuntimeError(f"The lab did not finish a query (HTTP {status})")
+        if tries > 1:
+            time.sleep(RETRY_AFTER)
+            return _search(cid, query, scenario, tries - 1)
+        reason = " ".join(str(answer.get("error") or "no reason given").split())[:300]
+        raise RuntimeError(f"The lab did not finish a query (HTTP {status}): {reason}")
     hits = answer.get("hits") or {}
     return "", len(hits.get("events") or hits.get("sequences") or [])
 
@@ -162,10 +174,80 @@ def _index(cid: str) -> dict[str, str]:
     return types
 
 
+@dataclass(frozen=True)
+class LabResult:
+    """One query in the lab. ``error`` is why Elasticsearch refused it, or empty if it ran."""
+
+    error: str = ""
+    missed: bool = False
+    also_matches: tuple[str, ...] = ()
+
+
+def judge(hits: dict[str, int], names: dict[str, str]) -> LabResult:
+    """Did the query miss the activity, or match something that is not it?"""
+    wrong = tuple(f"{key}: {names[key]}" for key in names if hits[key])
+    return LabResult(missed=not hits["match"], also_matches=wrong)
+
+
+def rows(tag: str, events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """One scenario's events as documents, with a repeated event written out each time."""
+    found = {}
+    for n, event in enumerate(events):
+        for again in range(event.get("repeat", 1)):
+            after = event["after_seconds"] + again * event.get("every_seconds", 1)
+            found[f"{tag}/{n}/{again}"] = event["fields"] | {
+                "@timestamp": (START + timedelta(seconds=after)).isoformat(),
+                SCENARIO: tag,
+            }
+    return found
+
+
+class Lab:
+    """A running lab. Every query sees only the events of its own scenario."""
+
+    def __init__(self, cid: str) -> None:
+        self._cid = cid
+        self._runs = 0
+        types = _index(cid)
+        _load(cid, {"neutral": {name: _NEUTRAL[kind] for name, kind in types.items()}})
+
+    def run(self, query: str) -> LabResult:
+        """Does Elasticsearch accept the query and run it to the end?"""
+        return LabResult(error=_search(self._cid, query)[0])
+
+    def test(self, query: str, scenario: dict[str, Any]) -> LabResult:
+        """Run a query over the real activity, each near miss and the harmless lookalike."""
+        if (refused := self.run(query)).error:
+            return refused
+        self._runs += 1
+        other = scenario["lookalike"]
+        groups = {"match": scenario["match"], "lookalike": other["events"]}
+        names = {}
+        for n, near in enumerate(scenario["near_misses"], 1):
+            groups[f"near miss {n}"] = near["events"]
+            names[f"near miss {n}"] = near["what"]
+        names["lookalike"] = other["what"]
+        hits = {}
+        for group, events in groups.items():
+            tag = f"{self._runs}/{group}"
+            _load(self._cid, rows(tag, events))
+            error, hits[group] = _search(self._cid, query, tag)
+            if error:
+                return LabResult(error=error)
+        return judge(hits, names)
+
+
+@contextmanager
+def lab() -> Iterator[Lab]:
+    """Start the lab. If it breaks, that is an error and never a result."""
+    with _node() as cid:
+        yield Lab(cid)
+
+
 def run_queries(
     queries: dict[str, str], *, inventory: FieldInventory | None = None
 ) -> dict[str, str]:
-    """Run each query. A lab that breaks is an error, never a result."""
+    """Why Elasticsearch refused each query, or an empty string for each that ran."""
     if inventory is not None:
         if not inventory.queryable_fields():
             raise ValueError("Field inventory has no queryable fields")
@@ -174,48 +256,5 @@ def run_queries(
             _create_index(cid, INDEX, properties | {SCENARIO: {"type": "keyword"}})
             _load(cid, {"neutral": event})
             return {name: _search(cid, query)[0] for name, query in queries.items()}
-    with _node() as cid:
-        types = _index(cid)
-        _load(cid, {"neutral": {name: _NEUTRAL[kind] for name, kind in types.items()}})
-        return {name: _search(cid, query)[0] for name, query in queries.items()}
-
-
-def verdict(hits: dict[str, int], names: dict[str, str]) -> list[str]:
-    """What a hunt got wrong: it missed the activity, or it matched something that is not it."""
-    wrong = [] if hits["match"] else ["missed the activity"]
-    return wrong + [f"also matches {key}: {names[key]}" for key in names if hits[key]]
-
-
-def run_scenarios(cases: dict[str, tuple[str, dict[str, Any]]]) -> dict[str, list[str]]:
-    """Run each hunt over its own test events, one scenario at a time."""
-    start = datetime(2026, 1, 1, tzinfo=UTC)
-    with _node() as cid:
-        _index(cid)
-        results = {}
-        for number, (case, (query, scenario)) in enumerate(cases.items()):
-            other = scenario["lookalike"]
-            groups = {"match": scenario["match"], "lookalike": other["events"]}
-            names = {}
-            for n, near in enumerate(scenario["near_misses"], 1):
-                groups[f"near miss {n}"] = near["events"]
-                names[f"near miss {n}"] = near["what"]
-            names["lookalike"] = other["what"]
-            hits = {}
-            for group, events in groups.items():
-                tag = f"{number}/{group}"
-                rows = {
-                    f"{tag}/{n}": event["fields"]
-                    | {
-                        "@timestamp": (
-                            start + timedelta(seconds=event["after_seconds"])
-                        ).isoformat(),
-                        SCENARIO: tag,
-                    }
-                    for n, event in enumerate(events)
-                }
-                _load(cid, rows)
-                error, hits[group] = _search(cid, query, tag)
-                if error:
-                    raise ValueError(f"Elasticsearch refused a query: {error}")
-            results[case] = verdict(hits, names)
-        return results
+    with lab() as running:
+        return {name: running.run(query).error for name, query in queries.items()}
