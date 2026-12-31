@@ -20,6 +20,7 @@ from hecate_runner.report_drafts import (
     QUERY_FILE,
     awaiting_lab,
     earlier_runs,
+    format_cost,
     save_hunts,
     save_lab_result,
 )
@@ -118,7 +119,7 @@ def report_hunts_command(
     typer.echo(
         f"{_count(len(ids), 'hunt')} to review ({unchecked} not checked by a parser), "
         f"{_count(len(found['not_covered']), 'gap')}, {len(found['rejected'])} rejected, "
-        f"${job.summary()['cost_usd']:.2f}. Read research/{summary} first."
+        f"{format_cost(job.summary()['cost_usd'])}. Read research/{summary} first."
     )
 
 
@@ -177,9 +178,11 @@ def lab_check_command(
             help="Hunts to run. Without any, every report hunt that has no lab result yet."
         ),
     ] = None,
+    inventory: Path | None = _INVENTORY,
 ) -> None:
     """Run the exact saved queries in a throwaway Elastic node with no network. Free, no model."""
     workspace = Path(Settings().hecate_workspace)
+    loaded_inventory = _load_inventory(inventory)
     queries: dict[str, str] = {}
     skipped = 0
     if hunt_ids:
@@ -202,13 +205,17 @@ def lab_check_command(
         typer.echo("No hunt is waiting for a lab run." + left_out)
         return
     try:
-        results = run_queries(queries)
+        results = (
+            run_queries(queries)
+            if loaded_inventory is None
+            else run_queries(queries, inventory=loaded_inventory)
+        )
     except (RuntimeError, ValueError) as exc:
         raise _stop(f"Nothing was recorded, because the lab failed: {exc}", 1) from exc
     failed = 0
     for hunt_id, error in results.items():
         try:
-            save_lab_result(workspace, hunt_id, queries[hunt_id], error)
+            save_lab_result(workspace, hunt_id, queries[hunt_id], error, inventory=loaded_inventory)
         except ValueError as exc:
             error = f"not recorded, because {exc}"
         failed += bool(error)

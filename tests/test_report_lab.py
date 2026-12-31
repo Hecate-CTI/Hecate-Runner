@@ -160,7 +160,7 @@ def test_only_a_refusal_counts_as_a_failed_query(
         with pytest.raises(RuntimeError):
             report_lab._search("lab", "any where true")
     else:
-        assert report_lab._search("lab", "any where true") == expected
+        assert report_lab._search("lab", "any where true") == (expected, 0)
 
 
 def test_a_lab_that_cannot_load_its_event_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -185,3 +185,135 @@ def test_the_real_lab_tells_good_queries_from_bad_ones() -> None:
     }
     results = report_lab.run_queries(queries)
     assert {name for name, error in results.items() if not error} == {"plain", "runs", "range"}
+
+
+def scenario(match: str, near: str, other: str) -> dict[str, Any]:
+    def one(name: str) -> list[dict[str, Any]]:
+        fields = {"event.category": "process", "host.id": "a", "process.name": name}
+        return [{"after_seconds": 0, "fields": fields}]
+
+    return {
+        "match": one(match),
+        "near_misses": [{"what": "near", "events": one(near)}],
+        "lookalike": {"what": "other", "events": one(other)},
+        "problems": [],
+    }
+
+
+def test_the_verdict_names_what_was_missed_and_what_wrongly_matched() -> None:
+    hits = {"match": 0, "near miss 1": 2, "lookalike": 0}
+    names = {"near miss 1": "not a document", "lookalike": "autosave"}
+    assert report_lab.verdict(hits, names) == [
+        "missed the activity",
+        "also matches near miss 1: not a document",
+    ]
+    assert report_lab.verdict({"match": 1, "near miss 1": 0, "lookalike": 0}, names) == []
+
+
+@pytest.mark.skipif(
+    not os.environ.get("HECATE_TEST_LAB"), reason="needs Docker; set HECATE_TEST_LAB=1"
+)
+def test_the_real_lab_finds_the_activity_and_keeps_scenarios_apart() -> None:
+    query = 'process where process.name == "bad.exe"'
+    pair = (
+        'sequence by host.id with maxspan=1m [process where process.name == "bad.exe"] '
+        '[process where process.name == "good.exe"]'
+    )
+    cases = {
+        "right": (query, scenario("bad.exe", "good.exe", "other.exe")),
+        "blind": (query, scenario("good.exe", "bad.exe", "other.exe")),
+        # Its two halves exist only in different scenarios, so nothing may match.
+        "apart": (pair, scenario("bad.exe", "good.exe", "other.exe")),
+    }
+    found = report_lab.run_scenarios(cases)
+    assert found["right"] == []
+    assert found["blind"] == ["missed the activity", "also matches near miss 1: near"]
+    assert found["apart"] == ["missed the activity"]
+
+
+def test_inventory_mapping_handles_multifields_aliases_and_custom_types() -> None:
+    from hecate_agent.core.field_inventory import (
+        FIELD_INVENTORY_SCHEMA_VERSION,
+        FieldEntry,
+        FieldInventory,
+    )
+
+    inv = FieldInventory(
+        schema_version=FIELD_INVENTORY_SCHEMA_VERSION,
+        status="declared",
+        draft=True,
+        source_sha256="c" * 64,
+        fields={
+            "@timestamp": FieldEntry(type="date"),
+            "winlog.event_id": FieldEntry(type="keyword"),
+            "process.command_line": FieldEntry(type="text"),
+            "process.command_line.keyword": FieldEntry(
+                type="keyword", multi_field_of="process.command_line"
+            ),
+            "metric.ratio": FieldEntry(type="scaled_float"),
+            "tag.const": FieldEntry(type="constant_keyword"),
+            "host.alias_name": FieldEntry(type="alias", notes="alias for host.hostname"),
+            "host.hostname": FieldEntry(type="keyword"),
+            "raw.disabled": FieldEntry(
+                type="object", searchable=False, indexed=False, enabled=False
+            ),
+        },
+    )
+    props, event = report_lab._inventory_mapping_and_event(inv)
+    assert props["winlog.event_id"] == {"type": "keyword"}
+    assert props["process.command_line"] == {
+        "type": "text",
+        "fields": {"keyword": {"type": "keyword"}},
+    }
+    assert "process.command_line.keyword" not in props
+    assert "process.command_line.keyword" not in event
+    assert props["host.alias_name"] == {"type": "alias", "path": "host.hostname"}
+    assert "host.alias_name" not in event
+    assert props["metric.ratio"] == {"type": "scaled_float", "scaling_factor": 100}
+    assert event["metric.ratio"] == 0.0
+    assert props["tag.const"] == {"type": "constant_keyword", "value": "hecate-lab"}
+    assert "raw.disabled" not in props
+
+
+def test_lab_check_forwards_inventory_and_formats_subcent_cost(
+    saved: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hecate_agent.core.field_inventory import (
+        FIELD_INVENTORY_SCHEMA_VERSION,
+        FieldEntry,
+        FieldInventory,
+    )
+
+    from hecate_runner.report_drafts import format_cost
+
+    assert format_cost(0.002) == "$0.0020"
+    assert format_cost(0.04) == "$0.04"
+    assert format_cost(0.0) == "$0.00"
+
+    inv = FieldInventory(
+        schema_version=FIELD_INVENTORY_SCHEMA_VERSION,
+        status="declared",
+        draft=True,
+        source_sha256="d" * 64,
+        fields={"winlog.event_id": FieldEntry(type="keyword")},
+    )
+    inv_path = saved / "inv.json"
+    inv.write_json(inv_path)
+
+    captured: list[FieldInventory | None] = []
+
+    def fake(queries: dict[str, str], *, inventory: FieldInventory | None = None) -> dict[str, str]:
+        captured.append(inventory)
+        return dict.fromkeys(queries, "")
+
+    monkeypatch.setattr(command, "run_queries", fake)
+    result = CliRunner().invoke(app, ["lab-check", "H-0001", "--inventory", str(inv_path)])
+    assert result.exit_code == 0, result.output
+    assert captured == [inv]
+    rec = json.loads((saved / "queries/H-0001" / RECORD).read_text())
+    assert rec["queries"]["hunt.eql"]["lab_run"]["inventory_status"] == "declared"
+    assert rec["queries"]["hunt.eql"]["lab_run"]["inventory_source_sha256"] == "d" * 64
+
+    sym = saved / "sym.json"
+    sym.symlink_to(inv_path)
+    assert CliRunner().invoke(app, ["lab-check", "H-0002", "--inventory", str(sym)]).exit_code == 2
