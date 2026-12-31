@@ -207,6 +207,37 @@ def test_a_rewrite_that_fails_its_checks_changes_nothing(
     assert not (ws / "queries" / "H-0003").exists()
 
 
+@pytest.mark.parametrize(
+    ("reply", "shown"),
+    [
+        (
+            {
+                "hunts": [],
+                "not_covered": [{"behaviour": "Note", "reason": "No\x1b[2J account\nis named."}],
+            },
+            ["The model wrote no new version", "No[2J account is named."],
+        ),
+        ({"hunts": [], "not_covered": [{"behaviour": "Note"}, "Too vague"]}, ["Too vague"]),
+        ({"hunts": []}, ["The model wrote no new version and gave no reason"]),
+        (
+            {"hunts": [GOOD, OTHER]},
+            ["The model wrote 2 versions", "Loader", GOOD["query"], OTHER["query"]],
+        ),
+    ],
+)
+def test_a_rewrite_that_is_not_one_hunt_says_why_and_changes_nothing(
+    ws: Path, monkeypatch: pytest.MonkeyPatch, reply: dict[str, Any], shown: list[str]
+) -> None:
+    write(ws, monkeypatch)
+    before = hunt(ws, "H-0001")
+    result, _ = rewrite(ws, monkeypatch, reply)
+    assert result.exit_code == 1
+    assert all(text in result.output for text in shown), result.output
+    assert "\x1b" not in result.output
+    assert hunt(ws, "H-0001") == before
+    assert not (ws / "queries" / "H-0003").exists()
+
+
 def test_a_rewrite_needs_the_same_public_report_and_a_hunt_awaiting_review(
     ws: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

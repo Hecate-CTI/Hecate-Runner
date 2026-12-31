@@ -22,7 +22,8 @@ Each hunt is saved as its own draft, `hunts/YYYY/Qn/H-XXXX.md`, with its query i
 and the hunts that failed their checks.
 
 Do not edit a hunt. Reject it, or use `rewrite-hunt` with a note: the new version gets its own ID
-and the old one is kept as rejected.
+and the old one is kept as rejected. If the rewrite does not end in one sound hunt, nothing changes
+and the command says why.
 
 A hunt cannot be approved or deployed if its query changed after it was checked. If no EQL parser
 is installed, or the parser cannot read the query, it also needs a passed lab run:

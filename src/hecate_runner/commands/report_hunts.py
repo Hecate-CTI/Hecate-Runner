@@ -95,6 +95,30 @@ def _count(number: int, noun: str) -> str:
     return f"{number} {noun}" + ("" if number == 1 else "s")
 
 
+def _no_rewrite(found: dict[str, Any]) -> str:
+    """Why a rewrite did not end in one hunt, on lines that are safe to print."""
+
+    def plain(value: Any) -> str:
+        return "".join(char for char in " ".join(str(value).split()) if char.isprintable())
+
+    if len(found["hunts"]) > 1:
+        written = "".join(
+            f"\n- {plain(hunt['title'])}: {plain(hunt['query'])}" for hunt in found["hunts"]
+        )
+        return (
+            f"The model wrote {len(found['hunts'])} versions, and a rewrite must be one:{written}"
+        )
+    if found["rejected"]:
+        problems = (problem for hunt in found["rejected"] for problem in hunt["problems"])
+        return f"The new version failed its checks: {'; '.join(map(plain, problems))}"
+    reasons = [
+        plain(entry.get("reason") or "") if isinstance(entry, dict) else plain(entry)
+        for entry in found["not_covered"]
+    ]
+    why = "; ".join(filter(None, reasons))
+    return "The model wrote no new version" + (f": {why}" if why else " and gave no reason.")
+
+
 def report_hunts_command(
     report: Path,
     public_by: str = _PUBLIC_BY,
@@ -155,8 +179,7 @@ def rewrite_hunt_command(
     except Exception as exc:
         raise _stop(f"Nothing was changed: {type(exc).__name__}: {exc}", 1) from exc
     if len(found["hunts"]) != 1:
-        why = "; ".join(problem for hunt in found["rejected"] for problem in hunt["problems"])
-        raise _stop(f"Nothing was changed. No single new version passed its checks: {why}", 1)
+        raise _stop(f"Nothing was changed. {_no_rewrite(found)}", 1)
     ids, _ = save_hunts(
         workspace,
         found | {"rewrites": hunt_id, "note": note},
