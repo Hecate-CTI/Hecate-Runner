@@ -18,6 +18,18 @@ from hecate_runner.query_execution import (
 )
 
 
+def _valid_index_part(part: str) -> bool:
+    """Allow an optional remote cluster and exclusions, never a path or API route."""
+    cluster, separator, index = part.removeprefix("-").partition(":")
+    if not separator:
+        index = cluster
+    elif cluster in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9.*][A-Za-z0-9.*_-]*", cluster):
+        return False
+    else:
+        index = index.removeprefix("-")
+    return index not in {".", ".."} and bool(re.fullmatch(r"[a-z0-9.*][a-z0-9.*_-]*", index))
+
+
 class IncompleteSearchError(Exception):
     """A partial answer cannot establish a clean backtest."""
 
@@ -32,11 +44,8 @@ class ElasticBacktestProvider(ElasticQueryProvider):
             url.path not in ("", "/")
             or not url.hostname
             or "@" in url.netloc
-            or (url.scheme != "https" and url.hostname not in {"127.0.0.1", "::1"})
-            or any(
-                not re.fullmatch(r"[a-z0-9.][a-z0-9.*_-]*", part)
-                for part in env["ELASTIC_INDEX"].split(",")
-            )
+            or (url.scheme != "https" and url.hostname not in {"localhost", "127.0.0.1", "::1"})
+            or not all(_valid_index_part(part) for part in env["ELASTIC_INDEX"].split(","))
             or not re.fullmatch(r"[@\w.-]+", env.get("ELASTIC_TIMESTAMP_FIELD", "@timestamp"))
             or not env["ELASTIC_API_KEY"].strip()
         ):
@@ -133,9 +142,7 @@ class ElasticBacktestProvider(ElasticQueryProvider):
                 detail="Partial, timed out or unfinished Elastic search",
             )
         except httpx.HTTPStatusError as exc:
-            return QueryResult(
-                "error", self.name, detail=f"Elastic returned HTTP {exc.response.status_code}"
-            )
+            return self._http_error(exc.response, query)
         except (httpx.RequestError, OSError):
             return QueryResult(
                 "error", self.name, detail="Elastic connection failed. Check endpoint and TLS."

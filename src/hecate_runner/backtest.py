@@ -267,7 +267,7 @@ def _flatten_event_fields(event: dict[str, Any]) -> dict[str, Any]:
     return flat
 
 
-def _extract_field(flat: dict[str, Any], candidates: tuple[str, ...]) -> str:
+def _extract_field(flat: dict[str, Any], candidates: tuple[str, ...]) -> tuple[str, str]:
     lower_map = {k.lower(): v for k, v in flat.items()}
     for candidate in candidates:
         val = flat.get(candidate)
@@ -275,9 +275,11 @@ def _extract_field(flat: dict[str, Any], candidates: tuple[str, ...]) -> str:
             val = lower_map.get(candidate.lower())
         if isinstance(val, list) and val:
             val = val[0]
+        if candidate in {"host.id", "user.id"} and type(val) is int:
+            return candidate, str(val)
         if isinstance(val, str) and val.strip():
-            return val.strip()
-    return ""
+            return candidate, val.strip()
+    return "", ""
 
 
 def _basename(value: str) -> str:
@@ -299,7 +301,6 @@ def _summarize_entities(
     list[ExclusionSuggestion],
 ]:
     host_fields = (
-        "host.id",
         "host.name",
         "host.hostname",
         "Computer",
@@ -311,7 +312,6 @@ def _summarize_entities(
         "dvc",
     )
     user_fields = (
-        "user.id",
         "user.name",
         "user.target.name",
         "User",
@@ -342,92 +342,90 @@ def _summarize_entities(
         "parent_process",
     )
 
-    counts: dict[str, Counter[str]] = {
+    # Identity and display are separate. A device can be renamed, and local
+    # account IDs (including UID 0) can occur on many different devices.
+    counts: dict[str, Counter[tuple[str, ...]]] = {
         "host": Counter(),
         "user": Counter(),
         "process": Counter(),
         "parent_process": Counter(),
     }
-    first_seen_field: dict[str, str] = {
-        "host": "host.name",
-        "user": "user.name",
-        "process": "process.name",
-        "parent_process": "process.parent.name",
-    }
-
+    labels: dict[tuple[str, ...], tuple[str, str]] = {}
     for match in events:
-        # A sequence is one match. A participant counts once even if present
-        # in several steps, and different participants all get credit.
         members = match.get("events") if isinstance(match, dict) else None
-        seen: set[tuple[str, str]] = set()
+        seen: set[tuple[str, ...]] = set()
         for ev in members if isinstance(members, list) else [match]:
             if not isinstance(ev, dict):
                 continue
             flat = _flatten_event_fields(ev)
-            for dim, candidates, use_basename in (
-                ("host", host_fields, False),
-                ("user", user_fields, False),
-                ("process", proc_fields, True),
-                ("parent_process", parent_fields, True),
+            host_field, host = _extract_field(flat, host_fields)
+            _, host_id = _extract_field(flat, ("host.id",))
+            _, user_id = _extract_field(flat, ("user.id",))
+            host_key = ("host", "id", host_id) if host_id else ("host", "name", host)
+            for dim, candidates in (
+                ("host", host_fields),
+                ("user", user_fields),
+                ("process", proc_fields),
+                ("parent_process", parent_fields),
             ):
-                raw_val = _extract_field(flat, candidates)
-                if not raw_val:
+                key: tuple[str, ...]
+                if dim == "host":
+                    key = host_key
+                    field_name, value = host_field, host or host_id
+                elif dim == "user" and user_id and (host_id or host):
+                    key = ("user", "id", *host_key, user_id)
+                    field_name, value = _extract_field(flat, candidates)
+                    if not value:
+                        value = f"{host or host_id}:{user_id}"
+                else:
+                    # Without a host, an ID alone cannot identify a local user.
+                    field_name, value = _extract_field(flat, candidates)
+                    if dim in {"process", "parent_process"}:
+                        value = _basename(value)
+                    key = (dim, "name", value)
+                if not value:
                     continue
-                clean_val = _basename(raw_val) if use_basename else raw_val
-                if (dim, clean_val) in seen:
-                    continue
-                seen.add((dim, clean_val))
-                counts[dim][clean_val] += 1
-                for cand in candidates:
-                    if cand in flat:
-                        first_seen_field[dim] = cand
-                        break
+                # Upgrade an ID fallback even when another sequence step has
+                # already counted this participant. Never propose a fallback.
+                if key not in labels or not labels[key][0]:
+                    labels[key] = field_name, value
+                if key not in seen:
+                    seen.add(key)
+                    counts[dim][key] += 1
 
     total_samples = len(events)
-
-    def _top(dim: str) -> list[EntityCount]:
-        if total_samples <= 0:
-            return []
-        return [
-            EntityCount(value=val, count=cnt, share=round(cnt / total_samples, 3))
-            for val, cnt in counts[dim].most_common(top)
-        ]
-
-    top_hosts = _top("host")
-    top_users = _top("user")
-    top_processes = _top("process")
-    top_parents = _top("parent_process")
-
     suggestions: list[ExclusionSuggestion] = []
-    if total_samples >= _MIN_CONCENTRATION_SAMPLES:
-        for dim, entries in (
-            ("user", top_users),
-            ("host", top_hosts),
-            ("parent_process", top_parents),
-            ("process", top_processes),
-        ):
-            for entry in entries:
-                if (
-                    entry.count >= _MIN_CONCENTRATION_SAMPLES
-                    and entry.share >= _CONCENTRATION_SHARE_THRESHOLD
-                ):
-                    suggestions.append(
-                        ExclusionSuggestion(
-                            dimension=dim,
-                            field=first_seen_field[dim],
-                            value=entry.value,
-                            sample_hits=entry.count,
-                            sample_share=entry.share,
-                            rationale=(
-                                f"{entry.value!r} accounts for {entry.count}/{total_samples} "
-                                f"({entry.share:.0%}) sampled hits; verify benign admin/service activity before excluding."
-                            ),
-                            proposal_only=True,
-                        )
+    ranked: dict[str, list[EntityCount]] = {}
+    for dim in ("user", "host", "parent_process", "process"):
+        ranked[dim] = []
+        proposed = False
+        for key, count in counts[dim].most_common(top):
+            field_name, value = labels[key]
+            share = round(count / total_samples, 3)
+            ranked[dim].append(EntityCount(value=value, count=count, share=share))
+            if (
+                not proposed
+                and field_name
+                and count >= _MIN_CONCENTRATION_SAMPLES
+                and share >= _CONCENTRATION_SHARE_THRESHOLD
+            ):
+                suggestions.append(
+                    ExclusionSuggestion(
+                        dimension=dim,
+                        field=field_name,
+                        value=value,
+                        sample_hits=count,
+                        sample_share=share,
+                        rationale=(
+                            f"{value!r} accounts for {count}/{total_samples} "
+                            f"({share:.0%}) sampled hits; verify benign admin/service activity before excluding."
+                        ),
+                        proposal_only=True,
                     )
-                    break
+                )
+                proposed = True
 
-    return top_hosts, top_users, top_processes, top_parents, suggestions
+    return ranked["host"], ranked["user"], ranked["process"], ranked["parent_process"], suggestions
 
 
 def _classify_rule(

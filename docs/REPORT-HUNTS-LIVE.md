@@ -34,7 +34,7 @@ Treat the response as secret. Use its `encoded` value alone. Runner adds the aut
 
 ## Run one hunt
 
-In Bash, use a private terminal with command tracing off. Set the workspace and Elasticsearch endpoint for your environment. Use the Elasticsearch origin without a path, embedded credentials or query parameters. Keep certificate verification enabled. Set `ELASTIC_CA_CERT` to a trusted PEM file if your service uses a private CA. Use HTTPS for remote systems. Plain HTTP is limited to numeric loopback addresses for local labs.
+In Bash, use a private terminal with command tracing off. Set the workspace and Elasticsearch endpoint for your environment. Use the Elasticsearch origin without a path, embedded credentials or query parameters. Keep certificate verification enabled. Set `ELASTIC_CA_CERT` to a trusted PEM file if your service uses a private CA. Use HTTPS for remote systems. Local labs can use HTTP with `localhost`, `127.0.0.1` or `[::1]`. The index setting accepts remote clusters such as `east:logs-*` and exclusions such as `logs-*,-logs-test-*`.
 
 ```bash
 export HECATE_WORKSPACE="$HOME/hecate-private"
@@ -55,7 +55,7 @@ Runner works on one hunt at a time. Each hunt uses a fixed UTC window ending whe
 
 1. Runner asks `_field_caps` about the named fields, timestamp and any implied event category. It checks searchability and the types used by the report lab. It requests at most 256 explicit fields. A mapping does not guarantee that every event has a value.
 2. A size-zero `_search` checks for each required positive event kind, up to 32 steps. For example, a process followed by a file requires both kinds of telemetry. The probe uses the category and supported event selectors such as type, dataset and code. It leaves out detection values such as a suspicious filename. An unscoped `any` query can be refused when Runner cannot identify its data source. Unsupported constructs such as pipes or comments can also prevent a reliable check.
-3. Runner sends the reviewed query to `_eql/search`. It counts a sequence once, even if several events matched. Host and account counts are distinct participants across returned matches. Runner prefers IDs and falls back to names. Missing identifiers can leave counts at zero. Different identifiers for the same person or device can inflate them.
+3. Runner sends the reviewed query to `_eql/search`. It counts a sequence once, even if several events matched. Host and account counts are distinct participants across returned matches. Runner groups hosts by ID when available and otherwise by name. It counts each user ID separately per host because different machines can reuse an ID. This can count a shared account more than once. Without a user ID or host, Runner uses the account name if present. A bare user ID without a host or name is left out. Event previews prefer names when available.
 
 Only these three read endpoints are allowed. The default window is seven days, subject to `HECATE_RUNNER_MAX_QUERY_TIME_RANGE_DAYS` (default 7). The default result limit is 200 or the configured maximum if lower. `HECATE_RUNNER_MAX_QUERY_LIMIT` defaults to 1,000. Each request has an HTTP timeout of 30 seconds by default, adjustable from 1 to 60. This limits client waiting during network operations. Elasticsearch may still be working after a timeout. Runner sends no cancellation requests. Check with the administrator before retrying an expensive search.
 
@@ -63,7 +63,7 @@ Only these three read endpoints are allowed. The default window is seven days, s
 
 | Result | Meaning and next step |
 | --- | --- |
-| cannot run | A review, configuration, field or query-scope check failed. Check the reason, the saved evidence and the selected index. |
+| cannot run | A review, configuration, index, field or query-scope check failed. Elastic can also report a missing index or unmapped query fields during the search. Check the reason, the saved evidence and the selected index. |
 | no data | A required event kind was absent in the window. Check collection, permissions and dates. |
 | no matches | The required event kinds were present and the completed search returned zero matches. Check the scope before drawing conclusions. |
 | matches | Review the matched activity. Compare host and account counts with expected use. |

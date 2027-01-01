@@ -204,7 +204,11 @@ def _event(event: dict[str, Any]) -> dict[str, Any]:
         "process.name",
         "file.name",
     )
-    return {k: flat[k] for k in keys if k in flat and isinstance(flat[k], (str, int))}
+    preview = {k: flat[k] for k in keys if k in flat and isinstance(flat[k], (str, int))}
+    for entity in ("host", "user"):
+        if preview.get(f"{entity}.name"):
+            preview.pop(f"{entity}.id", None)
+    return preview
 
 
 def _one(
@@ -234,7 +238,15 @@ def _one(
     )
     item["window"] = provider.window
     if rule.verdict == "error":
-        return item | {"status": rule.signal_tier, "detail": rule.detail}
+        # Keep provider diagnostics without introducing extra report outcomes.
+        status = {
+            "missing_source": "cannot run",
+            "missing_fields": "cannot run",
+            "cannot run": "cannot run",
+            "no data": "no data",
+            "incomplete": "incomplete",
+        }.get(rule.signal_tier, "error")
+        return item | {"status": status, "detail": rule.detail}
     status = "matches" if rule.total_hits else "no matches"
     detail = f"{rule.daily_hit_rate}/day over {days}d"
     if rule.count_truncated:

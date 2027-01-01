@@ -35,6 +35,8 @@ def fake(monkeypatch, case):
         body = json.loads(request.content)
         calls.append((request, body))
         assert request.method == "POST" and request.extensions["timeout"]["read"] <= 60
+        if case == "absent index":
+            return httpx.Response(404, json={"error": {"type": "index_not_found_exception"}})
         if case == "error":
             return httpx.Response(403, json={"error": os.environ["ELASTIC_API_KEY"]})
         if request.url.path.endswith("/_field_caps"):
@@ -58,6 +60,16 @@ def fake(monkeypatch, case):
                 reply["_shards"]["failed"] = 1
         else:
             assert request.url.path.endswith("/_eql/search")
+            if case == "unmapped":
+                return httpx.Response(
+                    400,
+                    json={
+                        "error": {
+                            "type": "verification_exception",
+                            "reason": "Unknown column [process.name], did you mean [private.field]?",
+                        }
+                    },
+                )
             events = (
                 []
                 if case == "no matches"
@@ -65,7 +77,9 @@ def fake(monkeypatch, case):
                     {
                         "_source": {
                             "host.name": f"private-host-{i}",
+                            "host.id": f"machine-id-{i}",
                             "user.name": "private-user",
+                            "user.id": "1000",
                             "source.ip": "192.0.2.4",
                             "message": "private-log",
                             "token": os.environ["ELASTIC_API_KEY"],
@@ -88,6 +102,8 @@ def fake(monkeypatch, case):
 @pytest.mark.parametrize(
     ("case", "status", "requests"),
     [
+        ("absent index", "cannot run", 1),
+        ("unmapped", "cannot run", 3),
         ("wrong type", "cannot run", 1),
         ("missing", "cannot run", 1),
         ("no data", "no data", 2),
@@ -125,6 +141,14 @@ def test_private_backtest(approved, case, status, requests, monkeypatch):
     doc = file.read_text()
     [result] = json.loads(doc)["results"]
     assert result["status"] == status
+    if case in {"absent index", "unmapped"}:
+        expected = (
+            "index was missing" if case == "absent index" else "unmapped fields: process.name"
+        )
+        assert expected in result["detail"] and expected in run.output
+        assert "private.field" not in run.output + doc
+    if case in {"matches", "too noisy", "cap"}:
+        assert (result["matches"], result["hosts"], result["accounts"]) == (7, 7, 7)
     assert not (approved / ".hecate" / "backtests" / "H-0001.json").exists()
     for private in (
         os.environ["ELASTIC_API_KEY"],
@@ -135,7 +159,6 @@ def test_private_backtest(approved, case, status, requests, monkeypatch):
     ):
         assert private not in run.output + doc
     if case == "matches":
-        assert (result["matches"], result["hosts"], result["accounts"]) == (7, 7, 1)
         start = calls[0][1]["index_filter"]
         assert start in calls[1][1]["query"]["bool"]["filter"]
         assert start == calls[2][1]["filter"]
@@ -146,6 +169,11 @@ def test_event_display_is_opt_in_and_never_persists(approved, monkeypatch):
     fake(monkeypatch, "matches")
     run = invoke("--show-events")
     assert "private-host-0" in run.output and os.environ["ELASTIC_API_KEY"] not in run.output
+    assert (
+        "private-user" in run.output
+        and "machine-id-" not in run.output
+        and "user.id" not in run.output
+    )
     [file] = (approved / ".hecate" / "report-backtests").glob("*.json")
     assert "private-host" not in file.read_text()
 
@@ -271,3 +299,18 @@ def test_sequence_stops_before_eql_if_one_step_has_no_data(monkeypatch):
         ProposedQuery("H-1234", "elastic", SEQ, 1, 10)
     )
     assert reply.coverage == "no data" and "step 2" in reply.detail and len(requests) == 3
+
+
+@pytest.mark.parametrize(
+    "case", ["missing", "no data", "no matches", "matches", "too noisy", "partial", "error"]
+)
+def test_report_outcomes_with_localhost_remote_and_excluded_indexes(approved, monkeypatch, case):
+    monkeypatch.setenv("ELASTIC_URL", "http://localhost:9200")
+    monkeypatch.setenv("ELASTIC_INDEX", "east:logs-*,-east:logs-test-*")
+    calls = fake(monkeypatch, case)
+    run = invoke("--days", "1", "--max-daily-hits", "1" if case == "too noisy" else "20")
+    expected = {"missing": "cannot run", "partial": "incomplete"}.get(case, case)
+    assert f"H-0001 | {expected}" in run.output
+    assert calls and all(r.url.path.startswith("/east:logs-*,-east:logs-test-*/") for r, _ in calls)
+    [file] = (approved / ".hecate" / "report-backtests").glob("*.json")
+    assert json.loads(file.read_text())["results"][0]["status"] == expected
