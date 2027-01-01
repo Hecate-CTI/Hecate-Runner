@@ -20,6 +20,7 @@ from typing import Any
 from hecate_agent.core.atomic_write import atomic_write_text
 
 from hecate_runner.config import Settings
+from hecate_runner.elastic_backtest import ElasticBacktestProvider
 from hecate_runner.execution.safe_gate import build_count_query, extract_count_from_result
 from hecate_runner.lab_hits import discover_query_files
 from hecate_runner.query_execution import (
@@ -296,6 +297,7 @@ def _summarize_entities(
     list[ExclusionSuggestion],
 ]:
     host_fields = (
+        "host.id",
         "host.name",
         "host.hostname",
         "Computer",
@@ -307,6 +309,7 @@ def _summarize_entities(
         "dvc",
     )
     user_fields = (
+        "user.id",
         "user.name",
         "user.target.name",
         "User",
@@ -350,25 +353,33 @@ def _summarize_entities(
         "parent_process": "process.parent.name",
     }
 
-    for ev in events:
-        if not isinstance(ev, dict):
-            continue
-        flat = _flatten_event_fields(ev)
-        for dim, candidates, use_basename in (
-            ("host", host_fields, False),
-            ("user", user_fields, False),
-            ("process", proc_fields, True),
-            ("parent_process", parent_fields, True),
-        ):
-            raw_val = _extract_field(flat, candidates)
-            if not raw_val:
+    for match in events:
+        # A sequence is one match. A participant counts once even if present
+        # in several steps, and different participants all get credit.
+        members = match.get("events") if isinstance(match, dict) else None
+        seen: set[tuple[str, str]] = set()
+        for ev in members if isinstance(members, list) else [match]:
+            if not isinstance(ev, dict):
                 continue
-            clean_val = _basename(raw_val) if use_basename else raw_val
-            counts[dim][clean_val] += 1
-            for cand in candidates:
-                if cand in flat:
-                    first_seen_field[dim] = cand
-                    break
+            flat = _flatten_event_fields(ev)
+            for dim, candidates, use_basename in (
+                ("host", host_fields, False),
+                ("user", user_fields, False),
+                ("process", proc_fields, True),
+                ("parent_process", parent_fields, True),
+            ):
+                raw_val = _extract_field(flat, candidates)
+                if not raw_val:
+                    continue
+                clean_val = _basename(raw_val) if use_basename else raw_val
+                if (dim, clean_val) in seen:
+                    continue
+                seen.add((dim, clean_val))
+                counts[dim][clean_val] += 1
+                for cand in candidates:
+                    if cand in flat:
+                        first_seen_field[dim] = cand
+                        break
 
     total_samples = len(events)
 
@@ -626,7 +637,14 @@ def backtest_hunt(
     )
 
     if provider is None:
-        if resolved_name == "mock":
+        if resolved_name in {"elastic", "elastic_eql"}:
+            provider = ElasticBacktestProvider(
+                workspace=workspace,
+                max_time_range_days=window_days,
+                max_limit=max_limit,
+                env_overrides=cfg.query_provider_env(),
+            )
+        elif resolved_name == "mock":
             provider = get_provider("mock")
         else:
             try:
