@@ -250,8 +250,16 @@ def _one(
     status = "matches" if rule.total_hits else "no matches"
     detail = f"{rule.daily_hit_rate}/day over {days}d"
     if rule.count_truncated:
-        status = "incomplete"
-        detail = "Result limit reached."
+        # Compare the lower bound before rounding the daily rate for display.
+        if rule.total_hits / days > threshold:
+            status = "too noisy"
+            detail = (
+                f"Result limit reached. Matches over {days}d already exceed {threshold}/day. "
+                "The actual count may be higher."
+            )
+        else:
+            status = "incomplete"
+            detail = "Result limit reached."
     elif rule.verdict == "noisy":
         status = "too noisy"
         detail += f" exceeds {threshold}/day"
