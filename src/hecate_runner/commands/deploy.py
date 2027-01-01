@@ -595,12 +595,33 @@ def backtest_cmd(
         ),
     ] = None,
     dry_run: Annotated[
-        bool,
+        bool | None,
         typer.Option(
             "--dry-run/--live",
             help="Validate query contracts only (--dry-run) or execute live read-only COUNT/sample backtests (--live).",
         ),
+    ] = None,
+    report_hunts: Annotated[
+        bool,
+        typer.Option(
+            "--report-hunts",
+            help="Check approved report EQL using --live and one ID, comma-separated IDs or all.",
+        ),
     ] = False,
+    show_events: Annotated[
+        bool,
+        typer.Option(
+            "--show-events",
+            help="Display selected fields from up to three matches per report hunt.",
+        ),
+    ] = False,
+    max_results: Annotated[
+        int | None, typer.Option("--max-results", min=1, max=10000, help="Report hunt match limit.")
+    ] = None,
+    timeout: Annotated[
+        int,
+        typer.Option("--timeout", min=1, max=60, help="Report hunt request timeout in seconds."),
+    ] = 30,
     format: Annotated[
         str,
         typer.Option("--format", "-f", help="Output format: table, json, or markdown."),
@@ -625,6 +646,18 @@ def backtest_cmd(
     from hecate_runner.backtest import backtest_hunt, render_backtest_markdown
 
     settings = _get_settings()
+    if report_hunts:
+        from hecate_runner.report_backtest import run_reports
+
+        if dry_run is not False or provider not in (None, "elastic", "elastic_eql"):
+            raise typer.BadParameter("Report hunts require explicit --live and Elastic.")
+        if output_json or output_markdown or format != "table" or fail_on_noisy:
+            raise typer.BadParameter("Report results are saved only in the private workspace.")
+        run_reports(settings, hunt_id, days, max_daily_hits, max_results, timeout, show_events)
+        return
+    if show_events or max_results is not None or timeout != 30:
+        raise typer.BadParameter("Use --report-hunts --live for report options.")
+    dry_run = bool(dry_run)
     queries_root = settings.hecate_workspace / "queries"
     if not queries_root.exists():
         console.print(f"[red]Queries root directory not found:[/red] {queries_root}")

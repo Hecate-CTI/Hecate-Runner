@@ -64,6 +64,7 @@ class ElasticBacktestProvider(ElasticQueryProvider):
         # With a wait timeout Elastic may persist an async job. Use a synchronous
         # request with an HTTP timeout instead. Never follow a returned job ID.
         body.pop("wait_for_completion_timeout")
+        body["query"] = query.query_text
         window = body["filter"]
         if route == "_field_caps":
             if not 1 <= len(fields) <= 256 or any(not re.fullmatch(r"[@\w.-]+", f) for f in fields):

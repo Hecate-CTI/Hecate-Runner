@@ -289,6 +289,8 @@ def _basename(value: str) -> str:
 
 def _summarize_entities(
     events: list[dict[str, Any]],
+    *,
+    top: int | None = 5,
 ) -> tuple[
     list[EntityCount],
     list[EntityCount],
@@ -388,7 +390,7 @@ def _summarize_entities(
             return []
         return [
             EntityCount(value=val, count=cnt, share=round(cnt / total_samples, 3))
-            for val, cnt in counts[dim].most_common(5)
+            for val, cnt in counts[dim].most_common(top)
         ]
 
     top_hosts = _top("host")
@@ -453,9 +455,15 @@ def _run_rule_backtest(
     sample_limit: int,
     max_limit: int,
     dry_run: bool,
+    checked_text: str | None = None,
 ) -> RuleBacktestResult:
     try:
-        query_text = query_file.read_text(encoding="utf-8").strip()
+        # A report backtest must run exactly the bytes checked at review time.
+        query_text = (
+            checked_text
+            if checked_text is not None
+            else query_file.read_text(encoding="utf-8").strip()
+        )
     except OSError as exc:
         return RuleBacktestResult(
             query_file=query_file.name,
@@ -532,7 +540,7 @@ def _run_rule_backtest(
                 total_hits=0,
                 daily_hit_rate=0.0,
                 verdict="error",
-                signal_tier="error",
+                signal_tier=result.coverage if result.coverage != "unknown" else "error",
                 detail=result.detail or "Elastic EQL backtest query failed",
             )
         events = list(result.events)
@@ -571,7 +579,9 @@ def _run_rule_backtest(
     rate, verdict, signal_tier = _classify_rule(
         total_hits, days, max_daily_hits, count_truncated=truncated
     )
-    top_hosts, top_users, top_procs, top_parents, suggestions = _summarize_entities(events)
+    top_hosts, top_users, top_procs, top_parents, suggestions = _summarize_entities(
+        events, top=None if checked_text is not None else 5
+    )
     prefix = ">=" if truncated else ""
     detail = f"{prefix}{total_hits} hit(s) over {days}d ({rate}/day)"
     if suggestions:

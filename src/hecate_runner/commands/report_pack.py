@@ -28,7 +28,7 @@ from hecate_runner.workspace_paths import (
 )
 
 
-def _hunt(workspace: Path, hunt_id: str) -> dict[str, Any]:
+def approved_report_hunt(workspace: Path, hunt_id: str) -> dict[str, Any]:
     path = find_hunt_path(workspace, hunt_id)
     if path is None:
         raise ValueError("missing hunt")
@@ -183,7 +183,7 @@ def build_report_pack(workspace: Path, hunt_ids: list[str]) -> dict[str, Any]:
     hunts = []
     for hunt_id in dict.fromkeys(normalize_hunt_id(value) for value in hunt_ids):
         try:
-            hunts.append(_hunt(workspace, hunt_id))
+            hunts.append(approved_report_hunt(workspace, hunt_id))
         except (ValueError, OSError) as exc:
             raise ValueError(f"{hunt_id}: {exc}") from exc
     if not hunts:

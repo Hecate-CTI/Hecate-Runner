@@ -113,6 +113,10 @@ Changing status by hand does not record the required review.
 previously proposed query. A sweep decision and a source review are separate
 operations too.
 
+## Check an approved hunt against Elastic logs
+
+Use [read-only report backtesting](REPORT-HUNTS-LIVE.md) to check field types, event coverage and matches in a private workspace. Start with one approved hunt and a short time window.
+
 ## Export an approved report pack
 
 ```bash
