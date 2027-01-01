@@ -108,6 +108,12 @@ def test_refuse_every_route_except_the_three_reads(monkeypatch, route):
         ("ELASTIC_INDEX", "../other"),
         ("ELASTIC_INDEX", "demo%2f_bulk"),
         ("ELASTIC_INDEX", "_security"),
+        ("ELASTIC_URL", "http://localhost.invalid"),
+        ("ELASTIC_INDEX", "east:_bulk"),
+        ("ELASTIC_INDEX", "logs-*,-../_bulk"),
+        ("ELASTIC_INDEX", "logs-*,-"),
+        ("ELASTIC_INDEX", "east:.."),
+        ("ELASTIC_INDEX", "east::logs"),
     ],
 )
 def test_refuse_unsafe_configuration_without_echoing_it(monkeypatch, name, value):
@@ -146,3 +152,93 @@ def test_hard_limits_before_io(monkeypatch, days, size, timeout):
 def test_no_false_zero_on_unfinished_or_malformed_responses(monkeypatch, bad):
     fake_http(monkeypatch, bad)
     assert not bounded().execute(proposed()).ok
+
+
+def test_sequence_names_and_local_accounts_are_scoped_per_host():
+    from hecate_runner.backtest import _summarize_entities
+
+    def event(host, user):
+        return {
+            "_source": {
+                "host": {"id": host, "name": "desktop"},
+                "user": {"id": "1000", "name": user},
+            }
+        }
+
+    a, b = event("machine-a", "alice"), event("machine-b", "bob")
+    hosts, users, _, _, suggestions = _summarize_entities([{"events": [a, a, b]}] * 3)
+    assert [(h.value, h.count) for h in hosts] == [("desktop", 3), ("desktop", 3)]
+    assert [(u.value, u.count) for u in users] == [("alice", 3), ("bob", 3)]
+    assert all(s.field not in {"user.id", "host.id"} for s in suggestions)
+
+
+def test_local_id_fallback_never_becomes_a_bare_exclusion():
+    from hecate_runner.backtest import _summarize_entities
+
+    rows = [{"host.name": name, "user.id": "1000"} for name in ("one", "two")] * 3
+    _, users, _, _, suggestions = _summarize_entities(rows)
+    assert len(users) == 2 and all(u.count == 3 for u in users)
+    assert len({u.value for u in users}) == 2
+    assert not any(s.dimension == "user" for s in suggestions)
+    _, users, _, _, suggestions = _summarize_entities([{"user.id": "1000"}] * 4)
+    assert not users and not suggestions
+
+
+def test_name_from_later_sequence_step_replaces_id_without_recounting():
+    from hecate_runner.backtest import _summarize_entities
+
+    ids = {"host.id": "machine-a", "user.id": 0}
+    named = ids | {"host.name": "desktop", "user.name": "root"}
+    hosts, users, *_ = _summarize_entities([{"events": [ids, named]}])
+    assert [(h.value, h.count) for h in hosts] == [("desktop", 1)]
+    assert [(u.value, u.count) for u in users] == [("root", 1)]
+
+
+def test_exclusion_field_belongs_to_the_named_entity():
+    from hecate_runner.backtest import _summarize_entities
+
+    rows = [{"user.name": "analyst", "user.id": "1000", "host.name": "one"}] * 4
+    rows.append({"host.name": "two", "user.id": "1001"})
+    *_, suggestions = _summarize_entities(rows)
+    assert [(s.field, s.value) for s in suggestions if s.dimension == "user"] == [
+        ("user.name", "analyst")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("status", "kind", "coverage", "detail"),
+    [
+        (400, "verification_exception", "missing_fields", "unmapped fields: host.id"),
+        (404, "index_not_found_exception", "missing_source", "index was missing"),
+    ],
+)
+def test_bounded_error_preserves_only_safe_diagnostics(monkeypatch, status, kind, coverage, detail):
+    def send(self, request):
+        reason = (
+            "Unknown column [host.id], Unknown column [private.field] " + CONFIG["ELASTIC_API_KEY"]
+        )
+        return httpx.Response(status, json={"error": {"type": kind, "reason": reason}})
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", send)
+    result = bounded().execute(proposed())
+    assert not result.ok and result.coverage == coverage and detail in result.detail
+    assert "private.field" not in result.detail and CONFIG["ELASTIC_API_KEY"] not in result.detail
+
+
+@pytest.mark.parametrize(
+    ("url", "index"),
+    [
+        ("http://localhost:9200", "logs-*"),
+        ("https://search.invalid", "east:logs-*"),
+        ("https://search.invalid", "logs-*,-logs-test-*"),
+        ("https://search.invalid", "*:logs-*,-east:*"),
+    ],
+)
+def test_supported_index_expressions_reach_only_eql(monkeypatch, url, index):
+    sent = fake_http(
+        monkeypatch, {"is_partial": False, "is_running": False, "hits": {"sequences": []}}
+    )
+    provider = bounded()
+    provider.env_overrides = CONFIG | {"ELASTIC_URL": url, "ELASTIC_INDEX": index}
+    assert provider.execute(proposed()).ok
+    assert [str(r.url) for r in sent] == [f"{url}/{index}/_eql/search"]
