@@ -67,8 +67,10 @@ Only these three read endpoints are allowed. The default window is seven days, s
 | no data | A required event kind was absent in the window. Check collection, permissions and dates. |
 | no matches | The required event kinds were present and the completed search returned zero matches. Check the scope before drawing conclusions. |
 | matches | Review the matched activity. Compare host and account counts with expected use. |
-| too noisy | The completed count exceeds the daily threshold, 25 by default. Investigate routine activity before tuning. |
-| incomplete | The result reached a cap, timed out or was partial. Counts marked `>=` are lower bounds. Participant counts cover returned matches only. Try a smaller window. |
+| too noisy | The matches found already exceed the daily average threshold, 25 by default. This applies even when the search reaches the result limit. Investigate routine activity before tuning. |
+| incomplete | The search timed out, was partial or reached the result limit with an average at or below the daily threshold. Try a smaller window. |
 | error | A request or response failed. Check access, TLS, connectivity and Elastic health. HTTP 403 can mean the key cannot read the selected index. |
+
+For either capped result, `matches>=7` means Runner found at least seven matches. The actual count may be higher. Host and account counts cover only the matches returned.
 
 The command exits zero when every hunt reports matches or no matches. Other outcomes need attention. Runner prints the name of a new JSON file under `.hecate/report-backtests/` inside the workspace. It contains the per-hunt decisions, verified digests where available, time windows, limits and summary counts. It never stores event previews or API keys. Files are created with owner-only permissions on POSIX. Keep the workspace private and out of source control. No field lists, logs, results or other client data are sent to a model.

@@ -314,3 +314,24 @@ def test_report_outcomes_with_localhost_remote_and_excluded_indexes(approved, mo
     assert calls and all(r.url.path.startswith("/east:logs-*,-east:logs-test-*/") for r, _ in calls)
     [file] = (approved / ".hecate" / "report-backtests").glob("*.json")
     assert json.loads(file.read_text())["results"][0]["status"] == expected
+
+
+@pytest.mark.parametrize(
+    ("days", "threshold", "expected"),
+    [
+        (2, 3, "too noisy"),
+        (2, 3.5, "incomplete"),
+        (2, 4, "incomplete"),
+        (3, 2.33, "too noisy"),  # Seven over three days exceeds the rounded rate.
+    ],
+)
+def test_capped_report_uses_matches_already_found(approved, monkeypatch, days, threshold, expected):
+    fake(monkeypatch, "cap")
+    run = invoke("--days", str(days), "--max-results", "7", "--max-daily-hits", str(threshold))
+    assert f"H-0001 | {expected} | matches>=7" in run.output
+    [file] = (approved / ".hecate" / "report-backtests").glob("*.json")
+    [result] = json.loads(file.read_text())["results"]
+    assert result["status"] == expected
+    assert result["matches"] == 7 and result["lower_bound"] is True
+    if expected == "too noisy":
+        assert "may be higher" in result["detail"] and result["detail"] in run.output
