@@ -27,6 +27,42 @@ EVENTS_FILE = "test-events.json"
 # A document on purpose: deploys and searches pick up .yml, .spl and the like, and nobody has run these.
 SIGMA_FILE = "sigma.md"
 LINES_SHOWN = 10  # some hunts look for ninety names
+INVENTORY_KEYS = ("inventory_status", "inventory_draft", "inventory_source_sha256")
+
+
+def inventory_metadata(inventory: FieldInventory) -> dict[str, Any]:
+    """Inventory provenance fields recorded with a hunt draft and its query record."""
+    return {
+        "inventory_status": inventory.status,
+        "inventory_draft": inventory.draft,
+        "inventory_source_sha256": inventory.source_sha256,
+    }
+
+
+def has_inventory(saved: dict[str, Any]) -> bool:
+    """True when a saved report-hunt record carries field-inventory provenance."""
+    entry = (saved.get("queries") or {}).get(QUERY_FILE)
+    return any(key in saved for key in INVENTORY_KEYS) or (
+        isinstance(entry, dict) and any(key in entry for key in INVENTORY_KEYS)
+    )
+
+
+def inventory_mismatch(saved: dict[str, Any], inventory: FieldInventory) -> str:
+    """Why ``inventory`` does not match the inventory recorded with a hunt, or empty."""
+    entry = (saved.get("queries") or {}).get(QUERY_FILE)
+    source = saved if any(key in saved for key in INVENTORY_KEYS) else entry
+    if not isinstance(source, dict) or not any(key in source for key in INVENTORY_KEYS):
+        return ""
+    if source.get("inventory_status") != inventory.status:
+        return (
+            f"inventory status {inventory.status!r} does not match saved "
+            f"{source.get('inventory_status')!r}"
+        )
+    if bool(source.get("inventory_draft")) != inventory.draft:
+        return "inventory draft flag does not match the saved inventory"
+    if source.get("inventory_source_sha256") != inventory.source_sha256:
+        return "inventory digest does not match the saved inventory"
+    return ""
 
 
 def format_cost(cost_usd: float | None) -> str:

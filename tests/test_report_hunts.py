@@ -358,6 +358,22 @@ def test_an_inventory_is_matched_locally_never_sent_and_recorded(
     )
     assert res_empty.exit_code == 2 and prov_empty.asked == []
 
+    # rewrite-hunt refuses omitting --inventory on an inventory-scoped hunt.
+    res_missing, prov_missing = run(
+        monkeypatch,
+        [
+            "rewrite-hunt",
+            "H-0001",
+            str(ws.parent / "report.txt"),
+            "--note",
+            "Keep it short.",
+            "--public-by",
+            "ana",
+        ],
+    )
+    assert res_missing.exit_code == 2 and "--inventory" in res_missing.output
+    assert prov_missing.asked == []
+
     # rewrite-hunt forwards --inventory and records verified status.
     verified_inv = FieldInventory(
         schema_version=FIELD_INVENTORY_SCHEMA_VERSION,

@@ -18,6 +18,7 @@ from hecate_runner.report_drafts import (
     QUERY_FILE,
     SIGMA_FILE,
     earlier_runs,
+    has_inventory,
     read_summary,
 )
 from hecate_runner.workspace_paths import (
@@ -26,6 +27,29 @@ from hecate_runner.workspace_paths import (
     read_artifact,
     write_unique_artifact,
 )
+
+
+def _inventory_chain_blocker(workspace: Path, hunt_id: str, saved: dict[str, Any]) -> str:
+    """Refuse a rewritten hunt that lost inventory provenance from an ancestor."""
+    if has_inventory(saved):
+        return ""
+    seen = {hunt_id}
+    older = saved.get("rewrites")
+    while isinstance(older, str) and older and older not in seen:
+        seen.add(older)
+        try:
+            old_id = normalize_hunt_id(older)
+            ancestor = json.loads(
+                read_artifact(query_directory(workspace, old_id) / RECORD, workspace)
+            )
+        except (OSError, ValueError, TypeError):
+            return f"cannot verify inventory provenance for ancestor {older}"
+        if not isinstance(ancestor, dict):
+            return f"cannot verify inventory provenance for ancestor {older}"
+        if has_inventory(ancestor):
+            return f"dropped field inventory provenance from {old_id}"
+        older = ancestor.get("rewrites")
+    return ""
 
 
 def approved_report_hunt(workspace: Path, hunt_id: str) -> dict[str, Any]:
@@ -46,6 +70,8 @@ def approved_report_hunt(workspace: Path, hunt_id: str) -> dict[str, Any]:
     saved = json.loads(read_artifact(folder / RECORD, workspace))
     if not isinstance(saved, dict) or saved.get("schema") != SCHEMA:
         raise ValueError("invalid report hunt record")
+    if blocker := _inventory_chain_blocker(workspace, hunt_id, saved):
+        raise ValueError(blocker)
     digest = saved.get("report_sha256")
     if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
         raise ValueError("missing or invalid report digest")
