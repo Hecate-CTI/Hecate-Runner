@@ -8,6 +8,8 @@ process environment. Mirrors the pattern in test_cli_query_commands.py.
 from __future__ import annotations
 
 import json
+import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -366,4 +368,11 @@ class TestDemoCommand:
 
         assert result.exit_code == 0
         assert "Workspace preserved at:" in result.stdout
-        assert "/tmp/hecate-demo-" in result.stdout
+        prefix = f"{Path(tempfile.gettempdir()) / 'hecate-demo-'}"
+        assert prefix in result.stdout
+        preserved = next(
+            line.split("Workspace preserved at:", 1)[1].strip()
+            for line in result.stdout.splitlines()
+            if "Workspace preserved at:" in line
+        )
+        shutil.rmtree(preserved, ignore_errors=True)
