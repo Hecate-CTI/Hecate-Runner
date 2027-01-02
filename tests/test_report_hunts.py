@@ -28,7 +28,7 @@ OTHER = GOOD | {"title": "Loader", "query": 'process where process.name : "loade
 BAD = GOOD | {"title": "Bad", "query": 'any where acme.thing == "x"'}
 ANSWER = {
     "hunts": [GOOD, OTHER, BAD],
-    "not_covered": [{"behaviour": "Sleeping", "reason": "no field for it"}],
+    "not_covered": [{"behaviour": "Sleeping", "reason": "no field for it", "parts": [2]}],
     "context": ["The attacker's panel"],
 }
 
