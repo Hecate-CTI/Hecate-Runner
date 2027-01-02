@@ -75,7 +75,7 @@ def _scope(expr: str, values: list[str], depth: int = 0) -> dict[str, Any] | Non
     options = [values[int(i)] for i in re.findall(r"\d+", item[3])]
     if any("*" in v or "?" in v or "\\" in v for v in options):
         return None
-    if item[2] in (":", "in~"):
+    if item[2].lower() in (":", "in~"):
         return {
             "bool": {
                 "should": [
@@ -102,7 +102,7 @@ def event_filters(text: str) -> list[tuple[dict[str, Any], ...]]:
         raise ValueError("Unsupported event scope")
     probes = []
     for match in re.finditer(
-        r"(?:(?P<negative>!|\buntil\s*)?\[\s*|^\s*)(\w+)\s+where\s+([^\]]+)", masked, re.I
+        r"(?:(?P<negative>!\s*|\buntil\s*)?\[\s*|^\s*)(\w+)\s+where\s+([^\]]+)", masked, re.I
     ):
         if match["negative"]:
             continue
@@ -169,7 +169,12 @@ class ReportProvider(ElasticBacktestProvider):
                 coverage="cannot run",
                 detail="Missing, unsearchable or incompatible fields: " + ", ".join(missing),
             )
+        seen_probes: set[str] = set()
         for n, probe in enumerate(probes, 1):
+            probe_key = json.dumps(probe, sort_keys=True)
+            if probe_key in seen_probes:
+                continue
+            seen_probes.add(probe_key)
             data = self._post("_search", query, filters=probe)
             if data.get("timed_out") is not False or data.get("_shards", {}).get("failed") != 0:
                 raise IncompleteSearchError
