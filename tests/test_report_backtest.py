@@ -301,6 +301,70 @@ def test_sequence_stops_before_eql_if_one_step_has_no_data(monkeypatch):
     assert reply.coverage == "no data" and "step 2" in reply.detail and len(requests) == 3
 
 
+def test_event_filters_honor_case_insensitive_operator_and_spaced_negation():
+    from hecate_runner.report_backtest import event_filters
+
+    [probe] = event_filters('any where event.action IN~ ("start", "exec")')
+    assert probe[0] == {
+        "bool": {
+            "should": [
+                {"term": {"event.action": {"value": "start", "case_insensitive": True}}},
+                {"term": {"event.action": {"value": "exec", "case_insensitive": True}}},
+            ],
+            "minimum_should_match": 1,
+        }
+    }
+    probes = event_filters(
+        'sequence by host.id [process where process.name == "a"] ! [file where file.name == "b"]'
+    )
+    assert probes == [({"term": {"event.category": "process"}},)]
+
+
+def test_sequence_deduplicates_identical_event_kind_probes(monkeypatch):
+    from hecate_runner.query_execution import ProposedQuery
+    from hecate_runner.report_backtest import ReportProvider
+    from tests.test_elastic_backtest import CONFIG
+
+    query = (
+        'sequence by host.id [process where process.name == "a"] '
+        '[process where process.name == "b"]'
+    )
+    requests = []
+
+    def send(self, request):
+        requests.append(request.url.path)
+        if request.url.path.endswith("_field_caps"):
+            fields = request.url.params["fields"].split(",")
+            return httpx.Response(
+                200,
+                json={
+                    "fields": {
+                        k: {("date" if k == "@timestamp" else "keyword"): {"searchable": True}}
+                        for k in fields
+                    }
+                },
+            )
+        if request.url.path.endswith("_search"):
+            return httpx.Response(
+                200,
+                json={
+                    "_shards": {"failed": 0},
+                    "timed_out": False,
+                    "hits": {"total": {"value": 1, "relation": "eq"}},
+                },
+            )
+        return httpx.Response(
+            200, json={"is_partial": False, "is_running": False, "hits": {"sequences": []}}
+        )
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", send)
+    reply = ReportProvider(env_overrides=CONFIG).execute(
+        ProposedQuery("H-1234", "elastic", query, 1, 10)
+    )
+    assert reply.ok
+    assert sum(p.endswith("/_search") for p in requests) == 1
+
+
 @pytest.mark.parametrize(
     "case", ["missing", "no data", "no matches", "matches", "too noisy", "partial", "error"]
 )
