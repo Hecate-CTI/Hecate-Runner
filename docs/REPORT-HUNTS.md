@@ -44,9 +44,10 @@ hecate-agent context --hunt H-0001 --format json
 hecate-runner rewrite-hunt H-0001 report.txt --public-by NAME --note "Name the parent process."
 ```
 
-Keep the saved files intact. When a rewrite succeeds, the new version gets its own ID
-and the old one is kept as rejected. If the rewrite does not end in one sound hunt, nothing changes
-and the command says why.
+Keep the saved files intact. If the original hunt used `--inventory`, `rewrite-hunt` requires
+`--inventory` (you may supply an updated inventory to replace it). When a rewrite succeeds, the new
+version gets its own ID and the old one is kept as rejected. If the rewrite does not end in one sound
+hunt, nothing changes and the command says why.
 
 ## Check whether Elastic accepts the query
 
@@ -73,7 +74,11 @@ approved. If the lab itself breaks, nothing is recorded.
 ```bash
 hecate-runner test-hunts report.txt --public-by NAME            # every hunt from this report awaiting review
 hecate-runner test-hunts report.txt H-0001 --public-by NAME
+hecate-runner test-hunts report.txt H-0001 --public-by NAME --inventory inventory.json
 ```
+
+If a hunt used `--inventory`, pass the matching `--inventory` file so the lab uses those fields and
+any repair is checked against them and keeps its inventory metadata.
 
 Budget for a model call per batch of up to eight hunts, plus repair and optional Sigma calls. The model
 writes test events from the report without seeing the queries: the real activity, two near misses
@@ -133,7 +138,8 @@ their status (`hunts_not_in_pack`), and the full `summary`. If `research/report-
 missing or damaged, no pack is written.
 
 Each entry includes the exact EQL, evidence quote, report digest, approval details, generation
-metadata, lab result and warnings. A lab run without test events has a warning and null
+metadata, lab result and warnings. Rewritten hunts that dropped an ancestor's field-inventory
+provenance are refused. A lab run without test events has a warning and null
 `test_events`. A run marked tested requires the saved events. Review any near misses and benign
 matches. Optional `sigma.md` stays a document inside the JSON. Its conversions have **not run on
 other platforms**. Export makes no model calls and grants no release or deployment approval.

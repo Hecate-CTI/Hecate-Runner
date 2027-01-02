@@ -266,3 +266,35 @@ def test_a_pack_says_what_the_report_does_not_have(ws: Path) -> None:
     assert invoke(ws, "H-0001").exit_code == 0
     [hunt] = json.loads((ws / "pack.json").read_text())["hunts"]
     assert {key: hunt[key] for key in evidence} == evidence
+
+
+def test_a_pack_refuses_a_rewrite_that_dropped_inventory_provenance(ws: Path) -> None:
+    path = ws / "queries/H-0001/generated.json"
+    old = json.loads(path.read_text())
+    old |= {
+        "inventory_status": "declared",
+        "inventory_draft": True,
+        "inventory_source_sha256": "a" * 64,
+    }
+    path.write_text(json.dumps(old))
+    assert review_hunt(ws, "H-0001", approve=False, reviewer="Ana")["ok"]
+    [new_id] = save(ws, "rewritten.exe", rewrites="H-0001")
+    passed(ws, new_id)
+    result = invoke(ws, new_id)
+    assert result.exit_code == 2 and "inventory" in result.output.lower()
+    assert not (ws / "pack.json").exists()
+
+    # An explicit replacement inventory on the rewritten hunt stays allowed.
+    new_path = ws / "queries" / new_id / "generated.json"
+    new_data = json.loads(new_path.read_text())
+    new_data |= {
+        "inventory_status": "verified",
+        "inventory_draft": False,
+        "inventory_source_sha256": "b" * 64,
+    }
+    new_path.write_text(json.dumps(new_data))
+    ok = invoke(ws, new_id)
+    assert ok.exit_code == 0, ok.output
+    [packed] = json.loads((ws / "pack.json").read_text())["hunts"]
+    assert packed["generation"]["inventory_status"] == "verified"
+    assert packed["generation"]["inventory_source_sha256"] == "b" * 64

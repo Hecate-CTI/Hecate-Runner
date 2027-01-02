@@ -22,6 +22,7 @@ from hecate_runner.report_drafts import (
     awaiting_lab,
     earlier_runs,
     format_cost,
+    has_inventory,
     save_hunts,
     save_lab_result,
 )
@@ -173,6 +174,10 @@ def rewrite_hunt_command(
         raise _stop(f"This is not the report {hunt_id} was written from")
     if status != "planning":
         raise _stop(f"{hunt_id} is {status or 'missing'}, not awaiting review")
+    if has_inventory(saved) and loaded_inventory is None:
+        raise _stop(
+            f"{hunt_id} used a field inventory; supply --inventory to rewrite it without dropping inventory checks"
+        )
     try:
         with data_rules.job(data_rules.PUBLIC) as job:
             found = rewrite_hunt(text, old, note, _provider(), inventory=loaded_inventory)

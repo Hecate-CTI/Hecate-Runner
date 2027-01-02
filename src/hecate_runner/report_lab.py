@@ -217,11 +217,18 @@ def rows(tag: str, events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 class Lab:
     """A running lab. Every query sees only the events of its own scenario."""
 
-    def __init__(self, cid: str) -> None:
+    def __init__(self, cid: str, *, inventory: FieldInventory | None = None) -> None:
         self._cid = cid
         self._runs = 0
-        types = _index(cid)
-        _load(cid, {"neutral": {name: _NEUTRAL[kind] for name, kind in types.items()}})
+        if inventory is not None:
+            if not inventory.queryable_fields():
+                raise ValueError("Field inventory has no queryable fields")
+            properties, event = _inventory_mapping_and_event(inventory)
+            _create_index(cid, INDEX, properties | {SCENARIO: {"type": "keyword"}})
+            _load(cid, {"neutral": event})
+        else:
+            types = _index(cid)
+            _load(cid, {"neutral": {name: _NEUTRAL[kind] for name, kind in types.items()}})
 
     def run(self, query: str) -> LabResult:
         """Does Elasticsearch accept the query and run it to the end?"""
@@ -250,10 +257,10 @@ class Lab:
 
 
 @contextmanager
-def lab() -> Iterator[Lab]:
+def lab(*, inventory: FieldInventory | None = None) -> Iterator[Lab]:
     """Start the lab. If it breaks, that is an error and never a result."""
     with _node() as cid:
-        yield Lab(cid)
+        yield Lab(cid, inventory=inventory)
 
 
 def run_queries(

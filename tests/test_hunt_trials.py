@@ -358,3 +358,180 @@ def test_a_hunt_without_new_events_keeps_its_earlier_tested_result(
     assert result.exit_code == 0, result.output
     assert (ws / "queries/H-0001" / RECORD).read_bytes() == before
     assert "H-0001: no new test events, so its earlier result stays" in result.output
+
+
+def _write_inventory(
+    path: Path,
+    *,
+    fields: tuple[str, ...] = ("process.name",),
+    status: str = "declared",
+    draft: bool = True,
+    digest: str = "a" * 64,
+) -> Path:
+    from hecate_agent.core.field_inventory import (
+        FIELD_INVENTORY_SCHEMA_VERSION,
+        FieldEntry,
+        FieldInventory,
+    )
+
+    inv = FieldInventory(
+        schema_version=FIELD_INVENTORY_SCHEMA_VERSION,
+        status=status,
+        draft=draft,
+        source_sha256=digest,
+        fields={name: FieldEntry(type="keyword") for name in fields},
+    )
+    inv.write_json(path)
+    return path
+
+
+def _seed_inventory_hunt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    ws = tmp_path / "inv_ws"
+    for name in ("hunts", "queries", "research"):
+        (ws / name).mkdir(parents=True)
+    (tmp_path / "report.txt").write_text(REPORT)
+    monkeypatch.setenv("HECATE_WORKSPACE", str(ws))
+    monkeypatch.setenv("HECATE_RUNNER_REPORT_HUNTS_ENABLED", "true")
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setattr("hecate_agent.core.report_hunts._parse_eql", lambda text: (None, None))
+    inv_path = _write_inventory(tmp_path / "inv.json")
+    from hecate_agent.core.field_inventory import load_field_inventory
+
+    inv = load_field_inventory(inv_path)
+    checks = {"parses": None, "parse_error": None, "unknown_fields": [], "quote_in_report": True}
+    found = {
+        "hunts": [
+            {"title": "one.exe", "quote": "one.exe ran.", "query": query("one.exe")} | checks
+        ],
+        "rejected": [],
+        "not_covered": [],
+        "context": [],
+        "report_sha256": hashlib.sha256(REPORT.encode()).hexdigest(),
+        "prompt_sha256": "1" * 64,
+        "model": "made-up",
+        "inventory_status": inv.status,
+        "inventory_draft": inv.draft,
+        "inventory_source_sha256": inv.source_sha256,
+    }
+    job = {"label": "public", "generated": "cloud", "models": {"made-up": "cloud"}, "cost_usd": 0}
+    save_hunts(ws, found, job, inventory=inv)
+    return ws, inv_path
+
+
+def test_inventory_hunt_requires_matching_inventory_in_test_hunts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, inv_path = _seed_inventory_hunt(tmp_path, monkeypatch)
+    provider = Replies(scenarios(1))
+    monkeypatch.setattr(command, "_provider", lambda: provider)
+    monkeypatch.setattr(command, "lab", lambda **_: pytest.fail("lab must not start"))
+
+    missing = CliRunner().invoke(
+        app, ["test-hunts", str(tmp_path / "report.txt"), "H-0001", "--public-by", "ana"]
+    )
+    assert missing.exit_code == 2 and "--inventory" in missing.output and provider.asked == []
+
+    other = _write_inventory(tmp_path / "other.json", digest="b" * 64)
+    wrong = CliRunner().invoke(
+        app,
+        [
+            "test-hunts",
+            str(tmp_path / "report.txt"),
+            "H-0001",
+            "--public-by",
+            "ana",
+            "--inventory",
+            str(other),
+        ],
+    )
+    assert wrong.exit_code == 2 and "inventory" in wrong.output.lower() and provider.asked == []
+
+    # Same digest but changed draft flag must also fail closed.
+    upgraded = _write_inventory(tmp_path / "upgraded.json", status="verified", draft=False)
+    mismatch = CliRunner().invoke(
+        app,
+        [
+            "test-hunts",
+            str(tmp_path / "report.txt"),
+            "H-0001",
+            "--public-by",
+            "ana",
+            "--inventory",
+            str(upgraded),
+        ],
+    )
+    assert mismatch.exit_code == 2 and provider.asked == []
+    assert inv_path.is_file()
+
+
+def test_test_hunts_repair_preserves_inventory_and_rejects_unlisted_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws, inv_path = _seed_inventory_hunt(tmp_path, monkeypatch)
+    seen_inventories: list[Any] = []
+
+    class FakeLab:
+        def run(self, text: str) -> LabResult:
+            return LabResult()
+
+        def test(self, text: str, scenario: dict[str, Any]) -> LabResult:
+            return LabResult(missed="two.exe" not in text)
+
+    def fake_lab(*, inventory: Any = None) -> Any:
+        seen_inventories.append(inventory)
+        return nullcontext(FakeLab())
+
+    # First repair introduces process.command_line (not in inv.json) -> must be rejected.
+    bad_fix = {
+        "hunts": [
+            {
+                "number": 1,
+                "title": "one.exe",
+                "query": 'process where process.command_line : "*two.exe*"',
+                "quote": "one.exe ran.",
+            }
+        ]
+    }
+    monkeypatch.setattr(command, "_provider", lambda: Replies(scenarios(1), bad_fix))
+    monkeypatch.setattr(command, "lab", fake_lab)
+    res_bad = CliRunner().invoke(
+        app,
+        [
+            "test-hunts",
+            str(tmp_path / "report.txt"),
+            "H-0001",
+            "--public-by",
+            "ana",
+            "--no-sigma",
+            "--inventory",
+            str(inv_path),
+        ],
+    )
+    assert res_bad.exit_code == 1
+    assert "process.command_line" in res_bad.output
+    assert not (ws / "queries/H-0002").exists()
+    assert seen_inventories and seen_inventories[0].source_sha256 == "a" * 64
+
+    # Reset H-0001 status is still planning; repair using only inventoried field succeeds and keeps provenance.
+    monkeypatch.setattr(command, "_provider", lambda: Replies(scenarios(1), fixed("two.exe")))
+    res_ok = CliRunner().invoke(
+        app,
+        [
+            "test-hunts",
+            str(tmp_path / "report.txt"),
+            "H-0001",
+            "--public-by",
+            "ana",
+            "--no-sigma",
+            "--inventory",
+            str(inv_path),
+        ],
+    )
+    assert res_ok.exit_code == 0, res_ok.output
+    repaired = json.loads((ws / "queries/H-0002" / RECORD).read_text())
+    assert repaired["inventory_status"] == "declared"
+    assert repaired["inventory_draft"] is True
+    assert repaired["inventory_source_sha256"] == "a" * 64
+    assert repaired["queries"]["hunt.eql"]["inventory_source_sha256"] == "a" * 64
+    assert repaired["queries"]["hunt.eql"]["lab_run"]["inventory_source_sha256"] == "a" * 64
+    assert "fields from declared inventory (draft)" in draft(ws, "H-0002")
